@@ -1,5 +1,17 @@
 # Changelog
 
+## 105.0.10
+
+**The README and the npm description lead with your API keys.** Words only: no code, command, setting or default
+changed.
+
+- **npm description:** "Use your AI API keys in Pi through Provimux or CLIProxyAPI. With Provimux, see which service
+  answered and share published prices and cache lifetimes with pi-cache-keeper when available."
+- **README:** the opening says Provimux is one endpoint for your AI API keys, and the examples are keys ("Anthropic
+  api, fallback OpenRouter api"). Logins get one short section near the end; how a login shows in Pi moves to
+  [docs/logins.md](https://github.com/ngvoicu/pi-provimux/blob/main/docs/logins.md), linked by its GitHub URL so that
+  npm's copy of the README reaches it.
+
 ## 105.0.9
 
 **See what really answered, and move a conversation back to your first account.** With pi-cache-keeper 0.10.9, the
