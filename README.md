@@ -1,13 +1,15 @@
 # pi-provimux
 
-**Provimux's extension for [Pi](https://pi.dev).** It adds [Provimux](https://github.com/ngvoicu/provimux) as a
-provider in Pi, and works the same with plain [CLIProxyAPI](https://github.com/router-for-me/CLIProxyAPI).
+**Provimux's extension for [Pi](https://pi.dev).** It adds [Provimux](https://github.com/ngvoicu/provimux), one
+self-hosted, OpenAI-compatible endpoint for all your AI API keys, as a provider in Pi, and works the same with plain
+[CLIProxyAPI](https://github.com/router-for-me/CLIProxyAPI).
 
 Every model your Provimux or CLIProxyAPI serves appears in Pi's `/model`, under the provider `provimux`. With
 Provimux's [Serve only my names](https://github.com/ngvoicu/provimux/blob/main/.github/README.md#serve-only-my-names)
 on (Provimux v8.1.3-pmx.2 or newer), `/model` shows only the names you chose, once the list is read again (when Pi
-starts, or with `/provimux-refresh`). With Provimux, each model's name also says which accounts serve it (a
-subscription login or an API key, and whose), and other Pi extensions learn which one answered. With CLIProxyAPI, those parts stay quiet and everything else works.
+starts, or with `/provimux-refresh`). With Provimux, each model's name also says which of your API keys serve it
+(`Anthropic api, fallback OpenRouter api`), the footer names the key that answered, and other Pi extensions learn which
+one it was, with its price and cache lifetimes. With CLIProxyAPI, those parts stay quiet and everything else works.
 
 ```bash
 pi install npm:pi-provimux
@@ -34,7 +36,7 @@ see [Credits](#credits).
 | `/ultrafast` | Turns Ultra Fast mode on or off, saved for later starts: asks the server for its Ultra Fast service tier on Provimux models whose entry lists a service tier. | You want the fastest tier the server offers for the model. |
 | `/pause` | Holds each new model request Pi sends, in every Pi window with pi-provimux that shares your `~/.pi/agent`, until you type `/continue`. | You need Pi to stop sending for a while, for example while you change something on the server. |
 | `/continue` | Lets the held requests go out again. | After `/pause`. |
-| `/provimux-route` | Shows which of your accounts this conversation is on, whether that is a fallback, and whether a higher-priority route is free; `/provimux-route release` moves it back, after saying what that may cost and asking. | A conversation fell back to another account (a shorter cache, a paid key) and you want it on the first one again. |
+| `/provimux-route` | Shows which of your accounts this conversation is on, whether that is a fallback, and whether a higher-priority route is free; `/provimux-route release` moves it back, after saying what that may cost and asking. | A conversation fell back to another key (a shorter cache, a higher price) and you want it on the first one again. |
 
 Not to confuse with [pi-cache-keeper](https://github.com/ngvoicu/pi-cache-keeper)'s refresh: `/provimux-refresh`
 reloads your server's model list and, where the server lists them, the accounts behind each model; `/cache-keeper-refresh` fetches providers.dev's
@@ -74,8 +76,8 @@ it for Provimux, so it says `Provider is not configured: provimux` (see
 
 **What it does.** It asks your server for its model list again, now, and updates `/model`: models added on the server
 appear, and models it no longer lists are removed at once. Where the server lists its accounts (Provimux does), it
-also reads again which accounts serve each model, so the names in `/model` (`Claude Opus 5.5 · Anthropic sub,
-fallback api`) and what other extensions are told follow the server. From a Provimux that gives them, it also reads the
+also reads again which accounts serve each model, so the names in `/model` (`Claude Opus 5.5 · Anthropic api,
+fallback OpenRouter api`) and what other extensions are told follow the server. From a Provimux that gives them, it also reads the
 prices and cache lifetimes again. A change of priorities on the server reaches the routes other extensions are told
 only here (or in a new session). Where the server lists no accounts, or that lookup fails, the names in `/model` come
 without them.
@@ -169,8 +171,8 @@ cooling down, Provimux sends the conversation to the next, and with session affi
 (`routing.session-affinity: true`) the conversation stays bound there. `/provimux-route` asks your server, afresh at
 every call, and shows:
 
-- which account the conversation is on, in the words of the model names (`Anthropic sub`, `Devin sub`,
-  `OpenRouter api`), and since when;
+- which account the conversation is on, in the words of the model names (`Anthropic api`, `OpenRouter api`), and
+  since when;
 - whether that is a fallback, and from which account, since it was bound there (a release or an automatic return
   starts that history again);
 - whether a higher-priority route is free now or, if not, when the first of them is expected free;
@@ -182,8 +184,8 @@ RPC mode. It offers the release only where the release would go ahead: in the TU
 `/provimux-route release` moves the conversation back, in Pi's interactive terminal and while Pi is not answering:
 
 - It first says what the move may cost and asks. The conversation's next message may read the whole conversation once
-  without cache: in tokens and, where Pi has the model's price, in dollars at list price for that size (on a
-  subscription that is quota, not money). Without a yes nothing is released.
+  without cache: in tokens and, where Pi has the model's price, in dollars at list price for that size. Without a
+  yes nothing is released.
 - With a yes, Provimux removes the binding the check saw, and the next message goes to the first available route by
   priority. Where the conversation may be on a Codex WebSocket, that socket is closed, so the next message is routed
   afresh.
@@ -209,28 +211,28 @@ prints `This server has no conversation routes: /provimux-route needs Provimux 8
 and changes nothing. A model whose name contains `::` cannot be shown: Provimux answers that it has not seen the
 conversation.
 
-**Example.** Your conversation on `claude-opus-5-5` fell back from your subscription to an API key. You type
+**Example.** Your conversation on `claude-opus-5-5` fell back from your Anthropic key to your OpenRouter key. You type
 `/provimux-route`. Pi shows:
 
 ```text
 Route of this conversation on claude-opus-5-5, as Provimux says now (this check sends nothing to a model and costs nothing):
-• Now on: Anthropic api, since 09:35 (40 minutes ago).
-• A fallback: it was on Anthropic sub until 09:35.
+• Now on: OpenRouter api, since 09:35 (40 minutes ago).
+• A fallback: it was on Anthropic api until 09:35.
 • No higher-priority route is free yet: one is expected free at 10:40 (in 25 minutes).
 • Automatic return: off on this server.
 To check again later: /provimux-route.
 ```
 
-After 10:40 it says `A higher-priority route is free now: Anthropic sub.` and
+After 10:40 it says `A higher-priority route is free now: Anthropic api.` and
 `To move it now: /provimux-route release (it says what that may cost and asks first).` You type
 `/provimux-route release`. Pi asks:
 
 ```text
-Move this conversation from Anthropic api to Anthropic sub now?
-Its next message may read the whole conversation once without cache (about 182,000 tokens, about $0.55 at the list price; more where the vendor also charges for writing the new cache). Staying costs a cached read, about $0.05 a message, while the cache is warm. On Anthropic sub this is quota of the subscription, not money: the amounts are at API list price, for comparison.
+Move this conversation from OpenRouter api to Anthropic api now?
+Its next message may read the whole conversation once without cache (about 182,000 tokens, about $0.55 at the list price; more where the vendor also charges for writing the new cache). Staying costs a cached read, about $0.05 a message, while the cache is warm.
 ```
 
-On yes: `Released: this conversation is no longer bound to Anthropic api. Its next message goes to the first available route (now: Anthropic sub), and may read the whole conversation once without cache.`
+On yes: `Released: this conversation is no longer bound to OpenRouter api. Its next message goes to the first available route (now: Anthropic api), and may read the whole conversation once without cache.`
 On no: `Nothing was released.`
 
 **What it changes, and for how long.** Only your server's binding of this conversation for the current model, once:
@@ -281,7 +283,7 @@ Added in pi-provimux:
 - **[Claude Messages format](#claude-messages-format).** Claude models go to `/v1/messages` in Claude's own format,
   automatically where safe. With Pi's long cache retention, that brings Anthropic's 1-hour prompt cache.
 - **[Where each model comes from, in its name](#where-each-model-comes-from-in-its-name).** With Provimux, a model's
-  name ends with what serves it: `Claude Opus 5.5 · Anthropic sub, fallback api`.
+  name ends with the keys that serve it: `Claude Opus 5.5 · Anthropic api, fallback OpenRouter api`.
 - **[Where each model comes from, for other extensions](#where-each-model-comes-from-for-other-extensions).** Over
   Pi's event bus, which accounts may serve each model and, with Provimux, which one answered each response, also over
   the Codex WebSocket. [pi-cache-keeper](https://github.com/ngvoicu/pi-cache-keeper) uses it.
@@ -560,21 +562,21 @@ instead of the Codex Responses format every other model uses. This happens autom
 
 ## Where each model comes from, in its name
 
-Through CLIProxyAPI Pi sees one provider, so its model list does not say whether a model is served by a subscription
-login or by a paid API key, nor by whom. [Provimux](https://github.com/ngvoicu/provimux), or a CLIProxyAPI that lists its credentials
+Through CLIProxyAPI Pi sees one provider, so its model list does not say which of your API keys (or logins) serves a
+model, nor whose. [Provimux](https://github.com/ngvoicu/provimux), or a CLIProxyAPI that lists its credentials
 ([router-for-me/CLIProxyAPI#7634](https://github.com/router-for-me/CLIProxyAPI/pull/7634)), is asked for them with the
 plain model list (`GET /v1/models?include=accounts`, one request per model list refresh), and each model's name then
 ends with where it comes from:
 
 ```
-Claude Opus 5.5 · Anthropic sub, fallback api
-Claude Sonnet 4.6 · Anthropic sub, fallback Antigravity sub
+Claude Opus 5.5 · Anthropic api, fallback OpenRouter api
+GPT-6.1 Terra · OpenAI api
 anthropic/claude-opus-5.5 · OpenRouter api
 ```
 
-- **`sub`** is a subscription login, **`api`** an API key.
+- **`api`** is an API key; a login shows as **`sub`** (see [Subscription logins](#subscription-logins)).
 - **First** comes what CLIProxyAPI may answer with: the credentials at the highest priority, joined by `or` when they
-  differ (`Anthropic sub or api`). **After `fallback`** come the others, highest priority first: what may answer when
+  differ (`Anthropic api or OpenRouter api`). **After `fallback`** come the others, highest priority first: what may answer when
   the first fail or cool down. A service is named again only when it changes.
 - **The service** is the one behind CLIProxyAPI's provider (`claude` is Anthropic, `codex` is OpenAI …). An API key
   goes by the host CLIProxyAPI names for it (`openrouter.ai` is OpenRouter whatever the entry is called; a host that
@@ -591,14 +593,13 @@ word.
 
 ## Which route answered, in the footer
 
-Provimux can serve one model name through several routes (subscription logins, API keys, OpenRouter …). After each
-answer on a Provimux model, the footer says which one answered it, in the words of the model names:
+Provimux can serve one model name through several routes (your Anthropic or OpenAI key, OpenRouter, any login …).
+After each answer on a Provimux model, the footer says which one answered it, in the words of the model names:
 
 ```
-answered: Anthropic sub
-answered: Devin sub
 answered: Anthropic api
 answered: OpenRouter api
+answered: OpenAI api
 ```
 
 It only ever shows the route that produced the answer you see.
@@ -626,7 +627,7 @@ Set `"answered": false` in `~/.pi/agent/provimux.json` to turn it off (takes eff
 ## What really answered, for pi-cache-keeper
 
 With [pi-cache-keeper](https://github.com/ngvoicu/pi-cache-keeper), after a fallback the footer names the cache
-lifetime and the price of what really answered, instead of "unknown". Say your Claude login is overloaded and your
+lifetime and the price of what really answered, instead of "unknown". Say your Anthropic key is rate-limited and your
 server sends the request on to an OpenRouter key: the footer shows OpenRouter's lifetime and price. A name you set
 yourself (`opus`) gets them too, once it has answered.
 
@@ -640,7 +641,7 @@ yourself (`opus`) gets them too, once it has answered.
 [providers.dev](https://providers.dev) entry (except through an account it reaches over an upstream WebSocket; see
 Limitations). That is the model it really sent, at the provider it really sent it to
 (`X-Provimux-Entry`; on the Codex WebSocket, `provimux_entry` in the turn's `response.created`). Behind your name
-`claude-fable-5-2` it can be `claude-subscription/claude-fable-5-2` (your Claude login) or
+`claude-fable-5-2` it can be `anthropic/claude-fable-5-2` (your Anthropic key) or
 `openrouter/anthropic/claude-fable-5.2` (an OpenRouter key). Provimux's model list gives each entry's price, cache
 lifetimes, input window and output limit.
 
@@ -668,9 +669,9 @@ It never reads the list once per answer. It hands each answer's entry, and the l
 
 ## Where each model comes from (for other extensions)
 
-Through CLIProxyAPI Pi sees one provider, but each model is served by a subscription login or an API key of some lab,
-and the two can differ in window, prompt-cache lifetime and price (a Claude login keeps a cache for an hour, a Claude
-API key for 5 minutes by default). This package tells other Pi extensions where each model comes from, over Pi's event
+Through CLIProxyAPI Pi sees one provider, but each model is served by one of your API keys (or a login) at some
+provider, and they can differ in window, prompt-cache lifetime and price (an Anthropic key keeps a cache for 5 minutes
+by default; an OpenRouter key bills at OpenRouter's prices). This package tells other Pi extensions where each model comes from, over Pi's event
 bus (`pi.events`), so that they need to know nothing about CLIProxyAPI.
 [pi-cache-keeper](https://github.com/ngvoicu/pi-cache-keeper) uses it to fill windows, cache lifetimes and prices
 from providers.dev.
@@ -780,6 +781,15 @@ Set `"tps": false` in `~/.pi/agent/provimux.json` to turn off just this helper (
 - If CPA returns HTTP 200 with zero usable models: login still succeeds; re-run `/login Provimux` later after models become available.
 - If the selected model does not provide a non-empty `service_tiers` array: the request is left unchanged; `/fast` and `/ultrafast` still update the global preference and warn when enabling a mode.
 - After `/compact`, threshold compaction, or overflow recovery, the provider closes the reused Codex WebSocket for the current session. CLIProxyAPI binds server-side context to the connection, so a reused socket would keep reporting a near-full `cacheRead` and retrigger proactive compaction even though the client context is now small. SSE is unaffected because it bills from the request body.
+
+## Subscription logins
+
+Provimux can also use a subscription login you own; whether a provider allows that is set by its terms, and you are
+responsible for following them.
+
+In pi-provimux, a login shows as `sub` where a key shows as `api`: in a model's name (`Anthropic sub, fallback api`),
+in the footer (`answered: Anthropic sub`) and in `/provimux-route`. When `/provimux-route release` would move a
+conversation to a login, it says that the amounts are quota of the subscription, not money.
 
 ## Credits
 

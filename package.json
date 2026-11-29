@@ -1,7 +1,7 @@
 {
 	"name": "pi-provimux",
 	"version": "105.0.9",
-	"description": "Provimux's Pi extension: registers the models of Provimux or CLIProxyAPI in Pi, plus TUI elapsed/TPS status",
+	"description": "Provimux's Pi extension: every model your Provimux (or CLIProxyAPI) serves in /model, named with the API keys behind it; the footer names the key that answered, and pi-cache-keeper gets the price and cache lifetimes of what answered",
 	"type": "module",
 	"keywords": [
 		"pi-package",
