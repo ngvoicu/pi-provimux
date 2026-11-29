@@ -1,15 +1,15 @@
 # pi-provimux
 
 **Provimux's extension for [Pi](https://pi.dev).** It adds [Provimux](https://github.com/ngvoicu/provimux), one
-self-hosted, OpenAI-compatible endpoint for all your AI API keys, as a provider in Pi, and works the same with plain
+self-hosted, OpenAI-compatible endpoint for your AI API keys, as a provider in Pi, and works the same with plain
 [CLIProxyAPI](https://github.com/router-for-me/CLIProxyAPI).
 
 Every model your Provimux or CLIProxyAPI serves appears in Pi's `/model`, under the provider `provimux`. With
 Provimux's [Serve only my names](https://github.com/ngvoicu/provimux/blob/main/.github/README.md#serve-only-my-names)
 on (Provimux v8.1.3-pmx.2 or newer), `/model` shows only the names you chose, once the list is read again (when Pi
 starts, or with `/provimux-refresh`). With Provimux, each model's name also says which of your API keys serve it
-(`Anthropic api, fallback OpenRouter api`), the footer names the key that answered, and other Pi extensions learn which
-one it was, with its price and cache lifetimes. With CLIProxyAPI, those parts stay quiet and everything else works.
+(`Anthropic api, fallback OpenRouter api`), the footer names the service that answered (`answered: OpenRouter api`),
+and pi-cache-keeper can get the published prices and cache lifetimes of what answered, when available. With CLIProxyAPI, those parts stay quiet and everything else works.
 
 ```bash
 pi install npm:pi-provimux
@@ -574,7 +574,7 @@ GPT-6.1 Terra · OpenAI api
 anthropic/claude-opus-5.5 · OpenRouter api
 ```
 
-- **`api`** is an API key; a login shows as **`sub`** (see [Subscription logins](#subscription-logins)).
+- **`api`** is an API key; a login shows as **`sub`** (see [Logins](docs/logins.md)).
 - **First** comes what CLIProxyAPI may answer with: the credentials at the highest priority, joined by `or` when they
   differ (`Anthropic api or OpenRouter api`). **After `fallback`** come the others, highest priority first: what may answer when
   the first fail or cool down. A service is named again only when it changes.
@@ -787,9 +787,7 @@ Set `"tps": false` in `~/.pi/agent/provimux.json` to turn off just this helper (
 Provimux can also use a subscription login you own; whether a provider allows that is set by its terms, and you are
 responsible for following them.
 
-In pi-provimux, a login shows as `sub` where a key shows as `api`: in a model's name (`Anthropic sub, fallback api`),
-in the footer (`answered: Anthropic sub`) and in `/provimux-route`. When `/provimux-route release` would move a
-conversation to a login, it says that the amounts are quota of the subscription, not money.
+Reference: [Logins](docs/logins.md).
 
 ## Credits
 

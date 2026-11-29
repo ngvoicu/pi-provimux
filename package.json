@@ -1,7 +1,7 @@
 {
 	"name": "pi-provimux",
 	"version": "105.0.9",
-	"description": "Provimux's Pi extension: every model your Provimux (or CLIProxyAPI) serves in /model, named with the API keys behind it; the footer names the key that answered, and pi-cache-keeper gets the price and cache lifetimes of what answered",
+	"description": "Use your AI API keys in Pi through Provimux or CLIProxyAPI. With Provimux, see which service answered and share published prices and cache lifetimes with pi-cache-keeper when available.",
 	"type": "module",
 	"keywords": [
 		"pi-package",
