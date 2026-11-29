@@ -574,7 +574,7 @@ GPT-6.1 Terra · OpenAI api
 anthropic/claude-opus-5.5 · OpenRouter api
 ```
 
-- **`api`** is an API key; a login shows as **`sub`** (see [Logins](docs/logins.md)).
+- **`api`** is an API key; a login shows as **`sub`** (see [Logins](https://github.com/ngvoicu/pi-provimux/blob/main/docs/logins.md)).
 - **First** comes what CLIProxyAPI may answer with: the credentials at the highest priority, joined by `or` when they
   differ (`Anthropic api or OpenRouter api`). **After `fallback`** come the others, highest priority first: what may answer when
   the first fail or cool down. A service is named again only when it changes.
@@ -692,8 +692,8 @@ from providers.dev.
   `cpa_auth_kind`, `cpa_auth_provider` and `cpa_auth_host` fields Provimux puts on the turn's `response.created`.
   - **With the provider**, `upstreams` is that one credential, whatever its priority, read from the response alone:
     its provider (whatever its letter case), its kind, and its host, where no host means the credential has none. The
-    credential list is not consulted (it may be older than the proxy's state) nor waited for. A Claude login and a
-    Devin login serving the same model are told apart. A credential that leads to a service not known is still
+    credential list is not consulted (it may be older than the proxy's state) nor waited for. Two credentials of
+    different providers serving the same model are told apart. A credential that leads to a service not known is still
     named, so a change of route is seen: by its host for an API key that has one (`api.example.test`), else by its
     provider as the response gives it.
   - **Needs Provimux 8.1.1-pmx.1 or newer**, which sends the provider with the kind. A kind without a provider names
@@ -787,7 +787,7 @@ Set `"tps": false` in `~/.pi/agent/provimux.json` to turn off just this helper (
 Provimux can also use a subscription login you own; whether a provider allows that is set by its terms, and you are
 responsible for following them.
 
-Reference: [Logins](docs/logins.md).
+Reference: [Logins](https://github.com/ngvoicu/pi-provimux/blob/main/docs/logins.md).
 
 ## Credits
 
