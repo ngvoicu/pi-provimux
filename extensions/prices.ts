@@ -230,23 +230,24 @@ export function applyFast(cost: PiProviderCost, rules: readonly FastRule[]): PiP
 	return withTiers(apply(base), (tiers ?? []).map(apply));
 }
 
-/** The dearest of several prices: the highest input price, then output, cache read, cache write; of equal ones the first. */
-export function dearest(costs: readonly PiProviderCost[]): PiProviderCost | undefined {
-	let best: PiProviderCost | undefined;
-	for (const cost of costs) {
-		if (!best) {
-			best = cost;
-			continue;
-		}
-		for (const field of COST_FIELDS) {
-			if (cost[field] > best[field]) {
-				best = cost;
-				break;
-			}
-			if (cost[field] < best[field]) break;
-		}
-	}
-	return best;
+/** Each field's highest rate over the base price and every tier. */
+function highest(cost: PiProviderCost): Record<CostField, number> {
+	const out = { input: cost.input, output: cost.output, cacheRead: cost.cacheRead, cacheWrite: cost.cacheWrite };
+	for (const tier of cost.tiers ?? []) for (const field of COST_FIELDS) out[field] = Math.max(out[field], tier[field]);
+	return out;
+}
+
+/**
+ * The dearest of several entries' prices, whatever order they come in: by each field's highest rate over the base and
+ * every tier, input first, then output, cache read, cache write; of a full tie, the first entry id in alphabetical order.
+ */
+export function dearest(priced: ReadonlyArray<{ entry: string; cost: PiProviderCost }>): PiProviderCost | undefined {
+	const ranked = priced.map((item) => ({ ...item, top: highest(item.cost) }));
+	ranked.sort((a, b) => {
+		for (const field of COST_FIELDS) if (a.top[field] !== b.top[field]) return b.top[field] - a.top[field];
+		return a.entry < b.entry ? -1 : a.entry > b.entry ? 1 : 0;
+	});
+	return ranked[0]?.cost;
 }
 
 /** The entries of providers.dev's `/api.json` as kept: each one's price and Fast rules. */
@@ -328,6 +329,7 @@ const MODEL_PROVIDER_PREFERENCES: Array<{ pattern: RegExp; providers: string[] }
 	{ pattern: /^(?:kimi-|moonshot-)/, providers: ["moonshotai"] },
 	{ pattern: /^minimax-/, providers: ["minimax"] },
 	{ pattern: /^llama-/, providers: ["meta"] },
+	{ pattern: /^qwen/, providers: ["alibaba"] },
 ];
 
 /** Explicit aliases for proxy-specific model ids whose billable base model is known. */

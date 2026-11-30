@@ -1,0 +1,26 @@
+{
+	"models": [
+		{
+			"id": "gemini-3-8-flash",
+			"name": "gemini-3-8-flash",
+			"reasoning": false,
+			"input": [
+				"text"
+			],
+			"cost": {
+				"input": 0.75,
+				"output": 3.75,
+				"cacheRead": 0.075,
+				"cacheWrite": 0
+			},
+			"contextWindow": 1000000,
+			"maxTokens": 64000
+		}
+	],
+	"fastModelIds": [],
+	"inferenceBaseUrl": "http://fixture.invalid/backend-api/",
+	"modelsUrl": "http://fixture.invalid/v1/models?client_version=pi",
+	"fastMode": false,
+	"listsCredentials": false,
+	"fetchedAt": 1764500000000
+}

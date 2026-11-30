@@ -634,11 +634,15 @@ models.dev itself.
 - **With Provimux 8.1.7-pmx.5 or newer, once the model's first account (the one Provimux tries first) has answered:**
   the price of the providers.dev entry its answers named: input, output, cache read, cache write at its shortest
   lifetime, and the prices above a prompt size, as providers.dev publishes them. Provimux's figures give it; for an
-  entry they do not hold, providers.dev's API gives the same entry's.
-- **Several entries under one name** (your `opus` answered as Opus and as Haiku): the dearest entry's whole price (the
-  highest input price, then output, cache read, cache write), so Pi never counts too little. Pi's total can then be
+  entry they do not hold, providers.dev's API gives the same entry's; an entry neither knows is 0. A named entry is
+  never priced by the name the model is shown by.
+- **Several entries under one name** (your `opus` answered as Opus and as Haiku): the dearest entry's whole price, so
+  Pi never counts too little. Dearest is by each price's highest rate over the base and every tier: input first, then
+  output, cache read, cache write; of a full tie, the first entry id in alphabetical order. The order they answered in
+  plays no part. Pi's total can then be
   more than what was spent; the footer and pi-cache-keeper show what really answered, with its own price.
-- **Otherwise** (CLIProxyAPI, an older Provimux, Provimux's figures off, or a model that has not answered yet): the
+- **Otherwise** (CLIProxyAPI, an older Provimux, Provimux's figures off, or a model that has not answered yet): what
+  the accounts answered is not used, even where Provimux still lists it with its figures off, and the
   model is looked up in providers.dev's API by its id, as the models.dev catalog was before: the entry of the model's
   own provider, or the only one, or none. A name providers.dev does not know is priced 0.
 - **A subscription has no price per token; it is counted at the same model's API list price, so the cost shown is
@@ -653,6 +657,9 @@ models.dev itself.
 A model gets its entry's price at the next start or `/provimux-refresh` after its first answer. In Fast or Ultra Fast
 mode, a model sent with the service tier gets that price with providers.dev's rules for the `priority` tier applied
 (see [Fast and Ultra Fast modes](#fast-and-ultra-fast-modes)).
+
+After an update from 105.0.10 or older, the model list saved by that version holds models.dev's prices: they are not
+used. Pi starts with those models at 0 and registers providers.dev's prices once they load, moments later.
 
 ## What really answered, for pi-cache-keeper
 

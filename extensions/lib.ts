@@ -184,7 +184,15 @@ export interface MappedModels {
 	listsCredentials?: boolean;
 	/** The proxy's list gave prices and cache lifetimes per providers.dev entry (`figures`): asked for at once next time. */
 	listsFigures?: boolean;
+	/**
+	 * Where the models' prices come from: "providers.dev". A cache without it (105.0.10 or older) holds models.dev's
+	 * prices, which are not used: its models are read with no price until providers.dev's prices load.
+	 */
+	prices?: typeof PRICES_SOURCE;
 }
+
+/** The price source a model cache records (`MappedModels.prices`). */
+export const PRICES_SOURCE = "providers.dev";
 
 export interface ModelsCacheFile extends MappedModels {
 	fetchedAt: number;
@@ -367,7 +375,16 @@ export function loadModelsCache(agentDir: string, baseUrlInput: string): ModelsC
 		) {
 			return null;
 		}
-		return parsed as ModelsCacheFile;
+		const cache = parsed as ModelsCacheFile;
+		// Prices of another source (models.dev, before providers.dev's) are not shown, not even until the refresh.
+		if (cache.prices !== PRICES_SOURCE) {
+			return {
+				...cache,
+				prices: PRICES_SOURCE,
+				models: cache.models.map((model) => ({ ...model, cost: { ...ZERO_COST } })),
+			};
+		}
+		return cache;
 	} catch {
 		return null;
 	}
@@ -898,9 +915,9 @@ export function reportedMaxTokens(model: CodexClientModel): number | undefined {
 }
 
 /**
- * An entry's price as providers.dev gives it: Provimux's figures for it where they hold it, else providers.dev's API
- * for the same entry; undefined where neither has it. A subscription with no price per token: the same model's API
- * list price (prices.ts). A model sent with the Fast tier: with providers.dev's rules for
+ * A named entry's price as providers.dev gives it: Provimux's figures for it where they hold it, else providers.dev's
+ * API for the same entry (a subscription with no price per token: its API twin's, prices.ts), else 0. Never the price
+ * of the name the model is shown by. A model sent with the Fast tier: with providers.dev's rules for
  * that tier, where it states them.
  */
 function entryCost(
@@ -908,7 +925,7 @@ function entryCost(
 	figures: GatewayFigures | undefined,
 	prices: PriceCatalog,
 	fastTier: boolean,
-): PiProviderCost | undefined {
+): PiProviderCost {
 	const record = prices.byEntry.get(entry);
 	if (figures && Object.hasOwn(figures.entries, entry)) {
 		const held = figures.entries[entry] as { price?: { billing?: unknown } };
@@ -916,7 +933,7 @@ function entryCost(
 		if (record?.twin && held.price?.billing === "unknown") return recordCost(record, fastTier);
 		return recordCost({ cost: figuresCost(held.price), ...(record?.fast ? { fast: record.fast } : {}) }, fastTier);
 	}
-	return record ? recordCost(record, fastTier) : undefined;
+	return record ? recordCost(record, fastTier) : { ...ZERO_COST };
 }
 
 export async function loadMappedModels(
@@ -959,12 +976,15 @@ export async function loadMappedModels(
 			const mapped = toPiModel(model, prices, effectiveFastMode, claudeFormat, source);
 			if (mapped && claudeFormat) claudeFormatIds.add(mapped.id);
 			if (!mapped || !prices) return mapped;
-			// The entries the first account answered as: their price, the dearest of several.
+			// The entries the first account answered as: their price, the dearest of several. With the gateway's figures
+			// off, what it answered is not used: the model is priced by the name it is shown by.
+			if (sources.figures?.state === "off") return mapped;
 			const fastTier = effectiveFastMode && !claudeFormat && supportsFastServiceTier(model);
-			const costs = (sources.firstEntries?.get(mapped.id) ?? [])
-				.map((entry) => entryCost(entry, sources.figures, prices, fastTier))
-				.filter((cost): cost is PiProviderCost => cost !== undefined);
-			const cost = dearest(costs);
+			const priced = (sources.firstEntries?.get(mapped.id) ?? []).map((entry) => ({
+				entry,
+				cost: entryCost(entry, sources.figures, prices, fastTier),
+			}));
+			const cost = dearest(priced);
 			return cost ? { ...mapped, cost } : mapped;
 		})
 		.filter((model): model is PiProviderModel => model !== null);
@@ -989,6 +1009,7 @@ export async function loadMappedModels(
 		// Said only by a list that was read: a failed lookup says nothing either way.
 		...(sources.read ? { listsCredentials: sources.accounts.size > 0 } : {}),
 		...(sources.figures ? { listsFigures: true } : {}),
+		prices: PRICES_SOURCE,
 	};
 }
 

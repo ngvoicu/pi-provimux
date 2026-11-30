@@ -61,6 +61,7 @@ function createMappedModels(
 		inferenceBaseUrl: endpoints.inferenceBaseUrl,
 		modelsUrl: endpoints.modelsUrl,
 		...(options.fastMode === undefined ? {} : { fastMode: options.fastMode }),
+		prices: "providers.dev",
 	};
 }
 

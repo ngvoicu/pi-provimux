@@ -382,11 +382,32 @@ describe("reading providers.dev's prices", () => {
 		).toEqual({ input: 7, output: 4, cacheRead: 6, cacheWrite: 8 });
 	});
 
-	it("the dearest: by input, then output, cache read, cache write; of equal ones the first", () => {
+	it("the dearest: each field's highest rate over base and tiers, input first; of a full tie, the first id", () => {
 		const a = { input: 1, output: 9, cacheRead: 0, cacheWrite: 0 };
 		const b = { input: 2, output: 1, cacheRead: 0, cacheWrite: 0 };
-		const c = { input: 2, output: 1, cacheRead: 0, cacheWrite: 0, tiers: [] };
-		expect(dearest([a, b, c])).toBe(b);
+		// Equal to b at the base, dearer above a size: its highest input is 3.
+		const c = { ...b, tiers: [{ inputTokensAbove: 9, input: 3, output: 1, cacheRead: 0, cacheWrite: 0 }] };
+		const priced = [
+			{ entry: "x/a", cost: a },
+			{ entry: "x/b", cost: b },
+			{ entry: "x/c", cost: c },
+		];
+		expect(dearest(priced)).toBe(c);
+		expect(dearest([...priced].reverse())).toBe(c);
+		// A full tie: the first entry id in alphabetical order, whatever the order given.
+		const twin = { ...b };
+		expect(
+			dearest([
+				{ entry: "z/b", cost: twin },
+				{ entry: "x/b", cost: b },
+			]),
+		).toBe(b);
+		expect(
+			dearest([
+				{ entry: "x/b", cost: b },
+				{ entry: "z/b", cost: twin },
+			]),
+		).toBe(b);
 		expect(dearest([])).toBeUndefined();
 	});
 
