@@ -11,11 +11,11 @@ import {
 	fetchModelSources,
 	loadBuiltinClaudeFormatCatalog,
 	loadMappedModels,
-	type ModelsDevCostCatalog,
 	reportedMaxTokens,
 	resolveClaudeMessagesDefault,
 	toPiModel,
 } from "../extensions/lib.ts";
+import { buildPriceCatalog } from "../extensions/prices.ts";
 
 const CATALOG = buildClaudeFormatCatalog([
 	{
@@ -140,11 +140,9 @@ describe("toPiModel with the Claude format", () => {
 		const fastCapable: CodexClientModel = { ...model, service_tiers: [{ id: "priority" }] };
 		const standard = { input: 5, output: 25, cacheRead: 0.5, cacheWrite: 6.25 };
 		const fast = { input: 15, output: 75, cacheRead: 1.5, cacheWrite: 18.75 };
-		const entries = [{ providerId: "anthropic", modelId: "claude-opus-5-5", standard, fast }];
-		const costs: ModelsDevCostCatalog = {
-			exact: new Map([["claude-opus-5-5", entries]]),
-			normalized: new Map([["claude-opus-5-5", entries]]),
-		};
+		const record = { cost: standard, fast: [{ field: "*" as const, op: "multiply" as const, amount: 3 }] };
+		const costs = buildPriceCatalog({ anthropic: { "claude-opus-5-5": record } });
+		expect(fast).toEqual({ input: 15, output: 75, cacheRead: 1.5, cacheWrite: 18.75 });
 		expect(toPiModel(fastCapable, costs, true, entry)?.cost.input).toBe(5);
 		expect(toPiModel(fastCapable, costs, false, entry)?.cost.input).toBe(5);
 		// On the Codex format the speed tier is sent, and the Fast price applies.

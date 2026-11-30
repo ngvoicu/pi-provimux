@@ -3,11 +3,20 @@
  */
 
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { readStoredCredential } from "@earendil-works/pi-coding-agent";
 import type { FastPreference } from "./fast.ts";
-import { type GatewayFigures, parseFigures, type SourcesReader } from "./figures.ts";
+import { firstAccountEntries, type GatewayFigures, parseFigures, type SourcesReader } from "./figures.ts";
+import {
+	dearest,
+	fetchPriceCatalog,
+	figuresCost,
+	matchModelPrice,
+	normalizeModelKey,
+	type PriceCatalog,
+	recordCost,
+	stripModelNamespace,
+} from "./prices.ts";
 import { type Account, parseAccounts, sourceLabel } from "./sources.ts";
 
 // Local shape matching pi ThinkingLevelMap; avoid hard runtime peer imports here.
@@ -45,7 +54,6 @@ export const MODELS_REQUEST_TIMEOUT_MS = 60_000;
 
 /** Keep login credentials effectively permanent; reconfigure via /login. */
 export const CREDENTIAL_TTL_MS = 100 * 365 * 24 * 60 * 60 * 1000;
-export const MODELS_DEV_CACHE_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours
 
 export const ZERO_COST = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } as const;
 export const DEFAULT_MAX_TOKENS = 16384;
@@ -176,42 +184,18 @@ export interface MappedModels {
 	listsCredentials?: boolean;
 	/** The proxy's list gave prices and cache lifetimes per providers.dev entry (`figures`): asked for at once next time. */
 	listsFigures?: boolean;
+	/**
+	 * Where the models' prices come from: "providers.dev". A cache without it (105.0.10 or older) holds models.dev's
+	 * prices, which are not used: its models are read with no price until providers.dev's prices load.
+	 */
+	prices?: typeof PRICES_SOURCE;
 }
+
+/** The price source a model cache records (`MappedModels.prices`). */
+export const PRICES_SOURCE = "providers.dev";
 
 export interface ModelsCacheFile extends MappedModels {
 	fetchedAt: number;
-}
-
-interface ModelsDevCostPayload {
-	input?: unknown;
-	output?: unknown;
-	cache_read?: unknown;
-	cache_write?: unknown;
-	tiers?: unknown;
-	context_over_200k?: unknown;
-}
-
-interface ModelsDevModePayload {
-	cost?: ModelsDevCostPayload;
-}
-
-interface ModelsDevModelPayload {
-	cost?: ModelsDevCostPayload;
-	experimental?: {
-		modes?: Record<string, ModelsDevModePayload | undefined>;
-	};
-}
-
-export interface ModelsDevCostEntry {
-	providerId: string;
-	modelId: string;
-	standard: PiProviderCost;
-	fast?: PiProviderCost;
-}
-
-export interface ModelsDevCostCatalog {
-	exact: Map<string, ModelsDevCostEntry[]>;
-	normalized: Map<string, ModelsDevCostEntry[]>;
 }
 
 export interface OAuthRefreshMeta {
@@ -391,7 +375,16 @@ export function loadModelsCache(agentDir: string, baseUrlInput: string): ModelsC
 		) {
 			return null;
 		}
-		return parsed as ModelsCacheFile;
+		const cache = parsed as ModelsCacheFile;
+		// Prices of another source (models.dev, before providers.dev's) are not shown, not even until the refresh.
+		if (cache.prices !== PRICES_SOURCE) {
+			return {
+				...cache,
+				prices: PRICES_SOURCE,
+				models: cache.models.map((model) => ({ ...model, cost: { ...ZERO_COST } })),
+			};
+		}
+		return cache;
 	} catch {
 		return null;
 	}
@@ -624,7 +617,8 @@ export function supportsReasoningEffortUpdates(model: CodexClientModel): boolean
 
 export function toPiModel(
 	model: CodexClientModel,
-	costCatalog?: ModelsDevCostCatalog,
+	/** providers.dev's prices; without them every price is 0. */
+	prices?: PriceCatalog,
 	fastMode = false,
 	claudeFormat?: ClaudeFormatEntry,
 	/** Where the model comes from ("Anthropic sub, fallback api"), added to its name. */
@@ -650,8 +644,8 @@ export function toPiModel(
 		DEFAULT_CONTEXT_WINDOW;
 
 	// The Fast price only where a speed tier is sent: Claude-format models go to /v1/messages without one.
-	const cost = costCatalog
-		? matchModelCost(id, costCatalog, fastMode && !claudeFormat && supportsFastServiceTier(model))
+	const cost = prices
+		? matchModelPrice(id, prices, fastMode && !claudeFormat && supportsFastServiceTier(model))
 		: { ...ZERO_COST };
 
 	const maxTokens = reportedMaxTokens(model) ?? DEFAULT_MAX_TOKENS;
@@ -751,285 +745,8 @@ export interface ResolvedModelsResult {
 	fromCache: boolean;
 }
 
-const MODEL_NAMESPACE_PREFIX =
-	/^(openai|anthropic|google(?:-vertex)?|xai|deepseek|mistral|cohere|zhipuai|moonshotai|minimax|meta)[/:.]/i;
-
-const MODEL_PROVIDER_PREFERENCES: Array<{ pattern: RegExp; providers: string[] }> = [
-	{ pattern: /^(?:gpt-|o[134](?:-|$)|chatgpt-|codex-)/, providers: ["openai", "openai-codex", "opencode"] },
-	{ pattern: /^claude-/, providers: ["anthropic"] },
-	{ pattern: /^(?:gemini-|gemma-)/, providers: ["google", "google-vertex"] },
-	{ pattern: /^grok-/, providers: ["xai"] },
-	{ pattern: /^deepseek-/, providers: ["deepseek"] },
-	{ pattern: /^mistral-/, providers: ["mistral"] },
-	{ pattern: /^command-/, providers: ["cohere"] },
-	{ pattern: /^glm-/, providers: ["zhipuai"] },
-	{ pattern: /^(?:kimi-|moonshot-)/, providers: ["moonshotai"] },
-	{ pattern: /^minimax-/, providers: ["minimax"] },
-	{ pattern: /^llama-/, providers: ["meta"] },
-];
-
-/** Explicit aliases for proxy-specific model ids whose billable base model is known. */
-const MODEL_PRICE_ALIASES: Record<string, string[]> = {
-	"gemini-pro-agent": ["gemini-3.1-pro-preview"],
-	"gemini-3.1-pro-low": ["gemini-3.1-pro-preview"],
-	"gemini-3.6-flash-high": ["gemini-3.6-flash"],
-	"gemini-3-flash-agent": ["gemini-3.5-flash"],
-	"grok-composer-2.5-fast": ["grok-4.3"],
-	"grok-3-mini": ["xai/grok-3-mini"],
-};
-
 function asRecord(value: unknown): Record<string, unknown> | undefined {
 	return value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : undefined;
-}
-
-function finiteNumber(value: unknown): number | undefined {
-	return typeof value === "number" && Number.isFinite(value) ? value : undefined;
-}
-
-function readCostRate(
-	source: Record<string, unknown>,
-	key: "input" | "output" | "cacheRead" | "cacheWrite",
-	fallback: number,
-): number {
-	const rawKey = key === "cacheRead" ? "cache_read" : key === "cacheWrite" ? "cache_write" : key;
-	return finiteNumber(source[key] ?? source[rawKey]) ?? fallback;
-}
-
-function parseModelsDevCost(raw: ModelsDevCostPayload | undefined): PiProviderCost | undefined {
-	if (!raw) return undefined;
-	const source = raw as Record<string, unknown>;
-	const input = finiteNumber(source.input);
-	const output = finiteNumber(source.output);
-	if (input === undefined && output === undefined) return undefined;
-
-	const cost: PiProviderCost = {
-		input: input ?? 0,
-		output: output ?? 0,
-		cacheRead: readCostRate(source, "cacheRead", 0),
-		cacheWrite: readCostRate(source, "cacheWrite", 0),
-	};
-	const tiers = new Map<number, PiProviderCostTier>();
-
-	const addTier = (rawTier: unknown, fallbackThreshold?: number): void => {
-		const tierSource = asRecord(rawTier);
-		if (!tierSource) return;
-		const descriptor = asRecord(tierSource.tier);
-		if (descriptor?.type !== undefined && descriptor.type !== "context") return;
-		const threshold =
-			finiteNumber(tierSource.inputTokensAbove) ?? finiteNumber(descriptor?.size) ?? fallbackThreshold;
-		if (threshold === undefined || threshold <= 0) return;
-		tiers.set(threshold, {
-			input: readCostRate(tierSource, "input", cost.input),
-			output: readCostRate(tierSource, "output", cost.output),
-			cacheRead: readCostRate(tierSource, "cacheRead", cost.cacheRead),
-			cacheWrite: readCostRate(tierSource, "cacheWrite", cost.cacheWrite),
-			inputTokensAbove: threshold,
-		});
-	};
-
-	if (Array.isArray(source.tiers)) {
-		for (const tier of source.tiers) addTier(tier);
-	}
-	if (tiers.size === 0) {
-		// Older models.dev records may expose only this compatibility shortcut.
-		addTier(source.context_over_200k, 200000);
-	}
-	if (tiers.size > 0) {
-		cost.tiers = Array.from(tiers.values()).sort((a, b) => a.inputTokensAbove - b.inputTokensAbove);
-	}
-	return cost;
-}
-
-function cloneCost(cost: PiProviderCost): PiProviderCost {
-	return {
-		input: cost.input,
-		output: cost.output,
-		cacheRead: cost.cacheRead,
-		cacheWrite: cost.cacheWrite,
-		...(cost.tiers ? { tiers: cost.tiers.map((tier) => ({ ...tier })) } : {}),
-	};
-}
-
-function stripModelNamespace(modelId: string): string {
-	return modelId.trim().toLowerCase().replace(MODEL_NAMESPACE_PREFIX, "");
-}
-
-function normalizeModelKey(modelId: string): string {
-	return stripModelNamespace(modelId).replace(/[^a-z0-9]/g, "");
-}
-
-function uniqueStrings(values: string[]): string[] {
-	return Array.from(new Set(values.filter((value) => value.length > 0)));
-}
-
-function preferredProvidersForModel(modelId: string): string[] {
-	const normalizedId = stripModelNamespace(modelId);
-	const namespace = modelId.trim().toLowerCase().match(MODEL_NAMESPACE_PREFIX)?.[1];
-	const familyProviders =
-		MODEL_PROVIDER_PREFERENCES.find(({ pattern }) => pattern.test(normalizedId))?.providers ?? [];
-	return uniqueStrings([namespace ?? "", ...familyProviders]);
-}
-
-function addCatalogEntry(catalog: Map<string, ModelsDevCostEntry[]>, key: string, entry: ModelsDevCostEntry): void {
-	if (!key) return;
-	const entries = catalog.get(key) ?? [];
-	if (!entries.some((candidate) => candidate.providerId === entry.providerId && candidate.modelId === entry.modelId)) {
-		entries.push(entry);
-		catalog.set(key, entries);
-	}
-}
-
-function addModelsDevEntry(catalog: ModelsDevCostCatalog, entry: ModelsDevCostEntry): void {
-	const rawId = entry.modelId.trim().toLowerCase();
-	const strippedId = stripModelNamespace(rawId);
-	for (const key of uniqueStrings([rawId, strippedId])) {
-		addCatalogEntry(catalog.exact, key, entry);
-	}
-	addCatalogEntry(catalog.normalized, normalizeModelKey(rawId), entry);
-}
-
-function sameCostVariants(entries: ModelsDevCostEntry[]): boolean {
-	const fingerprints = new Set(entries.map((entry) => JSON.stringify({ standard: entry.standard, fast: entry.fast })));
-	return fingerprints.size === 1;
-}
-
-function selectModelsDevEntry(entries: ModelsDevCostEntry[], modelId: string): ModelsDevCostEntry | undefined {
-	if (entries.length === 0) return undefined;
-	const preferredProviders = preferredProvidersForModel(modelId);
-	for (const providerId of preferredProviders) {
-		const match = entries.find((entry) => entry.providerId === providerId);
-		if (match) return match;
-	}
-	if (entries.length === 1 || sameCostVariants(entries)) {
-		return [...entries].sort((a, b) => a.providerId.localeCompare(b.providerId))[0];
-	}
-	// Do not silently pick an arbitrary reseller price when the source is ambiguous.
-	return undefined;
-}
-
-function findDirectModelsDevEntry(modelId: string, catalog: ModelsDevCostCatalog): ModelsDevCostEntry | undefined {
-	const rawId = modelId.trim().toLowerCase();
-	const exactKeys = uniqueStrings([rawId, stripModelNamespace(rawId)]);
-	for (const key of exactKeys) {
-		const match = selectModelsDevEntry(catalog.exact.get(key) ?? [], modelId);
-		if (match) return match;
-	}
-	return selectModelsDevEntry(catalog.normalized.get(normalizeModelKey(rawId)) ?? [], modelId);
-}
-
-function findModelsDevEntry(modelId: string, catalog: ModelsDevCostCatalog): ModelsDevCostEntry | undefined {
-	const rawId = modelId.trim().toLowerCase();
-	const lookupIds = uniqueStrings([rawId, ...(MODEL_PRICE_ALIASES[rawId] ?? [])]);
-	for (const lookupId of lookupIds) {
-		const match = findDirectModelsDevEntry(lookupId, catalog);
-		if (match) return match;
-	}
-	return undefined;
-}
-
-interface ModelsDevCacheFile {
-	timestamp: number;
-	providers: Record<string, unknown>;
-}
-
-function getModelsDevCachePath(agentDir?: string): string {
-	if (agentDir?.trim()) {
-		return join(agentDir, "tmp", "models-dev-cache.json");
-	}
-	return join(tmpdir(), "pi-provimux-models-dev-cache.json");
-}
-
-function readModelsDevCacheFile(cachePath: string): ModelsDevCacheFile | null {
-	try {
-		const raw = readFileSync(cachePath, "utf8");
-		const parsed = asRecord(JSON.parse(raw));
-		if (!parsed || typeof parsed.timestamp !== "number" || !Number.isFinite(parsed.timestamp)) return null;
-		const providers = asRecord(parsed.providers);
-		if (!providers || !isModelsDevProviders(providers)) return null;
-		return { timestamp: parsed.timestamp, providers };
-	} catch {
-		return null;
-	}
-}
-
-function writeModelsDevCacheFile(cachePath: string, providers: Record<string, unknown>): void {
-	try {
-		mkdirSync(dirname(cachePath), { recursive: true });
-		const payload: ModelsDevCacheFile = {
-			timestamp: Date.now(),
-			providers,
-		};
-		writeFileSync(cachePath, JSON.stringify(payload), "utf8");
-	} catch {
-		// Ignore write failure (e.g. read-only filesystem)
-	}
-}
-
-function isModelsDevProviders(value: Record<string, unknown>): boolean {
-	return Object.values(value).some((providerValue) => {
-		const provider = asRecord(providerValue);
-		return asRecord(provider?.models) !== undefined;
-	});
-}
-
-function buildCatalogFromProviders(providers: Record<string, unknown>): ModelsDevCostCatalog {
-	const catalog: ModelsDevCostCatalog = { exact: new Map(), normalized: new Map() };
-	for (const [providerId, providerValue] of Object.entries(providers)) {
-		const provider = asRecord(providerValue);
-		const models = asRecord(provider?.models);
-		if (!models) continue;
-		for (const [modelId, modelValue] of Object.entries(models)) {
-			const model = asRecord(modelValue) as ModelsDevModelPayload | undefined;
-			const standard = parseModelsDevCost(model?.cost);
-			if (!standard) continue;
-			const fast = parseModelsDevCost(model?.experimental?.modes?.fast?.cost);
-			addModelsDevEntry(catalog, { providerId, modelId, standard, fast });
-		}
-	}
-	return catalog;
-}
-
-export async function fetchModelsDevCostMap(
-	agentDir?: string,
-	forceRefresh = false,
-	signal?: AbortSignal,
-): Promise<ModelsDevCostCatalog> {
-	const cachePath = getModelsDevCachePath(agentDir);
-	const cached = readModelsDevCacheFile(cachePath);
-
-	if (!forceRefresh && cached && Date.now() - cached.timestamp < MODELS_DEV_CACHE_TTL_MS) {
-		return buildCatalogFromProviders(cached.providers);
-	}
-
-	const controller = new AbortController();
-	const timeoutId = setTimeout(() => controller.abort(), 3000);
-	const requestSignal = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal;
-	try {
-		const response = await fetch("https://models.dev/api.json", { signal: requestSignal });
-		if (response.ok) {
-			const providers = asRecord(await response.json());
-			if (providers && isModelsDevProviders(providers)) {
-				writeModelsDevCacheFile(cachePath, providers);
-				return buildCatalogFromProviders(providers);
-			}
-		}
-	} catch {
-		// Retain stale cache if network/JSON fails
-	} finally {
-		clearTimeout(timeoutId);
-	}
-
-	if (cached) {
-		return buildCatalogFromProviders(cached.providers);
-	}
-
-	return { exact: new Map(), normalized: new Map() };
-}
-
-export function matchModelCost(modelId: string, costCatalog: ModelsDevCostCatalog, isFastMode = false): PiProviderCost {
-	const entry = findModelsDevEntry(modelId, costCatalog);
-	if (!entry) return { ...ZERO_COST };
-	return cloneCost(isFastMode && entry.fast ? entry.fast : entry.standard);
 }
 
 // ---------------------------------------------------------------------------
@@ -1110,6 +827,8 @@ export interface ModelSources {
 	figures?: GatewayFigures;
 	/** An account row carries `answered`: a Provimux that names each answer's entry. */
 	answers?: boolean;
+	/** Model id → the entries its first account's recorded answers named, newest first. */
+	firstEntries?: Map<string, string[]>;
 }
 
 /**
@@ -1162,6 +881,11 @@ async function readModelSources(
 			// A row that says what its answers were (`answered`): from a Provimux that gives figures.
 			if (Array.isArray(record?.accounts) && record.accounts.some((row) => Array.isArray(asRecord(row)?.answered)))
 				sources.answers = true;
+			const entries = firstAccountEntries(record?.accounts);
+			if (entries.length > 0) {
+				sources.firstEntries ??= new Map();
+				sources.firstEntries.set(id, entries);
+			}
 		}
 		const held = parseFigures(asRecord(body)?.figures);
 		if (held) sources.figures = held;
@@ -1190,6 +914,28 @@ export function reportedMaxTokens(model: CodexClientModel): number | undefined {
 	return undefined;
 }
 
+/**
+ * A named entry's price as providers.dev gives it: Provimux's figures for it where they hold it, else providers.dev's
+ * API for the same entry (a subscription with no price per token: its API twin's, prices.ts), else 0. Never the price
+ * of the name the model is shown by. A model sent with the Fast tier: with providers.dev's rules for
+ * that tier, where it states them.
+ */
+function entryCost(
+	entry: string,
+	figures: GatewayFigures | undefined,
+	prices: PriceCatalog,
+	fastTier: boolean,
+): PiProviderCost {
+	const record = prices.byEntry.get(entry);
+	if (figures && Object.hasOwn(figures.entries, entry)) {
+		const held = figures.entries[entry] as { price?: { billing?: unknown } };
+		// A subscription with no price per token (the figures give none): its API twin's price, from providers.dev's API.
+		if (record?.twin && held.price?.billing === "unknown") return recordCost(record, fastTier);
+		return recordCost({ cost: figuresCost(held.price), ...(record?.fast ? { fast: record.fast } : {}) }, fastTier);
+	}
+	return record ? recordCost(record, fastTier) : { ...ZERO_COST };
+}
+
 export async function loadMappedModels(
 	baseUrlInput: string,
 	apiKey: string,
@@ -1206,9 +952,9 @@ export async function loadMappedModels(
 	const timeoutMs = typeof timeoutOrFastMode === "number" ? timeoutOrFastMode : MODELS_REQUEST_TIMEOUT_MS;
 	const endpoints = resolveEndpoints(baseUrlInput);
 	// One request serves both: the owners decide the Claude format, the credentials say where a model comes from.
-	const [remoteModels, costCatalog, sources, claudeCatalog] = await Promise.all([
+	const [remoteModels, prices, sources, claudeCatalog] = await Promise.all([
 		fetchCodexModels(endpoints.modelsUrl, apiKey, timeoutMs, signal),
-		pricingEnabled ? fetchModelsDevCostMap(agentDir, false, signal) : Promise.resolve(undefined),
+		pricingEnabled ? fetchPriceCatalog(agentDir, false, signal) : Promise.resolve(undefined),
 		(list.readSources ?? fetchModelSources)(
 			endpoints.plainModelsUrl,
 			apiKey,
@@ -1227,9 +973,19 @@ export async function loadMappedModels(
 					? claudeFormatFor(codexModelId(model), owners, claudeCatalog)
 					: undefined;
 			const source = sourceLabel(sources.accounts.get(codexModelId(model)) ?? []);
-			const mapped = toPiModel(model, costCatalog, effectiveFastMode, claudeFormat, source);
+			const mapped = toPiModel(model, prices, effectiveFastMode, claudeFormat, source);
 			if (mapped && claudeFormat) claudeFormatIds.add(mapped.id);
-			return mapped;
+			if (!mapped || !prices) return mapped;
+			// The entries the first account answered as: their price, the dearest of several. With the gateway's figures
+			// off, what it answered is not used: the model is priced by the name it is shown by.
+			if (sources.figures?.state === "off") return mapped;
+			const fastTier = effectiveFastMode && !claudeFormat && supportsFastServiceTier(model);
+			const priced = (sources.firstEntries?.get(mapped.id) ?? []).map((entry) => ({
+				entry,
+				cost: entryCost(entry, sources.figures, prices, fastTier),
+			}));
+			const cost = dearest(priced);
+			return cost ? { ...mapped, cost } : mapped;
 		})
 		.filter((model): model is PiProviderModel => model !== null);
 	// Fast mode is a Codex-format service tier; Claude-format models don't use it.
@@ -1253,6 +1009,7 @@ export async function loadMappedModels(
 		// Said only by a list that was read: a failed lookup says nothing either way.
 		...(sources.read ? { listsCredentials: sources.accounts.size > 0 } : {}),
 		...(sources.figures ? { listsFigures: true } : {}),
+		prices: PRICES_SOURCE,
 	};
 }
 

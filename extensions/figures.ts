@@ -1,7 +1,11 @@
 /**
  * The prices and cache lifetimes a Provimux gateway gives for the providers.dev entry of each answer, held and handed on
- * to other extensions (pi-cache-keeper shows them). This extension prices nothing with them: Pi counts each turn at the
- * model's own price, as before.
+ * to other extensions (pi-cache-keeper shows them), and the entries each model's price is taken from in Pi.
+ *
+ * A model is priced as the entries its first account (the one Provimux tries first: the list gives the accounts in the
+ * order they are tried) answered as, in its recorded answers: one entry, that entry's price; several, the dearest
+ * (prices.ts). The context window and the output limit are never taken from the figures: they stay the gateway's own
+ * list's, which is the value that holds on every route behind the name.
  *
  * A Provimux that has them answers `/v1/models?include=accounts,figures` with a `figures` object (contract 1): per
  * providers.dev entry (`<provider>/<model>`, the first slash ends the provider) its price, cache lifetimes, input window
@@ -37,6 +41,8 @@ export interface ListedSources {
 	figures?: GatewayFigures;
 	/** Any account row carries `answered`: a gateway that names answers' entries. */
 	answers?: boolean;
+	/** Model id → the entries its first account's recorded answers named (none where they named none). */
+	firstEntries?: Map<string, string[]>;
 	read?: boolean;
 }
 
@@ -61,6 +67,20 @@ export function parseFigures(value: unknown): GatewayFigures | undefined {
 		// With the gateway's figures off or none held, no entry is used whatever the list holds.
 		entries: state === "held" ? entries : Object.create(null),
 	};
+}
+
+/**
+ * The entries the first of a list row's accounts answered as: every entry its recorded answers (`answered`) name, each
+ * once, newest first. An answer that named none is not counted. Empty where it has no such record.
+ */
+export function firstAccountEntries(accounts: unknown): string[] {
+	if (!Array.isArray(accounts)) return [];
+	const first = accounts.find(
+		(account) => isRecord(account) && typeof account.provider === "string" && typeof account.kind === "string",
+	) as Record<string, unknown> | undefined;
+	const answered = Array.isArray(first?.answered) ? first.answered : [];
+	const entries = answered.map((item) => (isRecord(item) ? text(item.entry) : undefined));
+	return [...new Set(entries.filter((entry): entry is string => entry !== undefined))];
 }
 
 /** The figures as handed on to other extensions: the gateway's own field names, the entries as it gave them. */

@@ -17,6 +17,7 @@ import { FastModeController } from "../extensions/fast.ts";
 import { FastFooterController, formatFastModelStatus } from "../extensions/fast-footer.ts";
 import { loadMappedModels } from "../extensions/lib.ts";
 import { PauseController } from "../extensions/pause.ts";
+import { providersDevCatalog } from "./providers-dev-catalog.ts";
 
 const model = {
 	id: "gpt-5.4",
@@ -363,30 +364,16 @@ describe("Fast catalog mapping", () => {
 });
 
 describe("Fast pricing mapping", () => {
-	it("uses models.dev standard and experimental Fast prices when loading CPA models", async () => {
+	it("uses providers.dev's price, and its priority tier's rule for Fast mode, when loading CPA models", async () => {
 		const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
-			if (String(input).startsWith("https://models.dev/")) {
-				return new Response(
-					JSON.stringify({
-						openai: {
-							models: {
-								"gpt-5.6-sol": {
-									cost: {
-										input: 5,
-										output: 30,
-										cache_read: 0.5,
-										cache_write: 6.25,
-									},
-									experimental: {
-										modes: {
-											fast: { cost: { input: 10, output: 60, cache_read: 1, cache_write: 12.5 } },
-										},
-									},
-								},
-							},
+			if (String(input) === "https://providers.dev/api.json") {
+				return Response.json(
+					providersDevCatalog({
+						"openai/gpt-5.6-sol": {
+							price: { input: 5, output: 30, cache_read: 0.5, cache_write: 6.25 },
+							priority: 2,
 						},
 					}),
-					{ status: 200, headers: { "Content-Type": "application/json" } },
 				);
 			}
 			return new Response(

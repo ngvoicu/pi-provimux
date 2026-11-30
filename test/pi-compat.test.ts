@@ -18,6 +18,7 @@ import type { ProvimuxCodexStreamSimple } from "../extensions/codex-stream.ts";
 import * as codexStream from "../extensions/codex-stream.ts";
 import providerExtension, { COMPAT_SOURCE_ID, resetCompatCoordinator } from "../extensions/index.ts";
 import { AUTH_FILE_NAME } from "../extensions/lib.ts";
+import { providersDevCatalog } from "./providers-dev-catalog.ts";
 
 const PROVIMUX_ENV_NAMES = [
 	"PROVIMUX_API_KEY",
@@ -93,6 +94,7 @@ describe("pi 0.82.0 compatibility", () => {
 	afterEach(() => {
 		resetCompatCoordinator();
 		unregisterApiProviders(COMPAT_SOURCE_ID);
+		vi.restoreAllMocks();
 	});
 
 	it("registers oauth login and both speed commands, and no provider command", async () => {
@@ -150,25 +152,14 @@ describe("pi 0.82.0 compatibility", () => {
 			const commands = new Map<string, Parameters<ExtensionAPI["registerCommand"]>[1]>();
 			const { pi, modelRegistry, registeredModels } = createPiMock(commands);
 			const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
-				if (String(input).startsWith("https://models.dev/")) {
-					return new Response(
-						JSON.stringify({
-							openai: {
-								models: {
-									"gpt-5.6-sol": {
-										cost: { input: 5, output: 30, cache_read: 0.5, cache_write: 6.25 },
-										experimental: {
-											modes: {
-												fast: {
-													cost: { input: 10, output: 60, cache_read: 1, cache_write: 12.5 },
-												},
-											},
-										},
-									},
-								},
+				if (String(input) === "https://providers.dev/api.json") {
+					return Response.json(
+						providersDevCatalog({
+							"openai/gpt-5.6-sol": {
+								price: { input: 5, output: 30, cache_read: 0.5, cache_write: 6.25 },
+								priority: 2,
 							},
 						}),
-						{ status: 200, headers: { "Content-Type": "application/json" } },
 					);
 				}
 				return new Response(
@@ -351,6 +342,8 @@ describe("pi 0.82.0 compatibility", () => {
 	});
 
 	it("keeps compat dispatcher isolated from foreground proactive compaction state", async () => {
+		// The gateway and providers.dev are not reached: the model list does not matter here.
+		vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response("offline", { status: 503 }));
 		await withTempAgentDir(async (agentDir) => {
 			writeFileSync(
 				join(agentDir, "provimux.json"),
