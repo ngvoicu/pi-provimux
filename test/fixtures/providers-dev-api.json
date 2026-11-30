@@ -1,0 +1,6637 @@
+{
+	"anthropic": {
+		"id": "anthropic",
+		"name": "Anthropic",
+		"models": {
+			"claude-opus-5-5": {
+				"id": "claude-opus-5-5",
+				"name": "Claude Opus 5.5",
+				"cost": {
+					"text": {
+						"input": {
+							"price": 4,
+							"cache": {
+								"read": 0.2,
+								"write": {
+									"5m": 5,
+									"1h": 8
+								}
+							}
+						},
+						"output": {
+							"price": 20
+						}
+					},
+					"multipliers": [
+						{
+							"when": {
+								"service_tier": {
+									"equals": "fast"
+								}
+							},
+							"factor": {
+								"text": 2
+							}
+						},
+						{
+							"when": {
+								"region": {
+									"equals": "us"
+								}
+							},
+							"factor": {
+								"text": 1.1
+							}
+						}
+					],
+					"web_search": {
+						"price": 10
+					}
+				},
+				"providers_dev": {
+					"origin": "upstream",
+					"access": "api",
+					"pricing": {
+						"coverage": "partial",
+						"billing": "per_use",
+						"reference_ref": null,
+						"rules": [
+							{
+								"id": "cost.text.input.price",
+								"when": null,
+								"meter": "text.input",
+								"operation": "set",
+								"amount": 4,
+								"currency": "USD",
+								"unit": {
+									"name": "token",
+									"quantity": 1000000
+								},
+								"applies_to": "all_usage",
+								"source_path": "cost.text.input.price",
+								"period": null,
+								"resulting_rates": null
+							},
+							{
+								"id": "cost.text.input.cache.read",
+								"when": null,
+								"meter": "text.cache_read",
+								"operation": "set",
+								"amount": 0.2,
+								"currency": "USD",
+								"unit": {
+									"name": "token",
+									"quantity": 1000000
+								},
+								"applies_to": "all_usage",
+								"source_path": "cost.text.input.cache.read",
+								"period": null,
+								"resulting_rates": null
+							},
+							{
+								"id": "cost.text.output.price",
+								"when": null,
+								"meter": "text.output",
+								"operation": "set",
+								"amount": 20,
+								"currency": "USD",
+								"unit": {
+									"name": "token",
+									"quantity": 1000000
+								},
+								"applies_to": "all_usage",
+								"source_path": "cost.text.output.price",
+								"period": null,
+								"resulting_rates": null
+							},
+							{
+								"id": "cost.web_search.price",
+								"when": null,
+								"meter": "web_search",
+								"operation": "set",
+								"amount": 10,
+								"currency": "USD",
+								"unit": {
+									"name": "search",
+									"quantity": 1000
+								},
+								"applies_to": "all_usage",
+								"source_path": "cost.web_search.price",
+								"period": null,
+								"resulting_rates": null
+							},
+							{
+								"id": "cost.text.input.cache.write.5m",
+								"when": {
+									"kind": "predicate",
+									"field": "cache.retention_s",
+									"op": "eq",
+									"value": 300
+								},
+								"meter": "text.cache_write",
+								"operation": "set",
+								"amount": 5,
+								"currency": "USD",
+								"unit": {
+									"name": "token",
+									"quantity": 1000000
+								},
+								"applies_to": "all_usage",
+								"source_path": "cost.text.input.cache.write.5m",
+								"period": null,
+								"resulting_rates": null
+							},
+							{
+								"id": "cost.text.input.cache.write.1h",
+								"when": {
+									"kind": "predicate",
+									"field": "cache.retention_s",
+									"op": "eq",
+									"value": 3600
+								},
+								"meter": "text.cache_write",
+								"operation": "set",
+								"amount": 8,
+								"currency": "USD",
+								"unit": {
+									"name": "token",
+									"quantity": 1000000
+								},
+								"applies_to": "all_usage",
+								"source_path": "cost.text.input.cache.write.1h",
+								"period": null,
+								"resulting_rates": null
+							},
+							{
+								"id": "cost.multipliers[0].factor.text",
+								"when": {
+									"kind": "predicate",
+									"field": "request.service_tier",
+									"op": "eq",
+									"value": "fast"
+								},
+								"meter": "text.*",
+								"operation": "multiply",
+								"amount": 2,
+								"currency": null,
+								"unit": null,
+								"applies_to": "all_usage",
+								"source_path": "cost.multipliers[0].factor.text",
+								"period": null,
+								"resulting_rates": [
+									{
+										"meter": "text.input",
+										"amount": 8,
+										"currency": "USD",
+										"unit": {
+											"name": "token",
+											"quantity": 1000000
+										}
+									},
+									{
+										"meter": "text.cache_read",
+										"amount": 0.4,
+										"currency": "USD",
+										"unit": {
+											"name": "token",
+											"quantity": 1000000
+										}
+									},
+									{
+										"meter": "text.output",
+										"amount": 40,
+										"currency": "USD",
+										"unit": {
+											"name": "token",
+											"quantity": 1000000
+										}
+									}
+								]
+							},
+							{
+								"id": "cost.multipliers[1].factor.text",
+								"when": {
+									"kind": "predicate",
+									"field": "request.region",
+									"op": "eq",
+									"value": "us"
+								},
+								"meter": "text.*",
+								"operation": "multiply",
+								"amount": 1.1,
+								"currency": null,
+								"unit": null,
+								"applies_to": "all_usage",
+								"source_path": "cost.multipliers[1].factor.text",
+								"period": null,
+								"resulting_rates": [
+									{
+										"meter": "text.input",
+										"amount": 4.4,
+										"currency": "USD",
+										"unit": {
+											"name": "token",
+											"quantity": 1000000
+										}
+									},
+									{
+										"meter": "text.cache_read",
+										"amount": 0.22,
+										"currency": "USD",
+										"unit": {
+											"name": "token",
+											"quantity": 1000000
+										}
+									},
+									{
+										"meter": "text.output",
+										"amount": 22,
+										"currency": "USD",
+										"unit": {
+											"name": "token",
+											"quantity": 1000000
+										}
+									}
+								]
+							}
+						],
+						"rule_order": "listed",
+						"unparsed": [],
+						"evidence": [
+							{
+								"kind": "documented",
+								"url": "https://models.dev",
+								"date": "2026-11-30",
+								"note": "The cost models.dev records for this entry. Rules are in the order models.dev applies them: base prices, overrides in their order, then multipliers."
+							}
+						]
+					},
+					"safe": {
+						"price": {
+							"source": "models.dev",
+							"date": "2026-11-30",
+							"agreement": "agree",
+							"differs": [],
+							"sources": [
+								{
+									"source": "models.dev",
+									"withheld": false,
+									"input": 4,
+									"output": 20,
+									"cache_read": 0.2,
+									"cache_write": null,
+									"cache_write_lifetimes": [
+										{
+											"lifetime_s": 300,
+											"lifetime_value": null,
+											"price": 5
+										},
+										{
+											"lifetime_s": 3600,
+											"lifetime_value": null,
+											"price": 8
+										}
+									],
+									"tiers": [],
+									"date": "2026-11-30",
+									"evidence_url": null
+								},
+								{
+									"source": "pi.dev",
+									"withheld": false,
+									"input": 4,
+									"output": 20,
+									"cache_read": 0.2,
+									"cache_write": 5,
+									"cache_write_lifetimes": [],
+									"tiers": [],
+									"date": "2026-11-30",
+									"evidence_url": null
+								}
+							]
+						}
+					}
+				}
+			},
+			"claude-haiku-5-5": {
+				"id": "claude-haiku-5-5",
+				"name": "Claude Haiku 5.5",
+				"cost": {
+					"text": {
+						"input": {
+							"price": 0.1,
+							"cache": {
+								"read": 0.01,
+								"write": {
+									"5m": 0.125,
+									"1h": 0.2
+								}
+							},
+							"overrides": [
+								{
+									"when": {
+										"context": {
+											"gt": 100000
+										}
+									},
+									"price": 0.5,
+									"cache": {
+										"read": 0.05,
+										"write": {
+											"5m": 0.625,
+											"1h": 1
+										}
+									}
+								}
+							]
+						},
+						"output": {
+							"price": 0.5,
+							"overrides": [
+								{
+									"when": {
+										"context": {
+											"gt": 100000
+										}
+									},
+									"price": 2.5
+								}
+							]
+						}
+					},
+					"multipliers": [
+						{
+							"when": {
+								"region": {
+									"equals": "us"
+								}
+							},
+							"factor": {
+								"text": 1.1
+							}
+						}
+					],
+					"web_search": {
+						"price": 10
+					}
+				},
+				"providers_dev": {
+					"origin": "upstream",
+					"access": "api",
+					"pricing": {
+						"coverage": "partial",
+						"billing": "per_use",
+						"reference_ref": null,
+						"rules": [
+							{
+								"id": "cost.text.input.price",
+								"when": null,
+								"meter": "text.input",
+								"operation": "set",
+								"amount": 0.1,
+								"currency": "USD",
+								"unit": {
+									"name": "token",
+									"quantity": 1000000
+								},
+								"applies_to": "all_usage",
+								"source_path": "cost.text.input.price",
+								"period": null,
+								"resulting_rates": null
+							},
+							{
+								"id": "cost.text.input.cache.read",
+								"when": null,
+								"meter": "text.cache_read",
+								"operation": "set",
+								"amount": 0.01,
+								"currency": "USD",
+								"unit": {
+									"name": "token",
+									"quantity": 1000000
+								},
+								"applies_to": "all_usage",
+								"source_path": "cost.text.input.cache.read",
+								"period": null,
+								"resulting_rates": null
+							},
+							{
+								"id": "cost.text.output.price",
+								"when": null,
+								"meter": "text.output",
+								"operation": "set",
+								"amount": 0.5,
+								"currency": "USD",
+								"unit": {
+									"name": "token",
+									"quantity": 1000000
+								},
+								"applies_to": "all_usage",
+								"source_path": "cost.text.output.price",
+								"period": null,
+								"resulting_rates": null
+							},
+							{
+								"id": "cost.web_search.price",
+								"when": null,
+								"meter": "web_search",
+								"operation": "set",
+								"amount": 10,
+								"currency": "USD",
+								"unit": {
+									"name": "search",
+									"quantity": 1000
+								},
+								"applies_to": "all_usage",
+								"source_path": "cost.web_search.price",
+								"period": null,
+								"resulting_rates": null
+							},
+							{
+								"id": "cost.text.input.cache.write.5m",
+								"when": {
+									"kind": "predicate",
+									"field": "cache.retention_s",
+									"op": "eq",
+									"value": 300
+								},
+								"meter": "text.cache_write",
+								"operation": "set",
+								"amount": 0.125,
+								"currency": "USD",
+								"unit": {
+									"name": "token",
+									"quantity": 1000000
+								},
+								"applies_to": "all_usage",
+								"source_path": "cost.text.input.cache.write.5m",
+								"period": null,
+								"resulting_rates": null
+							},
+							{
+								"id": "cost.text.input.cache.write.1h",
+								"when": {
+									"kind": "predicate",
+									"field": "cache.retention_s",
+									"op": "eq",
+									"value": 3600
+								},
+								"meter": "text.cache_write",
+								"operation": "set",
+								"amount": 0.2,
+								"currency": "USD",
+								"unit": {
+									"name": "token",
+									"quantity": 1000000
+								},
+								"applies_to": "all_usage",
+								"source_path": "cost.text.input.cache.write.1h",
+								"period": null,
+								"resulting_rates": null
+							},
+							{
+								"id": "cost.text.input.overrides[0].price",
+								"when": {
+									"kind": "predicate",
+									"field": "request.context_tokens",
+									"op": "gt",
+									"value": 100000
+								},
+								"meter": "text.input",
+								"operation": "set",
+								"amount": 0.5,
+								"currency": "USD",
+								"unit": {
+									"name": "token",
+									"quantity": 1000000
+								},
+								"applies_to": "all_usage",
+								"source_path": "cost.text.input.overrides[0].price",
+								"period": null,
+								"resulting_rates": null
+							},
+							{
+								"id": "cost.text.input.overrides[0].cache.read",
+								"when": {
+									"kind": "predicate",
+									"field": "request.context_tokens",
+									"op": "gt",
+									"value": 100000
+								},
+								"meter": "text.cache_read",
+								"operation": "set",
+								"amount": 0.05,
+								"currency": "USD",
+								"unit": {
+									"name": "token",
+									"quantity": 1000000
+								},
+								"applies_to": "all_usage",
+								"source_path": "cost.text.input.overrides[0].cache.read",
+								"period": null,
+								"resulting_rates": null
+							},
+							{
+								"id": "cost.text.input.overrides[0].cache.write.5m",
+								"when": {
+									"kind": "all",
+									"conditions": [
+										{
+											"kind": "predicate",
+											"field": "request.context_tokens",
+											"op": "gt",
+											"value": 100000
+										},
+										{
+											"kind": "predicate",
+											"field": "cache.retention_s",
+											"op": "eq",
+											"value": 300
+										}
+									]
+								},
+								"meter": "text.cache_write",
+								"operation": "set",
+								"amount": 0.625,
+								"currency": "USD",
+								"unit": {
+									"name": "token",
+									"quantity": 1000000
+								},
+								"applies_to": "all_usage",
+								"source_path": "cost.text.input.overrides[0].cache.write.5m",
+								"period": null,
+								"resulting_rates": null
+							},
+							{
+								"id": "cost.text.input.overrides[0].cache.write.1h",
+								"when": {
+									"kind": "all",
+									"conditions": [
+										{
+											"kind": "predicate",
+											"field": "request.context_tokens",
+											"op": "gt",
+											"value": 100000
+										},
+										{
+											"kind": "predicate",
+											"field": "cache.retention_s",
+											"op": "eq",
+											"value": 3600
+										}
+									]
+								},
+								"meter": "text.cache_write",
+								"operation": "set",
+								"amount": 1,
+								"currency": "USD",
+								"unit": {
+									"name": "token",
+									"quantity": 1000000
+								},
+								"applies_to": "all_usage",
+								"source_path": "cost.text.input.overrides[0].cache.write.1h",
+								"period": null,
+								"resulting_rates": null
+							},
+							{
+								"id": "cost.text.output.overrides[0].price",
+								"when": {
+									"kind": "predicate",
+									"field": "request.context_tokens",
+									"op": "gt",
+									"value": 100000
+								},
+								"meter": "text.output",
+								"operation": "set",
+								"amount": 2.5,
+								"currency": "USD",
+								"unit": {
+									"name": "token",
+									"quantity": 1000000
+								},
+								"applies_to": "all_usage",
+								"source_path": "cost.text.output.overrides[0].price",
+								"period": null,
+								"resulting_rates": null
+							},
+							{
+								"id": "cost.multipliers[0].factor.text",
+								"when": {
+									"kind": "predicate",
+									"field": "request.region",
+									"op": "eq",
+									"value": "us"
+								},
+								"meter": "text.*",
+								"operation": "multiply",
+								"amount": 1.1,
+								"currency": null,
+								"unit": null,
+								"applies_to": "all_usage",
+								"source_path": "cost.multipliers[0].factor.text",
+								"period": null,
+								"resulting_rates": [
+									{
+										"meter": "text.input",
+										"amount": 0.11,
+										"currency": "USD",
+										"unit": {
+											"name": "token",
+											"quantity": 1000000
+										}
+									},
+									{
+										"meter": "text.cache_read",
+										"amount": 0.011,
+										"currency": "USD",
+										"unit": {
+											"name": "token",
+											"quantity": 1000000
+										}
+									},
+									{
+										"meter": "text.output",
+										"amount": 0.55,
+										"currency": "USD",
+										"unit": {
+											"name": "token",
+											"quantity": 1000000
+										}
+									}
+								]
+							}
+						],
+						"rule_order": "listed",
+						"unparsed": [],
+						"evidence": [
+							{
+								"kind": "documented",
+								"url": "https://models.dev",
+								"date": "2026-11-30",
+								"note": "The cost models.dev records for this entry. Rules are in the order models.dev applies them: base prices, overrides in their order, then multipliers."
+							}
+						]
+					},
+					"safe": {
+						"price": {
+							"source": "models.dev",
+							"date": "2026-11-30",
+							"agreement": "agree",
+							"differs": [],
+							"sources": [
+								{
+									"source": "models.dev",
+									"withheld": false,
+									"input": 0.1,
+									"output": 0.5,
+									"cache_read": 0.01,
+									"cache_write": null,
+									"cache_write_lifetimes": [
+										{
+											"lifetime_s": 300,
+											"lifetime_value": null,
+											"price": 0.125
+										},
+										{
+											"lifetime_s": 3600,
+											"lifetime_value": null,
+											"price": 0.2
+										}
+									],
+									"tiers": [
+										{
+											"input_tokens_above": 100000,
+											"input": 0.5,
+											"output": 2.5,
+											"cache_read": 0.05,
+											"cache_write": null
+										}
+									],
+									"date": "2026-11-30",
+									"evidence_url": null
+								},
+								{
+									"source": "pi.dev",
+									"withheld": false,
+									"input": 0.1,
+									"output": 0.5,
+									"cache_read": 0.01,
+									"cache_write": 0.125,
+									"cache_write_lifetimes": [],
+									"tiers": [
+										{
+											"input_tokens_above": 100000,
+											"input": 0.5,
+											"output": 2.5,
+											"cache_read": 0.05,
+											"cache_write": 0.625
+										}
+									],
+									"date": "2026-11-30",
+									"evidence_url": null
+								}
+							]
+						}
+					}
+				}
+			}
+		}
+	},
+	"claude-subscription": {
+		"id": "claude-subscription",
+		"name": "Claude Code",
+		"models": {
+			"claude-opus-5-5": {
+				"id": "claude-opus-5-5",
+				"name": "claude-opus-5-5",
+				"providers_dev": {
+					"origin": "added",
+					"access": "subscription",
+					"pricing": {
+						"coverage": "not_applicable",
+						"billing": "not_applicable",
+						"reference_ref": null,
+						"rules": null,
+						"rule_order": null,
+						"unparsed": [],
+						"evidence": []
+					},
+					"safe": {
+						"price": {
+							"source": null,
+							"date": null,
+							"agreement": "none",
+							"differs": [],
+							"sources": []
+						}
+					}
+				}
+			},
+			"claude-haiku-5-5": {
+				"id": "claude-haiku-5-5",
+				"name": "Claude Haiku 5.5",
+				"cost": {
+					"text": {
+						"input": {
+							"price": 0.1,
+							"cache": {
+								"read": 0.01,
+								"write": {
+									"5m": 0.125,
+									"1h": 0.2
+								}
+							},
+							"overrides": [
+								{
+									"when": {
+										"context": {
+											"gt": 100000
+										}
+									},
+									"price": 0.5,
+									"cache": {
+										"read": 0.05,
+										"write": {
+											"5m": 0.625,
+											"1h": 1
+										}
+									}
+								}
+							]
+						},
+						"output": {
+							"price": 0.5,
+							"overrides": [
+								{
+									"when": {
+										"context": {
+											"gt": 100000
+										}
+									},
+									"price": 2.5
+								}
+							]
+						}
+					},
+					"multipliers": [
+						{
+							"when": {
+								"region": {
+									"equals": "us"
+								}
+							},
+							"factor": {
+								"text": 1.1
+							}
+						}
+					],
+					"web_search": {
+						"price": 10
+					}
+				},
+				"providers_dev": {
+					"origin": "added",
+					"access": "subscription",
+					"pricing": {
+						"coverage": "partial",
+						"billing": "reference",
+						"reference_ref": "anthropic/claude-haiku-5-5",
+						"rules": [
+							{
+								"id": "cost.text.input.price",
+								"when": null,
+								"meter": "text.input",
+								"operation": "set",
+								"amount": 0.1,
+								"currency": "USD",
+								"unit": {
+									"name": "token",
+									"quantity": 1000000
+								},
+								"applies_to": "all_usage",
+								"source_path": "cost.text.input.price",
+								"period": null,
+								"resulting_rates": null
+							},
+							{
+								"id": "cost.text.input.cache.read",
+								"when": null,
+								"meter": "text.cache_read",
+								"operation": "set",
+								"amount": 0.01,
+								"currency": "USD",
+								"unit": {
+									"name": "token",
+									"quantity": 1000000
+								},
+								"applies_to": "all_usage",
+								"source_path": "cost.text.input.cache.read",
+								"period": null,
+								"resulting_rates": null
+							},
+							{
+								"id": "cost.text.output.price",
+								"when": null,
+								"meter": "text.output",
+								"operation": "set",
+								"amount": 0.5,
+								"currency": "USD",
+								"unit": {
+									"name": "token",
+									"quantity": 1000000
+								},
+								"applies_to": "all_usage",
+								"source_path": "cost.text.output.price",
+								"period": null,
+								"resulting_rates": null
+							},
+							{
+								"id": "cost.web_search.price",
+								"when": null,
+								"meter": "web_search",
+								"operation": "set",
+								"amount": 10,
+								"currency": "USD",
+								"unit": {
+									"name": "search",
+									"quantity": 1000
+								},
+								"applies_to": "all_usage",
+								"source_path": "cost.web_search.price",
+								"period": null,
+								"resulting_rates": null
+							},
+							{
+								"id": "cost.text.input.cache.write.5m",
+								"when": {
+									"kind": "predicate",
+									"field": "cache.retention_s",
+									"op": "eq",
+									"value": 300
+								},
+								"meter": "text.cache_write",
+								"operation": "set",
+								"amount": 0.125,
+								"currency": "USD",
+								"unit": {
+									"name": "token",
+									"quantity": 1000000
+								},
+								"applies_to": "all_usage",
+								"source_path": "cost.text.input.cache.write.5m",
+								"period": null,
+								"resulting_rates": null
+							},
+							{
+								"id": "cost.text.input.cache.write.1h",
+								"when": {
+									"kind": "predicate",
+									"field": "cache.retention_s",
+									"op": "eq",
+									"value": 3600
+								},
+								"meter": "text.cache_write",
+								"operation": "set",
+								"amount": 0.2,
+								"currency": "USD",
+								"unit": {
+									"name": "token",
+									"quantity": 1000000
+								},
+								"applies_to": "all_usage",
+								"source_path": "cost.text.input.cache.write.1h",
+								"period": null,
+								"resulting_rates": null
+							},
+							{
+								"id": "cost.text.input.overrides[0].price",
+								"when": {
+									"kind": "predicate",
+									"field": "request.context_tokens",
+									"op": "gt",
+									"value": 100000
+								},
+								"meter": "text.input",
+								"operation": "set",
+								"amount": 0.5,
+								"currency": "USD",
+								"unit": {
+									"name": "token",
+									"quantity": 1000000
+								},
+								"applies_to": "all_usage",
+								"source_path": "cost.text.input.overrides[0].price",
+								"period": null,
+								"resulting_rates": null
+							},
+							{
+								"id": "cost.text.input.overrides[0].cache.read",
+								"when": {
+									"kind": "predicate",
+									"field": "request.context_tokens",
+									"op": "gt",
+									"value": 100000
+								},
+								"meter": "text.cache_read",
+								"operation": "set",
+								"amount": 0.05,
+								"currency": "USD",
+								"unit": {
+									"name": "token",
+									"quantity": 1000000
+								},
+								"applies_to": "all_usage",
+								"source_path": "cost.text.input.overrides[0].cache.read",
+								"period": null,
+								"resulting_rates": null
+							},
+							{
+								"id": "cost.text.input.overrides[0].cache.write.5m",
+								"when": {
+									"kind": "all",
+									"conditions": [
+										{
+											"kind": "predicate",
+											"field": "request.context_tokens",
+											"op": "gt",
+											"value": 100000
+										},
+										{
+											"kind": "predicate",
+											"field": "cache.retention_s",
+											"op": "eq",
+											"value": 300
+										}
+									]
+								},
+								"meter": "text.cache_write",
+								"operation": "set",
+								"amount": 0.625,
+								"currency": "USD",
+								"unit": {
+									"name": "token",
+									"quantity": 1000000
+								},
+								"applies_to": "all_usage",
+								"source_path": "cost.text.input.overrides[0].cache.write.5m",
+								"period": null,
+								"resulting_rates": null
+							},
+							{
+								"id": "cost.text.input.overrides[0].cache.write.1h",
+								"when": {
+									"kind": "all",
+									"conditions": [
+										{
+											"kind": "predicate",
+											"field": "request.context_tokens",
+											"op": "gt",
+											"value": 100000
+										},
+										{
+											"kind": "predicate",
+											"field": "cache.retention_s",
+											"op": "eq",
+											"value": 3600
+										}
+									]
+								},
+								"meter": "text.cache_write",
+								"operation": "set",
+								"amount": 1,
+								"currency": "USD",
+								"unit": {
+									"name": "token",
+									"quantity": 1000000
+								},
+								"applies_to": "all_usage",
+								"source_path": "cost.text.input.overrides[0].cache.write.1h",
+								"period": null,
+								"resulting_rates": null
+							},
+							{
+								"id": "cost.text.output.overrides[0].price",
+								"when": {
+									"kind": "predicate",
+									"field": "request.context_tokens",
+									"op": "gt",
+									"value": 100000
+								},
+								"meter": "text.output",
+								"operation": "set",
+								"amount": 2.5,
+								"currency": "USD",
+								"unit": {
+									"name": "token",
+									"quantity": 1000000
+								},
+								"applies_to": "all_usage",
+								"source_path": "cost.text.output.overrides[0].price",
+								"period": null,
+								"resulting_rates": null
+							},
+							{
+								"id": "cost.multipliers[0].factor.text",
+								"when": {
+									"kind": "predicate",
+									"field": "request.region",
+									"op": "eq",
+									"value": "us"
+								},
+								"meter": "text.*",
+								"operation": "multiply",
+								"amount": 1.1,
+								"currency": null,
+								"unit": null,
+								"applies_to": "all_usage",
+								"source_path": "cost.multipliers[0].factor.text",
+								"period": null,
+								"resulting_rates": [
+									{
+										"meter": "text.input",
+										"amount": 0.11,
+										"currency": "USD",
+										"unit": {
+											"name": "token",
+											"quantity": 1000000
+										}
+									},
+									{
+										"meter": "text.cache_read",
+										"amount": 0.011,
+										"currency": "USD",
+										"unit": {
+											"name": "token",
+											"quantity": 1000000
+										}
+									},
+									{
+										"meter": "text.output",
+										"amount": 0.55,
+										"currency": "USD",
+										"unit": {
+											"name": "token",
+											"quantity": 1000000
+										}
+									}
+								]
+							}
+						],
+						"rule_order": "listed",
+						"unparsed": [],
+						"evidence": [
+							{
+								"kind": "documented",
+								"url": "https://models.dev",
+								"date": "2026-11-30",
+								"note": "The cost models.dev records for anthropic/claude-haiku-5-5: the API list price this subscription entry refers to. Rules are in the order models.dev applies them."
+							}
+						]
+					},
+					"safe": {
+						"price": {
+							"source": "models.dev",
+							"date": "2026-11-30",
+							"agreement": "single",
+							"differs": [],
+							"sources": [
+								{
+									"source": "models.dev",
+									"withheld": false,
+									"input": 0.1,
+									"output": 0.5,
+									"cache_read": 0.01,
+									"cache_write": null,
+									"cache_write_lifetimes": [
+										{
+											"lifetime_s": 300,
+											"lifetime_value": null,
+											"price": 0.125
+										},
+										{
+											"lifetime_s": 3600,
+											"lifetime_value": null,
+											"price": 0.2
+										}
+									],
+									"tiers": [
+										{
+											"input_tokens_above": 100000,
+											"input": 0.5,
+											"output": 2.5,
+											"cache_read": 0.05,
+											"cache_write": null
+										}
+									],
+									"date": "2026-11-30",
+									"evidence_url": null
+								}
+							]
+						}
+					}
+				}
+			}
+		}
+	},
+	"openai": {
+		"id": "openai",
+		"name": "OpenAI",
+		"models": {
+			"gpt-6.1-sol": {
+				"id": "gpt-6.1-sol",
+				"name": "GPT-6.1 Sol",
+				"cost": {
+					"text": {
+						"input": {
+							"price": 2,
+							"cache": {
+								"read": 0.1,
+								"write": {
+									"30m": 2.5,
+									"12h": 5
+								}
+							},
+							"overrides": [
+								{
+									"when": {
+										"context": {
+											"gt": 272000
+										}
+									},
+									"price": 4,
+									"cache": {
+										"read": 0.2,
+										"write": {
+											"30m": 5,
+											"12h": 10
+										}
+									}
+								}
+							]
+						},
+						"output": {
+							"price": 10,
+							"overrides": [
+								{
+									"when": {
+										"context": {
+											"gt": 272000
+										}
+									},
+									"price": 15
+								}
+							]
+						}
+					},
+					"multipliers": [
+						{
+							"when": {
+								"service_tier": {
+									"equals": "priority"
+								}
+							},
+							"factor": {
+								"text": 2
+							}
+						},
+						{
+							"when": {
+								"service_tier": {
+									"equals": "ultrafast"
+								}
+							},
+							"factor": {
+								"text": 6
+							}
+						},
+						{
+							"when": {
+								"service_tier": {
+									"equals": "flex"
+								}
+							},
+							"factor": {
+								"text": 0.5
+							}
+						},
+						{
+							"when": {
+								"not": {
+									"region": {
+										"equals": "global"
+									}
+								}
+							},
+							"factor": {
+								"text": 1.1
+							}
+						}
+					],
+					"web_search": {
+						"price": 10
+					}
+				},
+				"providers_dev": {
+					"origin": "upstream",
+					"access": "api",
+					"pricing": {
+						"coverage": "partial",
+						"billing": "per_use",
+						"reference_ref": null,
+						"rules": [
+							{
+								"id": "cost.text.input.price",
+								"when": null,
+								"meter": "text.input",
+								"operation": "set",
+								"amount": 2,
+								"currency": "USD",
+								"unit": {
+									"name": "token",
+									"quantity": 1000000
+								},
+								"applies_to": "all_usage",
+								"source_path": "cost.text.input.price",
+								"period": null,
+								"resulting_rates": null
+							},
+							{
+								"id": "cost.text.input.cache.read",
+								"when": null,
+								"meter": "text.cache_read",
+								"operation": "set",
+								"amount": 0.1,
+								"currency": "USD",
+								"unit": {
+									"name": "token",
+									"quantity": 1000000
+								},
+								"applies_to": "all_usage",
+								"source_path": "cost.text.input.cache.read",
+								"period": null,
+								"resulting_rates": null
+							},
+							{
+								"id": "cost.text.output.price",
+								"when": null,
+								"meter": "text.output",
+								"operation": "set",
+								"amount": 10,
+								"currency": "USD",
+								"unit": {
+									"name": "token",
+									"quantity": 1000000
+								},
+								"applies_to": "all_usage",
+								"source_path": "cost.text.output.price",
+								"period": null,
+								"resulting_rates": null
+							},
+							{
+								"id": "cost.web_search.price",
+								"when": null,
+								"meter": "web_search",
+								"operation": "set",
+								"amount": 10,
+								"currency": "USD",
+								"unit": {
+									"name": "search",
+									"quantity": 1000
+								},
+								"applies_to": "all_usage",
+								"source_path": "cost.web_search.price",
+								"period": null,
+								"resulting_rates": null
+							},
+							{
+								"id": "cost.text.input.cache.write.30m",
+								"when": {
+									"kind": "predicate",
+									"field": "cache.retention_s",
+									"op": "eq",
+									"value": 1800
+								},
+								"meter": "text.cache_write",
+								"operation": "set",
+								"amount": 2.5,
+								"currency": "USD",
+								"unit": {
+									"name": "token",
+									"quantity": 1000000
+								},
+								"applies_to": "all_usage",
+								"source_path": "cost.text.input.cache.write.30m",
+								"period": null,
+								"resulting_rates": null
+							},
+							{
+								"id": "cost.text.input.cache.write.12h",
+								"when": {
+									"kind": "predicate",
+									"field": "cache.retention_s",
+									"op": "eq",
+									"value": 43200
+								},
+								"meter": "text.cache_write",
+								"operation": "set",
+								"amount": 5,
+								"currency": "USD",
+								"unit": {
+									"name": "token",
+									"quantity": 1000000
+								},
+								"applies_to": "all_usage",
+								"source_path": "cost.text.input.cache.write.12h",
+								"period": null,
+								"resulting_rates": null
+							},
+							{
+								"id": "cost.text.input.overrides[0].price",
+								"when": {
+									"kind": "predicate",
+									"field": "request.context_tokens",
+									"op": "gt",
+									"value": 272000
+								},
+								"meter": "text.input",
+								"operation": "set",
+								"amount": 4,
+								"currency": "USD",
+								"unit": {
+									"name": "token",
+									"quantity": 1000000
+								},
+								"applies_to": "all_usage",
+								"source_path": "cost.text.input.overrides[0].price",
+								"period": null,
+								"resulting_rates": null
+							},
+							{
+								"id": "cost.text.input.overrides[0].cache.read",
+								"when": {
+									"kind": "predicate",
+									"field": "request.context_tokens",
+									"op": "gt",
+									"value": 272000
+								},
+								"meter": "text.cache_read",
+								"operation": "set",
+								"amount": 0.2,
+								"currency": "USD",
+								"unit": {
+									"name": "token",
+									"quantity": 1000000
+								},
+								"applies_to": "all_usage",
+								"source_path": "cost.text.input.overrides[0].cache.read",
+								"period": null,
+								"resulting_rates": null
+							},
+							{
+								"id": "cost.text.input.overrides[0].cache.write.30m",
+								"when": {
+									"kind": "all",
+									"conditions": [
+										{
+											"kind": "predicate",
+											"field": "request.context_tokens",
+											"op": "gt",
+											"value": 272000
+										},
+										{
+											"kind": "predicate",
+											"field": "cache.retention_s",
+											"op": "eq",
+											"value": 1800
+										}
+									]
+								},
+								"meter": "text.cache_write",
+								"operation": "set",
+								"amount": 5,
+								"currency": "USD",
+								"unit": {
+									"name": "token",
+									"quantity": 1000000
+								},
+								"applies_to": "all_usage",
+								"source_path": "cost.text.input.overrides[0].cache.write.30m",
+								"period": null,
+								"resulting_rates": null
+							},
+							{
+								"id": "cost.text.input.overrides[0].cache.write.12h",
+								"when": {
+									"kind": "all",
+									"conditions": [
+										{
+											"kind": "predicate",
+											"field": "request.context_tokens",
+											"op": "gt",
+											"value": 272000
+										},
+										{
+											"kind": "predicate",
+											"field": "cache.retention_s",
+											"op": "eq",
+											"value": 43200
+										}
+									]
+								},
+								"meter": "text.cache_write",
+								"operation": "set",
+								"amount": 10,
+								"currency": "USD",
+								"unit": {
+									"name": "token",
+									"quantity": 1000000
+								},
+								"applies_to": "all_usage",
+								"source_path": "cost.text.input.overrides[0].cache.write.12h",
+								"period": null,
+								"resulting_rates": null
+							},
+							{
+								"id": "cost.text.output.overrides[0].price",
+								"when": {
+									"kind": "predicate",
+									"field": "request.context_tokens",
+									"op": "gt",
+									"value": 272000
+								},
+								"meter": "text.output",
+								"operation": "set",
+								"amount": 15,
+								"currency": "USD",
+								"unit": {
+									"name": "token",
+									"quantity": 1000000
+								},
+								"applies_to": "all_usage",
+								"source_path": "cost.text.output.overrides[0].price",
+								"period": null,
+								"resulting_rates": null
+							},
+							{
+								"id": "cost.multipliers[0].factor.text",
+								"when": {
+									"kind": "predicate",
+									"field": "request.service_tier",
+									"op": "eq",
+									"value": "priority"
+								},
+								"meter": "text.*",
+								"operation": "multiply",
+								"amount": 2,
+								"currency": null,
+								"unit": null,
+								"applies_to": "all_usage",
+								"source_path": "cost.multipliers[0].factor.text",
+								"period": null,
+								"resulting_rates": [
+									{
+										"meter": "text.input",
+										"amount": 4,
+										"currency": "USD",
+										"unit": {
+											"name": "token",
+											"quantity": 1000000
+										}
+									},
+									{
+										"meter": "text.cache_read",
+										"amount": 0.2,
+										"currency": "USD",
+										"unit": {
+											"name": "token",
+											"quantity": 1000000
+										}
+									},
+									{
+										"meter": "text.output",
+										"amount": 20,
+										"currency": "USD",
+										"unit": {
+											"name": "token",
+											"quantity": 1000000
+										}
+									}
+								]
+							},
+							{
+								"id": "cost.multipliers[1].factor.text",
+								"when": {
+									"kind": "predicate",
+									"field": "request.service_tier",
+									"op": "eq",
+									"value": "ultrafast"
+								},
+								"meter": "text.*",
+								"operation": "multiply",
+								"amount": 6,
+								"currency": null,
+								"unit": null,
+								"applies_to": "all_usage",
+								"source_path": "cost.multipliers[1].factor.text",
+								"period": null,
+								"resulting_rates": [
+									{
+										"meter": "text.input",
+										"amount": 12,
+										"currency": "USD",
+										"unit": {
+											"name": "token",
+											"quantity": 1000000
+										}
+									},
+									{
+										"meter": "text.cache_read",
+										"amount": 0.6,
+										"currency": "USD",
+										"unit": {
+											"name": "token",
+											"quantity": 1000000
+										}
+									},
+									{
+										"meter": "text.output",
+										"amount": 60,
+										"currency": "USD",
+										"unit": {
+											"name": "token",
+											"quantity": 1000000
+										}
+									}
+								]
+							},
+							{
+								"id": "cost.multipliers[2].factor.text",
+								"when": {
+									"kind": "predicate",
+									"field": "request.service_tier",
+									"op": "eq",
+									"value": "flex"
+								},
+								"meter": "text.*",
+								"operation": "multiply",
+								"amount": 0.5,
+								"currency": null,
+								"unit": null,
+								"applies_to": "all_usage",
+								"source_path": "cost.multipliers[2].factor.text",
+								"period": null,
+								"resulting_rates": [
+									{
+										"meter": "text.input",
+										"amount": 1,
+										"currency": "USD",
+										"unit": {
+											"name": "token",
+											"quantity": 1000000
+										}
+									},
+									{
+										"meter": "text.cache_read",
+										"amount": 0.05,
+										"currency": "USD",
+										"unit": {
+											"name": "token",
+											"quantity": 1000000
+										}
+									},
+									{
+										"meter": "text.output",
+										"amount": 5,
+										"currency": "USD",
+										"unit": {
+											"name": "token",
+											"quantity": 1000000
+										}
+									}
+								]
+							},
+							{
+								"id": "cost.multipliers[3].factor.text",
+								"when": {
+									"kind": "not",
+									"condition": {
+										"kind": "predicate",
+										"field": "request.region",
+										"op": "eq",
+										"value": "global"
+									}
+								},
+								"meter": "text.*",
+								"operation": "multiply",
+								"amount": 1.1,
+								"currency": null,
+								"unit": null,
+								"applies_to": "all_usage",
+								"source_path": "cost.multipliers[3].factor.text",
+								"period": null,
+								"resulting_rates": [
+									{
+										"meter": "text.input",
+										"amount": 2.2,
+										"currency": "USD",
+										"unit": {
+											"name": "token",
+											"quantity": 1000000
+										}
+									},
+									{
+										"meter": "text.cache_read",
+										"amount": 0.11,
+										"currency": "USD",
+										"unit": {
+											"name": "token",
+											"quantity": 1000000
+										}
+									},
+									{
+										"meter": "text.output",
+										"amount": 11,
+										"currency": "USD",
+										"unit": {
+											"name": "token",
+											"quantity": 1000000
+										}
+									}
+								]
+							}
+						],
+						"rule_order": "listed",
+						"unparsed": [],
+						"evidence": [
+							{
+								"kind": "documented",
+								"url": "https://models.dev",
+								"date": "2026-11-30",
+								"note": "The cost models.dev records for this entry. Rules are in the order models.dev applies them: base prices, overrides in their order, then multipliers."
+							}
+						]
+					},
+					"safe": {
+						"price": {
+							"source": "models.dev",
+							"date": "2026-11-30",
+							"agreement": "agree",
+							"differs": [],
+							"sources": [
+								{
+									"source": "models.dev",
+									"withheld": false,
+									"input": 2,
+									"output": 10,
+									"cache_read": 0.1,
+									"cache_write": null,
+									"cache_write_lifetimes": [
+										{
+											"lifetime_s": 1800,
+											"lifetime_value": null,
+											"price": 2.5
+										},
+										{
+											"lifetime_s": 43200,
+											"lifetime_value": null,
+											"price": 5
+										}
+									],
+									"tiers": [
+										{
+											"input_tokens_above": 272000,
+											"input": 4,
+											"output": 15,
+											"cache_read": 0.2,
+											"cache_write": null
+										}
+									],
+									"date": "2026-11-30",
+									"evidence_url": null
+								},
+								{
+									"source": "pi.dev",
+									"withheld": false,
+									"input": 2,
+									"output": 10,
+									"cache_read": 0.1,
+									"cache_write": 2.5,
+									"cache_write_lifetimes": [],
+									"tiers": [
+										{
+											"input_tokens_above": 272000,
+											"input": 4,
+											"output": 15,
+											"cache_read": 0.2,
+											"cache_write": 5
+										}
+									],
+									"date": "2026-11-30",
+									"evidence_url": null
+								}
+							]
+						}
+					}
+				}
+			},
+			"gpt-6.2-sol": {
+				"id": "gpt-6.2-sol",
+				"name": "GPT-6.2 Sol",
+				"cost": {
+					"text": {
+						"input": {
+							"price": 2,
+							"cache": {
+								"read": 0.1,
+								"write": {
+									"30m": 2.5,
+									"12h": 5
+								}
+							},
+							"overrides": [
+								{
+									"when": {
+										"context": {
+											"gt": 272000
+										}
+									},
+									"price": 4,
+									"cache": {
+										"read": 0.2,
+										"write": {
+											"30m": 5,
+											"12h": 10
+										}
+									}
+								}
+							]
+						},
+						"output": {
+							"price": 10,
+							"overrides": [
+								{
+									"when": {
+										"context": {
+											"gt": 272000
+										}
+									},
+									"price": 15
+								}
+							]
+						}
+					},
+					"multipliers": [
+						{
+							"when": {
+								"service_tier": {
+									"equals": "priority"
+								}
+							},
+							"factor": {
+								"text": 2
+							}
+						},
+						{
+							"when": {
+								"service_tier": {
+									"equals": "ultrafast"
+								},
+								"date": {
+									"lt": "2027-03-01"
+								}
+							},
+							"factor": {
+								"text": 3
+							}
+						},
+						{
+							"when": {
+								"service_tier": {
+									"equals": "ultrafast"
+								},
+								"date": {
+									"gte": "2027-03-01"
+								}
+							},
+							"factor": {
+								"text": 6
+							}
+						},
+						{
+							"when": {
+								"not": {
+									"region": {
+										"equals": "global"
+									}
+								}
+							},
+							"factor": {
+								"text": 1.1
+							}
+						}
+					],
+					"web_search": {
+						"price": 10
+					}
+				},
+				"providers_dev": {
+					"origin": "upstream",
+					"access": "api",
+					"pricing": {
+						"coverage": "partial",
+						"billing": "per_use",
+						"reference_ref": null,
+						"rules": [
+							{
+								"id": "cost.text.input.price",
+								"when": null,
+								"meter": "text.input",
+								"operation": "set",
+								"amount": 2,
+								"currency": "USD",
+								"unit": {
+									"name": "token",
+									"quantity": 1000000
+								},
+								"applies_to": "all_usage",
+								"source_path": "cost.text.input.price",
+								"period": null,
+								"resulting_rates": null
+							},
+							{
+								"id": "cost.text.input.cache.read",
+								"when": null,
+								"meter": "text.cache_read",
+								"operation": "set",
+								"amount": 0.1,
+								"currency": "USD",
+								"unit": {
+									"name": "token",
+									"quantity": 1000000
+								},
+								"applies_to": "all_usage",
+								"source_path": "cost.text.input.cache.read",
+								"period": null,
+								"resulting_rates": null
+							},
+							{
+								"id": "cost.text.output.price",
+								"when": null,
+								"meter": "text.output",
+								"operation": "set",
+								"amount": 10,
+								"currency": "USD",
+								"unit": {
+									"name": "token",
+									"quantity": 1000000
+								},
+								"applies_to": "all_usage",
+								"source_path": "cost.text.output.price",
+								"period": null,
+								"resulting_rates": null
+							},
+							{
+								"id": "cost.web_search.price",
+								"when": null,
+								"meter": "web_search",
+								"operation": "set",
+								"amount": 10,
+								"currency": "USD",
+								"unit": {
+									"name": "search",
+									"quantity": 1000
+								},
+								"applies_to": "all_usage",
+								"source_path": "cost.web_search.price",
+								"period": null,
+								"resulting_rates": null
+							},
+							{
+								"id": "cost.text.input.cache.write.30m",
+								"when": {
+									"kind": "predicate",
+									"field": "cache.retention_s",
+									"op": "eq",
+									"value": 1800
+								},
+								"meter": "text.cache_write",
+								"operation": "set",
+								"amount": 2.5,
+								"currency": "USD",
+								"unit": {
+									"name": "token",
+									"quantity": 1000000
+								},
+								"applies_to": "all_usage",
+								"source_path": "cost.text.input.cache.write.30m",
+								"period": null,
+								"resulting_rates": null
+							},
+							{
+								"id": "cost.text.input.cache.write.12h",
+								"when": {
+									"kind": "predicate",
+									"field": "cache.retention_s",
+									"op": "eq",
+									"value": 43200
+								},
+								"meter": "text.cache_write",
+								"operation": "set",
+								"amount": 5,
+								"currency": "USD",
+								"unit": {
+									"name": "token",
+									"quantity": 1000000
+								},
+								"applies_to": "all_usage",
+								"source_path": "cost.text.input.cache.write.12h",
+								"period": null,
+								"resulting_rates": null
+							},
+							{
+								"id": "cost.text.input.overrides[0].price",
+								"when": {
+									"kind": "predicate",
+									"field": "request.context_tokens",
+									"op": "gt",
+									"value": 272000
+								},
+								"meter": "text.input",
+								"operation": "set",
+								"amount": 4,
+								"currency": "USD",
+								"unit": {
+									"name": "token",
+									"quantity": 1000000
+								},
+								"applies_to": "all_usage",
+								"source_path": "cost.text.input.overrides[0].price",
+								"period": null,
+								"resulting_rates": null
+							},
+							{
+								"id": "cost.text.input.overrides[0].cache.read",
+								"when": {
+									"kind": "predicate",
+									"field": "request.context_tokens",
+									"op": "gt",
+									"value": 272000
+								},
+								"meter": "text.cache_read",
+								"operation": "set",
+								"amount": 0.2,
+								"currency": "USD",
+								"unit": {
+									"name": "token",
+									"quantity": 1000000
+								},
+								"applies_to": "all_usage",
+								"source_path": "cost.text.input.overrides[0].cache.read",
+								"period": null,
+								"resulting_rates": null
+							},
+							{
+								"id": "cost.text.input.overrides[0].cache.write.30m",
+								"when": {
+									"kind": "all",
+									"conditions": [
+										{
+											"kind": "predicate",
+											"field": "request.context_tokens",
+											"op": "gt",
+											"value": 272000
+										},
+										{
+											"kind": "predicate",
+											"field": "cache.retention_s",
+											"op": "eq",
+											"value": 1800
+										}
+									]
+								},
+								"meter": "text.cache_write",
+								"operation": "set",
+								"amount": 5,
+								"currency": "USD",
+								"unit": {
+									"name": "token",
+									"quantity": 1000000
+								},
+								"applies_to": "all_usage",
+								"source_path": "cost.text.input.overrides[0].cache.write.30m",
+								"period": null,
+								"resulting_rates": null
+							},
+							{
+								"id": "cost.text.input.overrides[0].cache.write.12h",
+								"when": {
+									"kind": "all",
+									"conditions": [
+										{
+											"kind": "predicate",
+											"field": "request.context_tokens",
+											"op": "gt",
+											"value": 272000
+										},
+										{
+											"kind": "predicate",
+											"field": "cache.retention_s",
+											"op": "eq",
+											"value": 43200
+										}
+									]
+								},
+								"meter": "text.cache_write",
+								"operation": "set",
+								"amount": 10,
+								"currency": "USD",
+								"unit": {
+									"name": "token",
+									"quantity": 1000000
+								},
+								"applies_to": "all_usage",
+								"source_path": "cost.text.input.overrides[0].cache.write.12h",
+								"period": null,
+								"resulting_rates": null
+							},
+							{
+								"id": "cost.text.output.overrides[0].price",
+								"when": {
+									"kind": "predicate",
+									"field": "request.context_tokens",
+									"op": "gt",
+									"value": 272000
+								},
+								"meter": "text.output",
+								"operation": "set",
+								"amount": 15,
+								"currency": "USD",
+								"unit": {
+									"name": "token",
+									"quantity": 1000000
+								},
+								"applies_to": "all_usage",
+								"source_path": "cost.text.output.overrides[0].price",
+								"period": null,
+								"resulting_rates": null
+							},
+							{
+								"id": "cost.multipliers[0].factor.text",
+								"when": {
+									"kind": "predicate",
+									"field": "request.service_tier",
+									"op": "eq",
+									"value": "priority"
+								},
+								"meter": "text.*",
+								"operation": "multiply",
+								"amount": 2,
+								"currency": null,
+								"unit": null,
+								"applies_to": "all_usage",
+								"source_path": "cost.multipliers[0].factor.text",
+								"period": null,
+								"resulting_rates": [
+									{
+										"meter": "text.input",
+										"amount": 4,
+										"currency": "USD",
+										"unit": {
+											"name": "token",
+											"quantity": 1000000
+										}
+									},
+									{
+										"meter": "text.cache_read",
+										"amount": 0.2,
+										"currency": "USD",
+										"unit": {
+											"name": "token",
+											"quantity": 1000000
+										}
+									},
+									{
+										"meter": "text.output",
+										"amount": 20,
+										"currency": "USD",
+										"unit": {
+											"name": "token",
+											"quantity": 1000000
+										}
+									}
+								]
+							},
+							{
+								"id": "cost.multipliers[1].factor.text",
+								"when": {
+									"kind": "all",
+									"conditions": [
+										{
+											"kind": "predicate",
+											"field": "request.service_tier",
+											"op": "eq",
+											"value": "ultrafast"
+										},
+										{
+											"kind": "predicate",
+											"field": "request.date",
+											"op": "lt",
+											"value": "2027-03-01"
+										}
+									]
+								},
+								"meter": "text.*",
+								"operation": "multiply",
+								"amount": 3,
+								"currency": null,
+								"unit": null,
+								"applies_to": "all_usage",
+								"source_path": "cost.multipliers[1].factor.text",
+								"period": null,
+								"resulting_rates": [
+									{
+										"meter": "text.input",
+										"amount": 6,
+										"currency": "USD",
+										"unit": {
+											"name": "token",
+											"quantity": 1000000
+										}
+									},
+									{
+										"meter": "text.cache_read",
+										"amount": 0.3,
+										"currency": "USD",
+										"unit": {
+											"name": "token",
+											"quantity": 1000000
+										}
+									},
+									{
+										"meter": "text.output",
+										"amount": 30,
+										"currency": "USD",
+										"unit": {
+											"name": "token",
+											"quantity": 1000000
+										}
+									}
+								]
+							},
+							{
+								"id": "cost.multipliers[2].factor.text",
+								"when": {
+									"kind": "all",
+									"conditions": [
+										{
+											"kind": "predicate",
+											"field": "request.service_tier",
+											"op": "eq",
+											"value": "ultrafast"
+										},
+										{
+											"kind": "predicate",
+											"field": "request.date",
+											"op": "gte",
+											"value": "2027-03-01"
+										}
+									]
+								},
+								"meter": "text.*",
+								"operation": "multiply",
+								"amount": 6,
+								"currency": null,
+								"unit": null,
+								"applies_to": "all_usage",
+								"source_path": "cost.multipliers[2].factor.text",
+								"period": null,
+								"resulting_rates": [
+									{
+										"meter": "text.input",
+										"amount": 12,
+										"currency": "USD",
+										"unit": {
+											"name": "token",
+											"quantity": 1000000
+										}
+									},
+									{
+										"meter": "text.cache_read",
+										"amount": 0.6,
+										"currency": "USD",
+										"unit": {
+											"name": "token",
+											"quantity": 1000000
+										}
+									},
+									{
+										"meter": "text.output",
+										"amount": 60,
+										"currency": "USD",
+										"unit": {
+											"name": "token",
+											"quantity": 1000000
+										}
+									}
+								]
+							},
+							{
+								"id": "cost.multipliers[3].factor.text",
+								"when": {
+									"kind": "not",
+									"condition": {
+										"kind": "predicate",
+										"field": "request.region",
+										"op": "eq",
+										"value": "global"
+									}
+								},
+								"meter": "text.*",
+								"operation": "multiply",
+								"amount": 1.1,
+								"currency": null,
+								"unit": null,
+								"applies_to": "all_usage",
+								"source_path": "cost.multipliers[3].factor.text",
+								"period": null,
+								"resulting_rates": [
+									{
+										"meter": "text.input",
+										"amount": 2.2,
+										"currency": "USD",
+										"unit": {
+											"name": "token",
+											"quantity": 1000000
+										}
+									},
+									{
+										"meter": "text.cache_read",
+										"amount": 0.11,
+										"currency": "USD",
+										"unit": {
+											"name": "token",
+											"quantity": 1000000
+										}
+									},
+									{
+										"meter": "text.output",
+										"amount": 11,
+										"currency": "USD",
+										"unit": {
+											"name": "token",
+											"quantity": 1000000
+										}
+									}
+								]
+							}
+						],
+						"rule_order": "listed",
+						"unparsed": [],
+						"evidence": [
+							{
+								"kind": "documented",
+								"url": "https://models.dev",
+								"date": "2026-11-30",
+								"note": "The cost models.dev records for this entry. Rules are in the order models.dev applies them: base prices, overrides in their order, then multipliers."
+							}
+						]
+					},
+					"safe": {
+						"price": {
+							"source": "models.dev",
+							"date": "2026-11-30",
+							"agreement": "agree",
+							"differs": [],
+							"sources": [
+								{
+									"source": "models.dev",
+									"withheld": false,
+									"input": 2,
+									"output": 10,
+									"cache_read": 0.1,
+									"cache_write": null,
+									"cache_write_lifetimes": [
+										{
+											"lifetime_s": 1800,
+											"lifetime_value": null,
+											"price": 2.5
+										},
+										{
+											"lifetime_s": 43200,
+											"lifetime_value": null,
+											"price": 5
+										}
+									],
+									"tiers": [
+										{
+											"input_tokens_above": 272000,
+											"input": 4,
+											"output": 15,
+											"cache_read": 0.2,
+											"cache_write": null
+										}
+									],
+									"date": "2026-11-30",
+									"evidence_url": null
+								},
+								{
+									"source": "pi.dev",
+									"withheld": false,
+									"input": 2,
+									"output": 10,
+									"cache_read": 0.1,
+									"cache_write": 2.5,
+									"cache_write_lifetimes": [],
+									"tiers": [
+										{
+											"input_tokens_above": 272000,
+											"input": 4,
+											"output": 15,
+											"cache_read": 0.2,
+											"cache_write": 5
+										}
+									],
+									"date": "2026-11-30",
+									"evidence_url": null
+								}
+							]
+						}
+					}
+				}
+			}
+		}
+	},
+	"openai-codex": {
+		"id": "openai-codex",
+		"name": "OpenAI Codex (ChatGPT plan)",
+		"models": {
+			"gpt-6.1-sol": {
+				"id": "gpt-6.1-sol",
+				"name": "GPT-6.1 Sol",
+				"cost": {
+					"text": {
+						"input": {
+							"price": 0,
+							"cache": {
+								"read": 0
+							}
+						},
+						"output": {
+							"price": 0
+						}
+					}
+				},
+				"providers_dev": {
+					"origin": "upstream",
+					"access": "subscription",
+					"pricing": {
+						"coverage": "partial",
+						"billing": "reference",
+						"reference_ref": "openai/gpt-6.1-sol",
+						"rules": [
+							{
+								"id": "cost.text.input.price",
+								"when": null,
+								"meter": "text.input",
+								"operation": "set",
+								"amount": 2,
+								"currency": "USD",
+								"unit": {
+									"name": "token",
+									"quantity": 1000000
+								},
+								"applies_to": "all_usage",
+								"source_path": "cost.text.input.price",
+								"period": null,
+								"resulting_rates": null
+							},
+							{
+								"id": "cost.text.input.cache.read",
+								"when": null,
+								"meter": "text.cache_read",
+								"operation": "set",
+								"amount": 0.1,
+								"currency": "USD",
+								"unit": {
+									"name": "token",
+									"quantity": 1000000
+								},
+								"applies_to": "all_usage",
+								"source_path": "cost.text.input.cache.read",
+								"period": null,
+								"resulting_rates": null
+							},
+							{
+								"id": "cost.text.output.price",
+								"when": null,
+								"meter": "text.output",
+								"operation": "set",
+								"amount": 10,
+								"currency": "USD",
+								"unit": {
+									"name": "token",
+									"quantity": 1000000
+								},
+								"applies_to": "all_usage",
+								"source_path": "cost.text.output.price",
+								"period": null,
+								"resulting_rates": null
+							},
+							{
+								"id": "cost.web_search.price",
+								"when": null,
+								"meter": "web_search",
+								"operation": "set",
+								"amount": 10,
+								"currency": "USD",
+								"unit": {
+									"name": "search",
+									"quantity": 1000
+								},
+								"applies_to": "all_usage",
+								"source_path": "cost.web_search.price",
+								"period": null,
+								"resulting_rates": null
+							},
+							{
+								"id": "cost.text.input.cache.write.30m",
+								"when": {
+									"kind": "predicate",
+									"field": "cache.retention_s",
+									"op": "eq",
+									"value": 1800
+								},
+								"meter": "text.cache_write",
+								"operation": "set",
+								"amount": 2.5,
+								"currency": "USD",
+								"unit": {
+									"name": "token",
+									"quantity": 1000000
+								},
+								"applies_to": "all_usage",
+								"source_path": "cost.text.input.cache.write.30m",
+								"period": null,
+								"resulting_rates": null
+							},
+							{
+								"id": "cost.text.input.cache.write.12h",
+								"when": {
+									"kind": "predicate",
+									"field": "cache.retention_s",
+									"op": "eq",
+									"value": 43200
+								},
+								"meter": "text.cache_write",
+								"operation": "set",
+								"amount": 5,
+								"currency": "USD",
+								"unit": {
+									"name": "token",
+									"quantity": 1000000
+								},
+								"applies_to": "all_usage",
+								"source_path": "cost.text.input.cache.write.12h",
+								"period": null,
+								"resulting_rates": null
+							},
+							{
+								"id": "cost.text.input.overrides[0].price",
+								"when": {
+									"kind": "predicate",
+									"field": "request.context_tokens",
+									"op": "gt",
+									"value": 272000
+								},
+								"meter": "text.input",
+								"operation": "set",
+								"amount": 4,
+								"currency": "USD",
+								"unit": {
+									"name": "token",
+									"quantity": 1000000
+								},
+								"applies_to": "all_usage",
+								"source_path": "cost.text.input.overrides[0].price",
+								"period": null,
+								"resulting_rates": null
+							},
+							{
+								"id": "cost.text.input.overrides[0].cache.read",
+								"when": {
+									"kind": "predicate",
+									"field": "request.context_tokens",
+									"op": "gt",
+									"value": 272000
+								},
+								"meter": "text.cache_read",
+								"operation": "set",
+								"amount": 0.2,
+								"currency": "USD",
+								"unit": {
+									"name": "token",
+									"quantity": 1000000
+								},
+								"applies_to": "all_usage",
+								"source_path": "cost.text.input.overrides[0].cache.read",
+								"period": null,
+								"resulting_rates": null
+							},
+							{
+								"id": "cost.text.input.overrides[0].cache.write.30m",
+								"when": {
+									"kind": "all",
+									"conditions": [
+										{
+											"kind": "predicate",
+											"field": "request.context_tokens",
+											"op": "gt",
+											"value": 272000
+										},
+										{
+											"kind": "predicate",
+											"field": "cache.retention_s",
+											"op": "eq",
+											"value": 1800
+										}
+									]
+								},
+								"meter": "text.cache_write",
+								"operation": "set",
+								"amount": 5,
+								"currency": "USD",
+								"unit": {
+									"name": "token",
+									"quantity": 1000000
+								},
+								"applies_to": "all_usage",
+								"source_path": "cost.text.input.overrides[0].cache.write.30m",
+								"period": null,
+								"resulting_rates": null
+							},
+							{
+								"id": "cost.text.input.overrides[0].cache.write.12h",
+								"when": {
+									"kind": "all",
+									"conditions": [
+										{
+											"kind": "predicate",
+											"field": "request.context_tokens",
+											"op": "gt",
+											"value": 272000
+										},
+										{
+											"kind": "predicate",
+											"field": "cache.retention_s",
+											"op": "eq",
+											"value": 43200
+										}
+									]
+								},
+								"meter": "text.cache_write",
+								"operation": "set",
+								"amount": 10,
+								"currency": "USD",
+								"unit": {
+									"name": "token",
+									"quantity": 1000000
+								},
+								"applies_to": "all_usage",
+								"source_path": "cost.text.input.overrides[0].cache.write.12h",
+								"period": null,
+								"resulting_rates": null
+							},
+							{
+								"id": "cost.text.output.overrides[0].price",
+								"when": {
+									"kind": "predicate",
+									"field": "request.context_tokens",
+									"op": "gt",
+									"value": 272000
+								},
+								"meter": "text.output",
+								"operation": "set",
+								"amount": 15,
+								"currency": "USD",
+								"unit": {
+									"name": "token",
+									"quantity": 1000000
+								},
+								"applies_to": "all_usage",
+								"source_path": "cost.text.output.overrides[0].price",
+								"period": null,
+								"resulting_rates": null
+							},
+							{
+								"id": "cost.multipliers[0].factor.text",
+								"when": {
+									"kind": "predicate",
+									"field": "request.service_tier",
+									"op": "eq",
+									"value": "priority"
+								},
+								"meter": "text.*",
+								"operation": "multiply",
+								"amount": 2,
+								"currency": null,
+								"unit": null,
+								"applies_to": "all_usage",
+								"source_path": "cost.multipliers[0].factor.text",
+								"period": null,
+								"resulting_rates": [
+									{
+										"meter": "text.input",
+										"amount": 4,
+										"currency": "USD",
+										"unit": {
+											"name": "token",
+											"quantity": 1000000
+										}
+									},
+									{
+										"meter": "text.cache_read",
+										"amount": 0.2,
+										"currency": "USD",
+										"unit": {
+											"name": "token",
+											"quantity": 1000000
+										}
+									},
+									{
+										"meter": "text.output",
+										"amount": 20,
+										"currency": "USD",
+										"unit": {
+											"name": "token",
+											"quantity": 1000000
+										}
+									}
+								]
+							},
+							{
+								"id": "cost.multipliers[1].factor.text",
+								"when": {
+									"kind": "predicate",
+									"field": "request.service_tier",
+									"op": "eq",
+									"value": "ultrafast"
+								},
+								"meter": "text.*",
+								"operation": "multiply",
+								"amount": 6,
+								"currency": null,
+								"unit": null,
+								"applies_to": "all_usage",
+								"source_path": "cost.multipliers[1].factor.text",
+								"period": null,
+								"resulting_rates": [
+									{
+										"meter": "text.input",
+										"amount": 12,
+										"currency": "USD",
+										"unit": {
+											"name": "token",
+											"quantity": 1000000
+										}
+									},
+									{
+										"meter": "text.cache_read",
+										"amount": 0.6,
+										"currency": "USD",
+										"unit": {
+											"name": "token",
+											"quantity": 1000000
+										}
+									},
+									{
+										"meter": "text.output",
+										"amount": 60,
+										"currency": "USD",
+										"unit": {
+											"name": "token",
+											"quantity": 1000000
+										}
+									}
+								]
+							},
+							{
+								"id": "cost.multipliers[2].factor.text",
+								"when": {
+									"kind": "predicate",
+									"field": "request.service_tier",
+									"op": "eq",
+									"value": "flex"
+								},
+								"meter": "text.*",
+								"operation": "multiply",
+								"amount": 0.5,
+								"currency": null,
+								"unit": null,
+								"applies_to": "all_usage",
+								"source_path": "cost.multipliers[2].factor.text",
+								"period": null,
+								"resulting_rates": [
+									{
+										"meter": "text.input",
+										"amount": 1,
+										"currency": "USD",
+										"unit": {
+											"name": "token",
+											"quantity": 1000000
+										}
+									},
+									{
+										"meter": "text.cache_read",
+										"amount": 0.05,
+										"currency": "USD",
+										"unit": {
+											"name": "token",
+											"quantity": 1000000
+										}
+									},
+									{
+										"meter": "text.output",
+										"amount": 5,
+										"currency": "USD",
+										"unit": {
+											"name": "token",
+											"quantity": 1000000
+										}
+									}
+								]
+							},
+							{
+								"id": "cost.multipliers[3].factor.text",
+								"when": {
+									"kind": "not",
+									"condition": {
+										"kind": "predicate",
+										"field": "request.region",
+										"op": "eq",
+										"value": "global"
+									}
+								},
+								"meter": "text.*",
+								"operation": "multiply",
+								"amount": 1.1,
+								"currency": null,
+								"unit": null,
+								"applies_to": "all_usage",
+								"source_path": "cost.multipliers[3].factor.text",
+								"period": null,
+								"resulting_rates": [
+									{
+										"meter": "text.input",
+										"amount": 2.2,
+										"currency": "USD",
+										"unit": {
+											"name": "token",
+											"quantity": 1000000
+										}
+									},
+									{
+										"meter": "text.cache_read",
+										"amount": 0.11,
+										"currency": "USD",
+										"unit": {
+											"name": "token",
+											"quantity": 1000000
+										}
+									},
+									{
+										"meter": "text.output",
+										"amount": 11,
+										"currency": "USD",
+										"unit": {
+											"name": "token",
+											"quantity": 1000000
+										}
+									}
+								]
+							}
+						],
+						"rule_order": "listed",
+						"unparsed": [],
+						"evidence": [
+							{
+								"kind": "documented",
+								"url": "https://models.dev",
+								"date": "2026-11-30",
+								"note": "The cost models.dev records for openai/gpt-6.1-sol: the API list price this subscription entry refers to. Rules are in the order models.dev applies them."
+							}
+						]
+					},
+					"safe": {
+						"price": {
+							"source": "models.dev",
+							"date": "2026-11-30",
+							"agreement": "single",
+							"differs": [],
+							"sources": [
+								{
+									"source": "models.dev",
+									"withheld": false,
+									"input": 2,
+									"output": 10,
+									"cache_read": 0.1,
+									"cache_write": null,
+									"cache_write_lifetimes": [
+										{
+											"lifetime_s": 1800,
+											"lifetime_value": null,
+											"price": 2.5
+										},
+										{
+											"lifetime_s": 43200,
+											"lifetime_value": null,
+											"price": 5
+										}
+									],
+									"tiers": [
+										{
+											"input_tokens_above": 272000,
+											"input": 4,
+											"output": 15,
+											"cache_read": 0.2,
+											"cache_write": null
+										}
+									],
+									"date": "2026-11-30",
+									"evidence_url": null
+								}
+							]
+						}
+					}
+				}
+			},
+			"gpt-6.2-sol": {
+				"id": "gpt-6.2-sol",
+				"name": "GPT-6.2 Sol",
+				"cost": {
+					"text": {
+						"input": {
+							"price": 0,
+							"cache": {
+								"read": 0
+							}
+						},
+						"output": {
+							"price": 0
+						}
+					}
+				},
+				"providers_dev": {
+					"origin": "upstream",
+					"access": "subscription",
+					"pricing": {
+						"coverage": "partial",
+						"billing": "reference",
+						"reference_ref": "openai/gpt-6.2-sol",
+						"rules": [
+							{
+								"id": "cost.text.input.price",
+								"when": null,
+								"meter": "text.input",
+								"operation": "set",
+								"amount": 2,
+								"currency": "USD",
+								"unit": {
+									"name": "token",
+									"quantity": 1000000
+								},
+								"applies_to": "all_usage",
+								"source_path": "cost.text.input.price",
+								"period": null,
+								"resulting_rates": null
+							},
+							{
+								"id": "cost.text.input.cache.read",
+								"when": null,
+								"meter": "text.cache_read",
+								"operation": "set",
+								"amount": 0.1,
+								"currency": "USD",
+								"unit": {
+									"name": "token",
+									"quantity": 1000000
+								},
+								"applies_to": "all_usage",
+								"source_path": "cost.text.input.cache.read",
+								"period": null,
+								"resulting_rates": null
+							},
+							{
+								"id": "cost.text.output.price",
+								"when": null,
+								"meter": "text.output",
+								"operation": "set",
+								"amount": 10,
+								"currency": "USD",
+								"unit": {
+									"name": "token",
+									"quantity": 1000000
+								},
+								"applies_to": "all_usage",
+								"source_path": "cost.text.output.price",
+								"period": null,
+								"resulting_rates": null
+							},
+							{
+								"id": "cost.web_search.price",
+								"when": null,
+								"meter": "web_search",
+								"operation": "set",
+								"amount": 10,
+								"currency": "USD",
+								"unit": {
+									"name": "search",
+									"quantity": 1000
+								},
+								"applies_to": "all_usage",
+								"source_path": "cost.web_search.price",
+								"period": null,
+								"resulting_rates": null
+							},
+							{
+								"id": "cost.text.input.cache.write.30m",
+								"when": {
+									"kind": "predicate",
+									"field": "cache.retention_s",
+									"op": "eq",
+									"value": 1800
+								},
+								"meter": "text.cache_write",
+								"operation": "set",
+								"amount": 2.5,
+								"currency": "USD",
+								"unit": {
+									"name": "token",
+									"quantity": 1000000
+								},
+								"applies_to": "all_usage",
+								"source_path": "cost.text.input.cache.write.30m",
+								"period": null,
+								"resulting_rates": null
+							},
+							{
+								"id": "cost.text.input.cache.write.12h",
+								"when": {
+									"kind": "predicate",
+									"field": "cache.retention_s",
+									"op": "eq",
+									"value": 43200
+								},
+								"meter": "text.cache_write",
+								"operation": "set",
+								"amount": 5,
+								"currency": "USD",
+								"unit": {
+									"name": "token",
+									"quantity": 1000000
+								},
+								"applies_to": "all_usage",
+								"source_path": "cost.text.input.cache.write.12h",
+								"period": null,
+								"resulting_rates": null
+							},
+							{
+								"id": "cost.text.input.overrides[0].price",
+								"when": {
+									"kind": "predicate",
+									"field": "request.context_tokens",
+									"op": "gt",
+									"value": 272000
+								},
+								"meter": "text.input",
+								"operation": "set",
+								"amount": 4,
+								"currency": "USD",
+								"unit": {
+									"name": "token",
+									"quantity": 1000000
+								},
+								"applies_to": "all_usage",
+								"source_path": "cost.text.input.overrides[0].price",
+								"period": null,
+								"resulting_rates": null
+							},
+							{
+								"id": "cost.text.input.overrides[0].cache.read",
+								"when": {
+									"kind": "predicate",
+									"field": "request.context_tokens",
+									"op": "gt",
+									"value": 272000
+								},
+								"meter": "text.cache_read",
+								"operation": "set",
+								"amount": 0.2,
+								"currency": "USD",
+								"unit": {
+									"name": "token",
+									"quantity": 1000000
+								},
+								"applies_to": "all_usage",
+								"source_path": "cost.text.input.overrides[0].cache.read",
+								"period": null,
+								"resulting_rates": null
+							},
+							{
+								"id": "cost.text.input.overrides[0].cache.write.30m",
+								"when": {
+									"kind": "all",
+									"conditions": [
+										{
+											"kind": "predicate",
+											"field": "request.context_tokens",
+											"op": "gt",
+											"value": 272000
+										},
+										{
+											"kind": "predicate",
+											"field": "cache.retention_s",
+											"op": "eq",
+											"value": 1800
+										}
+									]
+								},
+								"meter": "text.cache_write",
+								"operation": "set",
+								"amount": 5,
+								"currency": "USD",
+								"unit": {
+									"name": "token",
+									"quantity": 1000000
+								},
+								"applies_to": "all_usage",
+								"source_path": "cost.text.input.overrides[0].cache.write.30m",
+								"period": null,
+								"resulting_rates": null
+							},
+							{
+								"id": "cost.text.input.overrides[0].cache.write.12h",
+								"when": {
+									"kind": "all",
+									"conditions": [
+										{
+											"kind": "predicate",
+											"field": "request.context_tokens",
+											"op": "gt",
+											"value": 272000
+										},
+										{
+											"kind": "predicate",
+											"field": "cache.retention_s",
+											"op": "eq",
+											"value": 43200
+										}
+									]
+								},
+								"meter": "text.cache_write",
+								"operation": "set",
+								"amount": 10,
+								"currency": "USD",
+								"unit": {
+									"name": "token",
+									"quantity": 1000000
+								},
+								"applies_to": "all_usage",
+								"source_path": "cost.text.input.overrides[0].cache.write.12h",
+								"period": null,
+								"resulting_rates": null
+							},
+							{
+								"id": "cost.text.output.overrides[0].price",
+								"when": {
+									"kind": "predicate",
+									"field": "request.context_tokens",
+									"op": "gt",
+									"value": 272000
+								},
+								"meter": "text.output",
+								"operation": "set",
+								"amount": 15,
+								"currency": "USD",
+								"unit": {
+									"name": "token",
+									"quantity": 1000000
+								},
+								"applies_to": "all_usage",
+								"source_path": "cost.text.output.overrides[0].price",
+								"period": null,
+								"resulting_rates": null
+							},
+							{
+								"id": "cost.multipliers[0].factor.text",
+								"when": {
+									"kind": "predicate",
+									"field": "request.service_tier",
+									"op": "eq",
+									"value": "priority"
+								},
+								"meter": "text.*",
+								"operation": "multiply",
+								"amount": 2,
+								"currency": null,
+								"unit": null,
+								"applies_to": "all_usage",
+								"source_path": "cost.multipliers[0].factor.text",
+								"period": null,
+								"resulting_rates": [
+									{
+										"meter": "text.input",
+										"amount": 4,
+										"currency": "USD",
+										"unit": {
+											"name": "token",
+											"quantity": 1000000
+										}
+									},
+									{
+										"meter": "text.cache_read",
+										"amount": 0.2,
+										"currency": "USD",
+										"unit": {
+											"name": "token",
+											"quantity": 1000000
+										}
+									},
+									{
+										"meter": "text.output",
+										"amount": 20,
+										"currency": "USD",
+										"unit": {
+											"name": "token",
+											"quantity": 1000000
+										}
+									}
+								]
+							},
+							{
+								"id": "cost.multipliers[1].factor.text",
+								"when": {
+									"kind": "all",
+									"conditions": [
+										{
+											"kind": "predicate",
+											"field": "request.service_tier",
+											"op": "eq",
+											"value": "ultrafast"
+										},
+										{
+											"kind": "predicate",
+											"field": "request.date",
+											"op": "lt",
+											"value": "2027-03-01"
+										}
+									]
+								},
+								"meter": "text.*",
+								"operation": "multiply",
+								"amount": 3,
+								"currency": null,
+								"unit": null,
+								"applies_to": "all_usage",
+								"source_path": "cost.multipliers[1].factor.text",
+								"period": null,
+								"resulting_rates": [
+									{
+										"meter": "text.input",
+										"amount": 6,
+										"currency": "USD",
+										"unit": {
+											"name": "token",
+											"quantity": 1000000
+										}
+									},
+									{
+										"meter": "text.cache_read",
+										"amount": 0.3,
+										"currency": "USD",
+										"unit": {
+											"name": "token",
+											"quantity": 1000000
+										}
+									},
+									{
+										"meter": "text.output",
+										"amount": 30,
+										"currency": "USD",
+										"unit": {
+											"name": "token",
+											"quantity": 1000000
+										}
+									}
+								]
+							},
+							{
+								"id": "cost.multipliers[2].factor.text",
+								"when": {
+									"kind": "all",
+									"conditions": [
+										{
+											"kind": "predicate",
+											"field": "request.service_tier",
+											"op": "eq",
+											"value": "ultrafast"
+										},
+										{
+											"kind": "predicate",
+											"field": "request.date",
+											"op": "gte",
+											"value": "2027-03-01"
+										}
+									]
+								},
+								"meter": "text.*",
+								"operation": "multiply",
+								"amount": 6,
+								"currency": null,
+								"unit": null,
+								"applies_to": "all_usage",
+								"source_path": "cost.multipliers[2].factor.text",
+								"period": null,
+								"resulting_rates": [
+									{
+										"meter": "text.input",
+										"amount": 12,
+										"currency": "USD",
+										"unit": {
+											"name": "token",
+											"quantity": 1000000
+										}
+									},
+									{
+										"meter": "text.cache_read",
+										"amount": 0.6,
+										"currency": "USD",
+										"unit": {
+											"name": "token",
+											"quantity": 1000000
+										}
+									},
+									{
+										"meter": "text.output",
+										"amount": 60,
+										"currency": "USD",
+										"unit": {
+											"name": "token",
+											"quantity": 1000000
+										}
+									}
+								]
+							},
+							{
+								"id": "cost.multipliers[3].factor.text",
+								"when": {
+									"kind": "not",
+									"condition": {
+										"kind": "predicate",
+										"field": "request.region",
+										"op": "eq",
+										"value": "global"
+									}
+								},
+								"meter": "text.*",
+								"operation": "multiply",
+								"amount": 1.1,
+								"currency": null,
+								"unit": null,
+								"applies_to": "all_usage",
+								"source_path": "cost.multipliers[3].factor.text",
+								"period": null,
+								"resulting_rates": [
+									{
+										"meter": "text.input",
+										"amount": 2.2,
+										"currency": "USD",
+										"unit": {
+											"name": "token",
+											"quantity": 1000000
+										}
+									},
+									{
+										"meter": "text.cache_read",
+										"amount": 0.11,
+										"currency": "USD",
+										"unit": {
+											"name": "token",
+											"quantity": 1000000
+										}
+									},
+									{
+										"meter": "text.output",
+										"amount": 11,
+										"currency": "USD",
+										"unit": {
+											"name": "token",
+											"quantity": 1000000
+										}
+									}
+								]
+							}
+						],
+						"rule_order": "listed",
+						"unparsed": [],
+						"evidence": [
+							{
+								"kind": "documented",
+								"url": "https://models.dev",
+								"date": "2026-11-30",
+								"note": "The cost models.dev records for openai/gpt-6.2-sol: the API list price this subscription entry refers to. Rules are in the order models.dev applies them."
+							}
+						]
+					},
+					"safe": {
+						"price": {
+							"source": "models.dev",
+							"date": "2026-11-30",
+							"agreement": "single",
+							"differs": [],
+							"sources": [
+								{
+									"source": "models.dev",
+									"withheld": false,
+									"input": 2,
+									"output": 10,
+									"cache_read": 0.1,
+									"cache_write": null,
+									"cache_write_lifetimes": [
+										{
+											"lifetime_s": 1800,
+											"lifetime_value": null,
+											"price": 2.5
+										},
+										{
+											"lifetime_s": 43200,
+											"lifetime_value": null,
+											"price": 5
+										}
+									],
+									"tiers": [
+										{
+											"input_tokens_above": 272000,
+											"input": 4,
+											"output": 15,
+											"cache_read": 0.2,
+											"cache_write": null
+										}
+									],
+									"date": "2026-11-30",
+									"evidence_url": null
+								}
+							]
+						}
+					}
+				}
+			}
+		}
+	},
+	"google": {
+		"id": "google",
+		"name": "Google",
+		"models": {
+			"gemini-3.1-pro-preview": {
+				"id": "gemini-3.1-pro-preview",
+				"name": "Gemini 3.1 Pro Preview",
+				"cost": {
+					"text": {
+						"input": {
+							"price": 2,
+							"cache": {
+								"read": 0.2,
+								"storage": 4.5
+							},
+							"overrides": [
+								{
+									"when": {
+										"context": {
+											"gt": 200000
+										}
+									},
+									"price": 4,
+									"cache": {
+										"read": 0.4
+									}
+								}
+							]
+						},
+						"output": {
+							"price": 12,
+							"overrides": [
+								{
+									"when": {
+										"context": {
+											"gt": 200000
+										}
+									},
+									"price": 18
+								}
+							]
+						}
+					},
+					"multipliers": [
+						{
+							"when": {
+								"service_tier": {
+									"equals": "priority"
+								}
+							},
+							"factor": {
+								"text": 1.8
+							}
+						},
+						{
+							"when": {
+								"service_tier": {
+									"equals": "flex"
+								}
+							},
+							"factor": {
+								"text": {
+									"input": {
+										"price": 0.5
+									},
+									"output": {
+										"price": 0.5
+									}
+								}
+							}
+						}
+					],
+					"web_search": {
+						"price": 14
+					}
+				},
+				"providers_dev": {
+					"origin": "upstream",
+					"access": "api",
+					"pricing": {
+						"coverage": "partial",
+						"billing": "per_use",
+						"reference_ref": null,
+						"rules": [
+							{
+								"id": "cost.text.input.price",
+								"when": null,
+								"meter": "text.input",
+								"operation": "set",
+								"amount": 2,
+								"currency": "USD",
+								"unit": {
+									"name": "token",
+									"quantity": 1000000
+								},
+								"applies_to": "all_usage",
+								"source_path": "cost.text.input.price",
+								"period": null,
+								"resulting_rates": null
+							},
+							{
+								"id": "cost.text.input.cache.read",
+								"when": null,
+								"meter": "text.cache_read",
+								"operation": "set",
+								"amount": 0.2,
+								"currency": "USD",
+								"unit": {
+									"name": "token",
+									"quantity": 1000000
+								},
+								"applies_to": "all_usage",
+								"source_path": "cost.text.input.cache.read",
+								"period": null,
+								"resulting_rates": null
+							},
+							{
+								"id": "cost.text.input.cache.storage",
+								"when": null,
+								"meter": "text.cache_storage",
+								"operation": "set",
+								"amount": 4.5,
+								"currency": "USD",
+								"unit": null,
+								"applies_to": "all_usage",
+								"source_path": "cost.text.input.cache.storage",
+								"period": null,
+								"resulting_rates": null
+							},
+							{
+								"id": "cost.text.output.price",
+								"when": null,
+								"meter": "text.output",
+								"operation": "set",
+								"amount": 12,
+								"currency": "USD",
+								"unit": {
+									"name": "token",
+									"quantity": 1000000
+								},
+								"applies_to": "all_usage",
+								"source_path": "cost.text.output.price",
+								"period": null,
+								"resulting_rates": null
+							},
+							{
+								"id": "cost.web_search.price",
+								"when": null,
+								"meter": "web_search",
+								"operation": "set",
+								"amount": 14,
+								"currency": "USD",
+								"unit": {
+									"name": "search",
+									"quantity": 1000
+								},
+								"applies_to": "all_usage",
+								"source_path": "cost.web_search.price",
+								"period": null,
+								"resulting_rates": null
+							},
+							{
+								"id": "cost.text.input.overrides[0].price",
+								"when": {
+									"kind": "predicate",
+									"field": "request.context_tokens",
+									"op": "gt",
+									"value": 200000
+								},
+								"meter": "text.input",
+								"operation": "set",
+								"amount": 4,
+								"currency": "USD",
+								"unit": {
+									"name": "token",
+									"quantity": 1000000
+								},
+								"applies_to": "all_usage",
+								"source_path": "cost.text.input.overrides[0].price",
+								"period": null,
+								"resulting_rates": null
+							},
+							{
+								"id": "cost.text.input.overrides[0].cache.read",
+								"when": {
+									"kind": "predicate",
+									"field": "request.context_tokens",
+									"op": "gt",
+									"value": 200000
+								},
+								"meter": "text.cache_read",
+								"operation": "set",
+								"amount": 0.4,
+								"currency": "USD",
+								"unit": {
+									"name": "token",
+									"quantity": 1000000
+								},
+								"applies_to": "all_usage",
+								"source_path": "cost.text.input.overrides[0].cache.read",
+								"period": null,
+								"resulting_rates": null
+							},
+							{
+								"id": "cost.text.output.overrides[0].price",
+								"when": {
+									"kind": "predicate",
+									"field": "request.context_tokens",
+									"op": "gt",
+									"value": 200000
+								},
+								"meter": "text.output",
+								"operation": "set",
+								"amount": 18,
+								"currency": "USD",
+								"unit": {
+									"name": "token",
+									"quantity": 1000000
+								},
+								"applies_to": "all_usage",
+								"source_path": "cost.text.output.overrides[0].price",
+								"period": null,
+								"resulting_rates": null
+							},
+							{
+								"id": "cost.multipliers[0].factor.text",
+								"when": {
+									"kind": "predicate",
+									"field": "request.service_tier",
+									"op": "eq",
+									"value": "priority"
+								},
+								"meter": "text.*",
+								"operation": "multiply",
+								"amount": 1.8,
+								"currency": null,
+								"unit": null,
+								"applies_to": "all_usage",
+								"source_path": "cost.multipliers[0].factor.text",
+								"period": null,
+								"resulting_rates": [
+									{
+										"meter": "text.input",
+										"amount": 3.6,
+										"currency": "USD",
+										"unit": {
+											"name": "token",
+											"quantity": 1000000
+										}
+									},
+									{
+										"meter": "text.cache_read",
+										"amount": 0.36,
+										"currency": "USD",
+										"unit": {
+											"name": "token",
+											"quantity": 1000000
+										}
+									},
+									{
+										"meter": "text.cache_storage",
+										"amount": 8.1,
+										"currency": "USD",
+										"unit": null
+									},
+									{
+										"meter": "text.output",
+										"amount": 21.6,
+										"currency": "USD",
+										"unit": {
+											"name": "token",
+											"quantity": 1000000
+										}
+									}
+								]
+							},
+							{
+								"id": "cost.multipliers[1].factor.text.input.price",
+								"when": {
+									"kind": "predicate",
+									"field": "request.service_tier",
+									"op": "eq",
+									"value": "flex"
+								},
+								"meter": "text.input",
+								"operation": "multiply",
+								"amount": 0.5,
+								"currency": null,
+								"unit": null,
+								"applies_to": "all_usage",
+								"source_path": "cost.multipliers[1].factor.text.input.price",
+								"period": null,
+								"resulting_rates": [
+									{
+										"meter": "text.input",
+										"amount": 1,
+										"currency": "USD",
+										"unit": {
+											"name": "token",
+											"quantity": 1000000
+										}
+									}
+								]
+							},
+							{
+								"id": "cost.multipliers[1].factor.text.output.price",
+								"when": {
+									"kind": "predicate",
+									"field": "request.service_tier",
+									"op": "eq",
+									"value": "flex"
+								},
+								"meter": "text.output",
+								"operation": "multiply",
+								"amount": 0.5,
+								"currency": null,
+								"unit": null,
+								"applies_to": "all_usage",
+								"source_path": "cost.multipliers[1].factor.text.output.price",
+								"period": null,
+								"resulting_rates": [
+									{
+										"meter": "text.output",
+										"amount": 6,
+										"currency": "USD",
+										"unit": {
+											"name": "token",
+											"quantity": 1000000
+										}
+									}
+								]
+							}
+						],
+						"rule_order": "listed",
+						"unparsed": [],
+						"evidence": [
+							{
+								"kind": "documented",
+								"url": "https://models.dev",
+								"date": "2026-11-30",
+								"note": "The cost models.dev records for this entry. Rules are in the order models.dev applies them: base prices, overrides in their order, then multipliers."
+							}
+						]
+					},
+					"safe": {
+						"price": {
+							"source": "models.dev",
+							"date": "2026-11-30",
+							"agreement": "agree",
+							"differs": [],
+							"sources": [
+								{
+									"source": "models.dev",
+									"withheld": false,
+									"input": 2,
+									"output": 12,
+									"cache_read": 0.2,
+									"cache_write": null,
+									"cache_write_lifetimes": [],
+									"tiers": [
+										{
+											"input_tokens_above": 200000,
+											"input": 4,
+											"output": 18,
+											"cache_read": 0.4,
+											"cache_write": null
+										}
+									],
+									"date": "2026-11-30",
+									"evidence_url": null
+								},
+								{
+									"source": "pi.dev",
+									"withheld": false,
+									"input": 2,
+									"output": 12,
+									"cache_read": 0.2,
+									"cache_write": null,
+									"cache_write_lifetimes": [],
+									"tiers": [
+										{
+											"input_tokens_above": 200000,
+											"input": 4,
+											"output": 18,
+											"cache_read": 0.4,
+											"cache_write": null
+										}
+									],
+									"date": "2026-11-30",
+									"evidence_url": null
+								}
+							]
+						}
+					}
+				}
+			},
+			"gemini-3.5-flash": {
+				"id": "gemini-3.5-flash",
+				"name": "Gemini 3.5 Flash",
+				"cost": {
+					"text": {
+						"input": {
+							"price": 1.5,
+							"cache": {
+								"read": 0.15
+							}
+						},
+						"output": {
+							"price": 9
+						}
+					},
+					"audio": {
+						"input": {
+							"price": 1.5
+						}
+					},
+					"web_search": {
+						"price": 14
+					}
+				},
+				"providers_dev": {
+					"origin": "upstream",
+					"access": "api",
+					"pricing": {
+						"coverage": "partial",
+						"billing": "per_use",
+						"reference_ref": null,
+						"rules": [
+							{
+								"id": "cost.text.input.price",
+								"when": null,
+								"meter": "text.input",
+								"operation": "set",
+								"amount": 1.5,
+								"currency": "USD",
+								"unit": {
+									"name": "token",
+									"quantity": 1000000
+								},
+								"applies_to": "all_usage",
+								"source_path": "cost.text.input.price",
+								"period": null,
+								"resulting_rates": null
+							},
+							{
+								"id": "cost.text.input.cache.read",
+								"when": null,
+								"meter": "text.cache_read",
+								"operation": "set",
+								"amount": 0.15,
+								"currency": "USD",
+								"unit": {
+									"name": "token",
+									"quantity": 1000000
+								},
+								"applies_to": "all_usage",
+								"source_path": "cost.text.input.cache.read",
+								"period": null,
+								"resulting_rates": null
+							},
+							{
+								"id": "cost.text.output.price",
+								"when": null,
+								"meter": "text.output",
+								"operation": "set",
+								"amount": 9,
+								"currency": "USD",
+								"unit": {
+									"name": "token",
+									"quantity": 1000000
+								},
+								"applies_to": "all_usage",
+								"source_path": "cost.text.output.price",
+								"period": null,
+								"resulting_rates": null
+							},
+							{
+								"id": "cost.audio.input.price",
+								"when": null,
+								"meter": "audio.input",
+								"operation": "set",
+								"amount": 1.5,
+								"currency": "USD",
+								"unit": {
+									"name": "token",
+									"quantity": 1000000
+								},
+								"applies_to": "all_usage",
+								"source_path": "cost.audio.input.price",
+								"period": null,
+								"resulting_rates": null
+							},
+							{
+								"id": "cost.web_search.price",
+								"when": null,
+								"meter": "web_search",
+								"operation": "set",
+								"amount": 14,
+								"currency": "USD",
+								"unit": {
+									"name": "search",
+									"quantity": 1000
+								},
+								"applies_to": "all_usage",
+								"source_path": "cost.web_search.price",
+								"period": null,
+								"resulting_rates": null
+							}
+						],
+						"rule_order": "listed",
+						"unparsed": [],
+						"evidence": [
+							{
+								"kind": "documented",
+								"url": "https://models.dev",
+								"date": "2026-11-30",
+								"note": "The cost models.dev records for this entry. Rules are in the order models.dev applies them: base prices, overrides in their order, then multipliers."
+							}
+						]
+					},
+					"safe": {
+						"price": {
+							"source": "models.dev",
+							"date": "2026-11-30",
+							"agreement": "agree",
+							"differs": [],
+							"sources": [
+								{
+									"source": "models.dev",
+									"withheld": false,
+									"input": 1.5,
+									"output": 9,
+									"cache_read": 0.15,
+									"cache_write": null,
+									"cache_write_lifetimes": [],
+									"tiers": [],
+									"date": "2026-11-30",
+									"evidence_url": null
+								},
+								{
+									"source": "pi.dev",
+									"withheld": false,
+									"input": 1.5,
+									"output": 9,
+									"cache_read": 0.15,
+									"cache_write": null,
+									"cache_write_lifetimes": [],
+									"tiers": [],
+									"date": "2026-11-30",
+									"evidence_url": null
+								}
+							]
+						}
+					}
+				}
+			},
+			"gemini-3.6-flash": {
+				"id": "gemini-3.6-flash",
+				"name": "Gemini 3.6 Flash",
+				"cost": {
+					"text": {
+						"input": {
+							"price": 1.5,
+							"cache": {
+								"read": 0.15,
+								"storage": 1
+							}
+						},
+						"output": {
+							"price": 7.5
+						}
+					},
+					"audio": {
+						"input": {
+							"price": 1.5,
+							"cache": {
+								"read": 0.15,
+								"storage": 1
+							}
+						}
+					},
+					"web_search": {
+						"price": 14
+					},
+					"multipliers": [
+						{
+							"when": {
+								"service_tier": {
+									"equals": "priority"
+								}
+							},
+							"factor": {
+								"text": {
+									"input": {
+										"price": 1.8,
+										"cache": {
+											"read": 1.8
+										}
+									},
+									"output": 1.8
+								},
+								"audio": {
+									"input": {
+										"price": 1.8,
+										"cache": {
+											"read": 1.8
+										}
+									}
+								}
+							}
+						},
+						{
+							"when": {
+								"service_tier": {
+									"equals": "flex"
+								}
+							},
+							"factor": {
+								"text": {
+									"input": {
+										"price": 0.5,
+										"cache": {
+											"read": 0.5
+										}
+									},
+									"output": 0.5
+								},
+								"audio": {
+									"input": {
+										"price": 0.5,
+										"cache": {
+											"read": 0.5
+										}
+									}
+								}
+							}
+						}
+					]
+				},
+				"providers_dev": {
+					"origin": "upstream",
+					"access": "api",
+					"pricing": {
+						"coverage": "partial",
+						"billing": "per_use",
+						"reference_ref": null,
+						"rules": [
+							{
+								"id": "cost.text.input.price",
+								"when": null,
+								"meter": "text.input",
+								"operation": "set",
+								"amount": 1.5,
+								"currency": "USD",
+								"unit": {
+									"name": "token",
+									"quantity": 1000000
+								},
+								"applies_to": "all_usage",
+								"source_path": "cost.text.input.price",
+								"period": null,
+								"resulting_rates": null
+							},
+							{
+								"id": "cost.text.input.cache.read",
+								"when": null,
+								"meter": "text.cache_read",
+								"operation": "set",
+								"amount": 0.15,
+								"currency": "USD",
+								"unit": {
+									"name": "token",
+									"quantity": 1000000
+								},
+								"applies_to": "all_usage",
+								"source_path": "cost.text.input.cache.read",
+								"period": null,
+								"resulting_rates": null
+							},
+							{
+								"id": "cost.text.input.cache.storage",
+								"when": null,
+								"meter": "text.cache_storage",
+								"operation": "set",
+								"amount": 1,
+								"currency": "USD",
+								"unit": null,
+								"applies_to": "all_usage",
+								"source_path": "cost.text.input.cache.storage",
+								"period": null,
+								"resulting_rates": null
+							},
+							{
+								"id": "cost.text.output.price",
+								"when": null,
+								"meter": "text.output",
+								"operation": "set",
+								"amount": 7.5,
+								"currency": "USD",
+								"unit": {
+									"name": "token",
+									"quantity": 1000000
+								},
+								"applies_to": "all_usage",
+								"source_path": "cost.text.output.price",
+								"period": null,
+								"resulting_rates": null
+							},
+							{
+								"id": "cost.audio.input.price",
+								"when": null,
+								"meter": "audio.input",
+								"operation": "set",
+								"amount": 1.5,
+								"currency": "USD",
+								"unit": {
+									"name": "token",
+									"quantity": 1000000
+								},
+								"applies_to": "all_usage",
+								"source_path": "cost.audio.input.price",
+								"period": null,
+								"resulting_rates": null
+							},
+							{
+								"id": "cost.audio.input.cache.read",
+								"when": null,
+								"meter": "audio.cache_read",
+								"operation": "set",
+								"amount": 0.15,
+								"currency": "USD",
+								"unit": {
+									"name": "token",
+									"quantity": 1000000
+								},
+								"applies_to": "all_usage",
+								"source_path": "cost.audio.input.cache.read",
+								"period": null,
+								"resulting_rates": null
+							},
+							{
+								"id": "cost.audio.input.cache.storage",
+								"when": null,
+								"meter": "audio.cache_storage",
+								"operation": "set",
+								"amount": 1,
+								"currency": "USD",
+								"unit": null,
+								"applies_to": "all_usage",
+								"source_path": "cost.audio.input.cache.storage",
+								"period": null,
+								"resulting_rates": null
+							},
+							{
+								"id": "cost.web_search.price",
+								"when": null,
+								"meter": "web_search",
+								"operation": "set",
+								"amount": 14,
+								"currency": "USD",
+								"unit": {
+									"name": "search",
+									"quantity": 1000
+								},
+								"applies_to": "all_usage",
+								"source_path": "cost.web_search.price",
+								"period": null,
+								"resulting_rates": null
+							},
+							{
+								"id": "cost.multipliers[0].factor.text.input.price",
+								"when": {
+									"kind": "predicate",
+									"field": "request.service_tier",
+									"op": "eq",
+									"value": "priority"
+								},
+								"meter": "text.input",
+								"operation": "multiply",
+								"amount": 1.8,
+								"currency": null,
+								"unit": null,
+								"applies_to": "all_usage",
+								"source_path": "cost.multipliers[0].factor.text.input.price",
+								"period": null,
+								"resulting_rates": [
+									{
+										"meter": "text.input",
+										"amount": 2.7,
+										"currency": "USD",
+										"unit": {
+											"name": "token",
+											"quantity": 1000000
+										}
+									}
+								]
+							},
+							{
+								"id": "cost.multipliers[0].factor.text.input.cache.read",
+								"when": {
+									"kind": "predicate",
+									"field": "request.service_tier",
+									"op": "eq",
+									"value": "priority"
+								},
+								"meter": "text.cache_read",
+								"operation": "multiply",
+								"amount": 1.8,
+								"currency": null,
+								"unit": null,
+								"applies_to": "all_usage",
+								"source_path": "cost.multipliers[0].factor.text.input.cache.read",
+								"period": null,
+								"resulting_rates": [
+									{
+										"meter": "text.cache_read",
+										"amount": 0.27,
+										"currency": "USD",
+										"unit": {
+											"name": "token",
+											"quantity": 1000000
+										}
+									}
+								]
+							},
+							{
+								"id": "cost.multipliers[0].factor.text.output",
+								"when": {
+									"kind": "predicate",
+									"field": "request.service_tier",
+									"op": "eq",
+									"value": "priority"
+								},
+								"meter": "text.output",
+								"operation": "multiply",
+								"amount": 1.8,
+								"currency": null,
+								"unit": null,
+								"applies_to": "all_usage",
+								"source_path": "cost.multipliers[0].factor.text.output",
+								"period": null,
+								"resulting_rates": [
+									{
+										"meter": "text.output",
+										"amount": 13.5,
+										"currency": "USD",
+										"unit": {
+											"name": "token",
+											"quantity": 1000000
+										}
+									}
+								]
+							},
+							{
+								"id": "cost.multipliers[0].factor.audio.input.price",
+								"when": {
+									"kind": "predicate",
+									"field": "request.service_tier",
+									"op": "eq",
+									"value": "priority"
+								},
+								"meter": "audio.input",
+								"operation": "multiply",
+								"amount": 1.8,
+								"currency": null,
+								"unit": null,
+								"applies_to": "all_usage",
+								"source_path": "cost.multipliers[0].factor.audio.input.price",
+								"period": null,
+								"resulting_rates": [
+									{
+										"meter": "audio.input",
+										"amount": 2.7,
+										"currency": "USD",
+										"unit": {
+											"name": "token",
+											"quantity": 1000000
+										}
+									}
+								]
+							},
+							{
+								"id": "cost.multipliers[0].factor.audio.input.cache.read",
+								"when": {
+									"kind": "predicate",
+									"field": "request.service_tier",
+									"op": "eq",
+									"value": "priority"
+								},
+								"meter": "audio.cache_read",
+								"operation": "multiply",
+								"amount": 1.8,
+								"currency": null,
+								"unit": null,
+								"applies_to": "all_usage",
+								"source_path": "cost.multipliers[0].factor.audio.input.cache.read",
+								"period": null,
+								"resulting_rates": [
+									{
+										"meter": "audio.cache_read",
+										"amount": 0.27,
+										"currency": "USD",
+										"unit": {
+											"name": "token",
+											"quantity": 1000000
+										}
+									}
+								]
+							},
+							{
+								"id": "cost.multipliers[1].factor.text.input.price",
+								"when": {
+									"kind": "predicate",
+									"field": "request.service_tier",
+									"op": "eq",
+									"value": "flex"
+								},
+								"meter": "text.input",
+								"operation": "multiply",
+								"amount": 0.5,
+								"currency": null,
+								"unit": null,
+								"applies_to": "all_usage",
+								"source_path": "cost.multipliers[1].factor.text.input.price",
+								"period": null,
+								"resulting_rates": [
+									{
+										"meter": "text.input",
+										"amount": 0.75,
+										"currency": "USD",
+										"unit": {
+											"name": "token",
+											"quantity": 1000000
+										}
+									}
+								]
+							},
+							{
+								"id": "cost.multipliers[1].factor.text.input.cache.read",
+								"when": {
+									"kind": "predicate",
+									"field": "request.service_tier",
+									"op": "eq",
+									"value": "flex"
+								},
+								"meter": "text.cache_read",
+								"operation": "multiply",
+								"amount": 0.5,
+								"currency": null,
+								"unit": null,
+								"applies_to": "all_usage",
+								"source_path": "cost.multipliers[1].factor.text.input.cache.read",
+								"period": null,
+								"resulting_rates": [
+									{
+										"meter": "text.cache_read",
+										"amount": 0.075,
+										"currency": "USD",
+										"unit": {
+											"name": "token",
+											"quantity": 1000000
+										}
+									}
+								]
+							},
+							{
+								"id": "cost.multipliers[1].factor.text.output",
+								"when": {
+									"kind": "predicate",
+									"field": "request.service_tier",
+									"op": "eq",
+									"value": "flex"
+								},
+								"meter": "text.output",
+								"operation": "multiply",
+								"amount": 0.5,
+								"currency": null,
+								"unit": null,
+								"applies_to": "all_usage",
+								"source_path": "cost.multipliers[1].factor.text.output",
+								"period": null,
+								"resulting_rates": [
+									{
+										"meter": "text.output",
+										"amount": 3.75,
+										"currency": "USD",
+										"unit": {
+											"name": "token",
+											"quantity": 1000000
+										}
+									}
+								]
+							},
+							{
+								"id": "cost.multipliers[1].factor.audio.input.price",
+								"when": {
+									"kind": "predicate",
+									"field": "request.service_tier",
+									"op": "eq",
+									"value": "flex"
+								},
+								"meter": "audio.input",
+								"operation": "multiply",
+								"amount": 0.5,
+								"currency": null,
+								"unit": null,
+								"applies_to": "all_usage",
+								"source_path": "cost.multipliers[1].factor.audio.input.price",
+								"period": null,
+								"resulting_rates": [
+									{
+										"meter": "audio.input",
+										"amount": 0.75,
+										"currency": "USD",
+										"unit": {
+											"name": "token",
+											"quantity": 1000000
+										}
+									}
+								]
+							},
+							{
+								"id": "cost.multipliers[1].factor.audio.input.cache.read",
+								"when": {
+									"kind": "predicate",
+									"field": "request.service_tier",
+									"op": "eq",
+									"value": "flex"
+								},
+								"meter": "audio.cache_read",
+								"operation": "multiply",
+								"amount": 0.5,
+								"currency": null,
+								"unit": null,
+								"applies_to": "all_usage",
+								"source_path": "cost.multipliers[1].factor.audio.input.cache.read",
+								"period": null,
+								"resulting_rates": [
+									{
+										"meter": "audio.cache_read",
+										"amount": 0.075,
+										"currency": "USD",
+										"unit": {
+											"name": "token",
+											"quantity": 1000000
+										}
+									}
+								]
+							}
+						],
+						"rule_order": "listed",
+						"unparsed": [],
+						"evidence": [
+							{
+								"kind": "documented",
+								"url": "https://models.dev",
+								"date": "2026-11-30",
+								"note": "The cost models.dev records for this entry. Rules are in the order models.dev applies them: base prices, overrides in their order, then multipliers."
+							},
+							{
+								"kind": "documented",
+								"url": "https://models.dev",
+								"date": "2026-11-30",
+								"note": "models.dev gives this entry an introductory price, ending December 31, 2026; it is not shown: the entry shows the price that follows it, from January 1, 2027."
+							}
+						]
+					},
+					"safe": {
+						"price": {
+							"source": "models.dev",
+							"date": "2026-11-30",
+							"agreement": "differ",
+							"differs": [
+								"input",
+								"output",
+								"cache_read"
+							],
+							"sources": [
+								{
+									"source": "models.dev",
+									"withheld": false,
+									"input": 1.5,
+									"output": 7.5,
+									"cache_read": 0.15,
+									"cache_write": null,
+									"cache_write_lifetimes": [],
+									"tiers": [],
+									"date": "2026-11-30",
+									"evidence_url": null
+								},
+								{
+									"source": "pi.dev",
+									"withheld": false,
+									"input": 0.75,
+									"output": 3.75,
+									"cache_read": 0.075,
+									"cache_write": null,
+									"cache_write_lifetimes": [],
+									"tiers": [],
+									"date": "2026-11-30",
+									"evidence_url": null
+								}
+							]
+						}
+					}
+				}
+			},
+			"gemini-3.8-flash": {
+				"id": "gemini-3.8-flash",
+				"name": "Gemini 3.8 Flash",
+				"cost": {
+					"text": {
+						"input": {
+							"price": 1.5,
+							"cache": {
+								"read": 0.15,
+								"storage": 1
+							}
+						},
+						"output": {
+							"price": 7.5
+						}
+					},
+					"audio": {
+						"input": {
+							"price": 1.5,
+							"cache": {
+								"read": 0.15,
+								"storage": 1
+							}
+						}
+					},
+					"web_search": {
+						"price": 14
+					},
+					"multipliers": [
+						{
+							"when": {
+								"service_tier": {
+									"equals": "priority"
+								}
+							},
+							"factor": {
+								"text": {
+									"input": {
+										"price": 1.8,
+										"cache": {
+											"read": 1.8
+										}
+									},
+									"output": 1.8
+								},
+								"audio": {
+									"input": {
+										"price": 1.8,
+										"cache": {
+											"read": 1.8
+										}
+									}
+								}
+							}
+						},
+						{
+							"when": {
+								"service_tier": {
+									"equals": "flex"
+								}
+							},
+							"factor": {
+								"text": {
+									"input": {
+										"price": 0.5,
+										"cache": {
+											"read": 0.5
+										}
+									},
+									"output": 0.5
+								},
+								"audio": {
+									"input": {
+										"price": 0.5,
+										"cache": {
+											"read": 0.5
+										}
+									}
+								}
+							}
+						}
+					]
+				},
+				"providers_dev": {
+					"origin": "upstream",
+					"access": "api",
+					"pricing": {
+						"coverage": "partial",
+						"billing": "per_use",
+						"reference_ref": null,
+						"rules": [
+							{
+								"id": "cost.text.input.price",
+								"when": null,
+								"meter": "text.input",
+								"operation": "set",
+								"amount": 1.5,
+								"currency": "USD",
+								"unit": {
+									"name": "token",
+									"quantity": 1000000
+								},
+								"applies_to": "all_usage",
+								"source_path": "cost.text.input.price",
+								"period": null,
+								"resulting_rates": null
+							},
+							{
+								"id": "cost.text.input.cache.read",
+								"when": null,
+								"meter": "text.cache_read",
+								"operation": "set",
+								"amount": 0.15,
+								"currency": "USD",
+								"unit": {
+									"name": "token",
+									"quantity": 1000000
+								},
+								"applies_to": "all_usage",
+								"source_path": "cost.text.input.cache.read",
+								"period": null,
+								"resulting_rates": null
+							},
+							{
+								"id": "cost.text.input.cache.storage",
+								"when": null,
+								"meter": "text.cache_storage",
+								"operation": "set",
+								"amount": 1,
+								"currency": "USD",
+								"unit": null,
+								"applies_to": "all_usage",
+								"source_path": "cost.text.input.cache.storage",
+								"period": null,
+								"resulting_rates": null
+							},
+							{
+								"id": "cost.text.output.price",
+								"when": null,
+								"meter": "text.output",
+								"operation": "set",
+								"amount": 7.5,
+								"currency": "USD",
+								"unit": {
+									"name": "token",
+									"quantity": 1000000
+								},
+								"applies_to": "all_usage",
+								"source_path": "cost.text.output.price",
+								"period": null,
+								"resulting_rates": null
+							},
+							{
+								"id": "cost.audio.input.price",
+								"when": null,
+								"meter": "audio.input",
+								"operation": "set",
+								"amount": 1.5,
+								"currency": "USD",
+								"unit": {
+									"name": "token",
+									"quantity": 1000000
+								},
+								"applies_to": "all_usage",
+								"source_path": "cost.audio.input.price",
+								"period": null,
+								"resulting_rates": null
+							},
+							{
+								"id": "cost.audio.input.cache.read",
+								"when": null,
+								"meter": "audio.cache_read",
+								"operation": "set",
+								"amount": 0.15,
+								"currency": "USD",
+								"unit": {
+									"name": "token",
+									"quantity": 1000000
+								},
+								"applies_to": "all_usage",
+								"source_path": "cost.audio.input.cache.read",
+								"period": null,
+								"resulting_rates": null
+							},
+							{
+								"id": "cost.audio.input.cache.storage",
+								"when": null,
+								"meter": "audio.cache_storage",
+								"operation": "set",
+								"amount": 1,
+								"currency": "USD",
+								"unit": null,
+								"applies_to": "all_usage",
+								"source_path": "cost.audio.input.cache.storage",
+								"period": null,
+								"resulting_rates": null
+							},
+							{
+								"id": "cost.web_search.price",
+								"when": null,
+								"meter": "web_search",
+								"operation": "set",
+								"amount": 14,
+								"currency": "USD",
+								"unit": {
+									"name": "search",
+									"quantity": 1000
+								},
+								"applies_to": "all_usage",
+								"source_path": "cost.web_search.price",
+								"period": null,
+								"resulting_rates": null
+							},
+							{
+								"id": "cost.multipliers[0].factor.text.input.price",
+								"when": {
+									"kind": "predicate",
+									"field": "request.service_tier",
+									"op": "eq",
+									"value": "priority"
+								},
+								"meter": "text.input",
+								"operation": "multiply",
+								"amount": 1.8,
+								"currency": null,
+								"unit": null,
+								"applies_to": "all_usage",
+								"source_path": "cost.multipliers[0].factor.text.input.price",
+								"period": null,
+								"resulting_rates": [
+									{
+										"meter": "text.input",
+										"amount": 2.7,
+										"currency": "USD",
+										"unit": {
+											"name": "token",
+											"quantity": 1000000
+										}
+									}
+								]
+							},
+							{
+								"id": "cost.multipliers[0].factor.text.input.cache.read",
+								"when": {
+									"kind": "predicate",
+									"field": "request.service_tier",
+									"op": "eq",
+									"value": "priority"
+								},
+								"meter": "text.cache_read",
+								"operation": "multiply",
+								"amount": 1.8,
+								"currency": null,
+								"unit": null,
+								"applies_to": "all_usage",
+								"source_path": "cost.multipliers[0].factor.text.input.cache.read",
+								"period": null,
+								"resulting_rates": [
+									{
+										"meter": "text.cache_read",
+										"amount": 0.27,
+										"currency": "USD",
+										"unit": {
+											"name": "token",
+											"quantity": 1000000
+										}
+									}
+								]
+							},
+							{
+								"id": "cost.multipliers[0].factor.text.output",
+								"when": {
+									"kind": "predicate",
+									"field": "request.service_tier",
+									"op": "eq",
+									"value": "priority"
+								},
+								"meter": "text.output",
+								"operation": "multiply",
+								"amount": 1.8,
+								"currency": null,
+								"unit": null,
+								"applies_to": "all_usage",
+								"source_path": "cost.multipliers[0].factor.text.output",
+								"period": null,
+								"resulting_rates": [
+									{
+										"meter": "text.output",
+										"amount": 13.5,
+										"currency": "USD",
+										"unit": {
+											"name": "token",
+											"quantity": 1000000
+										}
+									}
+								]
+							},
+							{
+								"id": "cost.multipliers[0].factor.audio.input.price",
+								"when": {
+									"kind": "predicate",
+									"field": "request.service_tier",
+									"op": "eq",
+									"value": "priority"
+								},
+								"meter": "audio.input",
+								"operation": "multiply",
+								"amount": 1.8,
+								"currency": null,
+								"unit": null,
+								"applies_to": "all_usage",
+								"source_path": "cost.multipliers[0].factor.audio.input.price",
+								"period": null,
+								"resulting_rates": [
+									{
+										"meter": "audio.input",
+										"amount": 2.7,
+										"currency": "USD",
+										"unit": {
+											"name": "token",
+											"quantity": 1000000
+										}
+									}
+								]
+							},
+							{
+								"id": "cost.multipliers[0].factor.audio.input.cache.read",
+								"when": {
+									"kind": "predicate",
+									"field": "request.service_tier",
+									"op": "eq",
+									"value": "priority"
+								},
+								"meter": "audio.cache_read",
+								"operation": "multiply",
+								"amount": 1.8,
+								"currency": null,
+								"unit": null,
+								"applies_to": "all_usage",
+								"source_path": "cost.multipliers[0].factor.audio.input.cache.read",
+								"period": null,
+								"resulting_rates": [
+									{
+										"meter": "audio.cache_read",
+										"amount": 0.27,
+										"currency": "USD",
+										"unit": {
+											"name": "token",
+											"quantity": 1000000
+										}
+									}
+								]
+							},
+							{
+								"id": "cost.multipliers[1].factor.text.input.price",
+								"when": {
+									"kind": "predicate",
+									"field": "request.service_tier",
+									"op": "eq",
+									"value": "flex"
+								},
+								"meter": "text.input",
+								"operation": "multiply",
+								"amount": 0.5,
+								"currency": null,
+								"unit": null,
+								"applies_to": "all_usage",
+								"source_path": "cost.multipliers[1].factor.text.input.price",
+								"period": null,
+								"resulting_rates": [
+									{
+										"meter": "text.input",
+										"amount": 0.75,
+										"currency": "USD",
+										"unit": {
+											"name": "token",
+											"quantity": 1000000
+										}
+									}
+								]
+							},
+							{
+								"id": "cost.multipliers[1].factor.text.input.cache.read",
+								"when": {
+									"kind": "predicate",
+									"field": "request.service_tier",
+									"op": "eq",
+									"value": "flex"
+								},
+								"meter": "text.cache_read",
+								"operation": "multiply",
+								"amount": 0.5,
+								"currency": null,
+								"unit": null,
+								"applies_to": "all_usage",
+								"source_path": "cost.multipliers[1].factor.text.input.cache.read",
+								"period": null,
+								"resulting_rates": [
+									{
+										"meter": "text.cache_read",
+										"amount": 0.075,
+										"currency": "USD",
+										"unit": {
+											"name": "token",
+											"quantity": 1000000
+										}
+									}
+								]
+							},
+							{
+								"id": "cost.multipliers[1].factor.text.output",
+								"when": {
+									"kind": "predicate",
+									"field": "request.service_tier",
+									"op": "eq",
+									"value": "flex"
+								},
+								"meter": "text.output",
+								"operation": "multiply",
+								"amount": 0.5,
+								"currency": null,
+								"unit": null,
+								"applies_to": "all_usage",
+								"source_path": "cost.multipliers[1].factor.text.output",
+								"period": null,
+								"resulting_rates": [
+									{
+										"meter": "text.output",
+										"amount": 3.75,
+										"currency": "USD",
+										"unit": {
+											"name": "token",
+											"quantity": 1000000
+										}
+									}
+								]
+							},
+							{
+								"id": "cost.multipliers[1].factor.audio.input.price",
+								"when": {
+									"kind": "predicate",
+									"field": "request.service_tier",
+									"op": "eq",
+									"value": "flex"
+								},
+								"meter": "audio.input",
+								"operation": "multiply",
+								"amount": 0.5,
+								"currency": null,
+								"unit": null,
+								"applies_to": "all_usage",
+								"source_path": "cost.multipliers[1].factor.audio.input.price",
+								"period": null,
+								"resulting_rates": [
+									{
+										"meter": "audio.input",
+										"amount": 0.75,
+										"currency": "USD",
+										"unit": {
+											"name": "token",
+											"quantity": 1000000
+										}
+									}
+								]
+							},
+							{
+								"id": "cost.multipliers[1].factor.audio.input.cache.read",
+								"when": {
+									"kind": "predicate",
+									"field": "request.service_tier",
+									"op": "eq",
+									"value": "flex"
+								},
+								"meter": "audio.cache_read",
+								"operation": "multiply",
+								"amount": 0.5,
+								"currency": null,
+								"unit": null,
+								"applies_to": "all_usage",
+								"source_path": "cost.multipliers[1].factor.audio.input.cache.read",
+								"period": null,
+								"resulting_rates": [
+									{
+										"meter": "audio.cache_read",
+										"amount": 0.075,
+										"currency": "USD",
+										"unit": {
+											"name": "token",
+											"quantity": 1000000
+										}
+									}
+								]
+							}
+						],
+						"rule_order": "listed",
+						"unparsed": [],
+						"evidence": [
+							{
+								"kind": "documented",
+								"url": "https://models.dev",
+								"date": "2026-11-30",
+								"note": "The cost models.dev records for this entry. Rules are in the order models.dev applies them: base prices, overrides in their order, then multipliers."
+							},
+							{
+								"kind": "documented",
+								"url": "https://models.dev",
+								"date": "2026-11-30",
+								"note": "models.dev gives this entry an introductory price, ending December 31, 2026; it is not shown: the entry shows the price that follows it, from January 1, 2027."
+							}
+						]
+					},
+					"safe": {
+						"price": {
+							"source": "models.dev",
+							"date": "2026-11-30",
+							"agreement": "differ",
+							"differs": [
+								"input",
+								"output",
+								"cache_read"
+							],
+							"sources": [
+								{
+									"source": "models.dev",
+									"withheld": false,
+									"input": 1.5,
+									"output": 7.5,
+									"cache_read": 0.15,
+									"cache_write": null,
+									"cache_write_lifetimes": [],
+									"tiers": [],
+									"date": "2026-11-30",
+									"evidence_url": null
+								},
+								{
+									"source": "pi.dev",
+									"withheld": false,
+									"input": 0.75,
+									"output": 3.75,
+									"cache_read": 0.075,
+									"cache_write": null,
+									"cache_write_lifetimes": [],
+									"tiers": [],
+									"date": "2026-11-30",
+									"evidence_url": null
+								}
+							]
+						}
+					}
+				}
+			}
+		}
+	},
+	"antigravity": {
+		"id": "antigravity",
+		"name": "Google Antigravity",
+		"models": {
+			"gemini-3.8-flash-high": {
+				"id": "gemini-3.8-flash-high",
+				"name": "Gemini 3.8 Flash",
+				"cost": {
+					"text": {
+						"input": {
+							"price": 1.5,
+							"cache": {
+								"read": 0.15,
+								"storage": 1
+							}
+						},
+						"output": {
+							"price": 7.5
+						}
+					},
+					"audio": {
+						"input": {
+							"price": 1.5,
+							"cache": {
+								"read": 0.15,
+								"storage": 1
+							}
+						}
+					},
+					"web_search": {
+						"price": 14
+					},
+					"multipliers": [
+						{
+							"when": {
+								"service_tier": {
+									"equals": "priority"
+								}
+							},
+							"factor": {
+								"text": {
+									"input": {
+										"price": 1.8,
+										"cache": {
+											"read": 1.8
+										}
+									},
+									"output": 1.8
+								},
+								"audio": {
+									"input": {
+										"price": 1.8,
+										"cache": {
+											"read": 1.8
+										}
+									}
+								}
+							}
+						},
+						{
+							"when": {
+								"service_tier": {
+									"equals": "flex"
+								}
+							},
+							"factor": {
+								"text": {
+									"input": {
+										"price": 0.5,
+										"cache": {
+											"read": 0.5
+										}
+									},
+									"output": 0.5
+								},
+								"audio": {
+									"input": {
+										"price": 0.5,
+										"cache": {
+											"read": 0.5
+										}
+									}
+								}
+							}
+						}
+					]
+				},
+				"providers_dev": {
+					"origin": "added",
+					"access": "subscription",
+					"pricing": {
+						"coverage": "partial",
+						"billing": "reference",
+						"reference_ref": "google/gemini-3.8-flash",
+						"rules": [
+							{
+								"id": "cost.text.input.price",
+								"when": null,
+								"meter": "text.input",
+								"operation": "set",
+								"amount": 1.5,
+								"currency": "USD",
+								"unit": {
+									"name": "token",
+									"quantity": 1000000
+								},
+								"applies_to": "all_usage",
+								"source_path": "cost.text.input.price",
+								"period": null,
+								"resulting_rates": null
+							},
+							{
+								"id": "cost.text.input.cache.read",
+								"when": null,
+								"meter": "text.cache_read",
+								"operation": "set",
+								"amount": 0.15,
+								"currency": "USD",
+								"unit": {
+									"name": "token",
+									"quantity": 1000000
+								},
+								"applies_to": "all_usage",
+								"source_path": "cost.text.input.cache.read",
+								"period": null,
+								"resulting_rates": null
+							},
+							{
+								"id": "cost.text.input.cache.storage",
+								"when": null,
+								"meter": "text.cache_storage",
+								"operation": "set",
+								"amount": 1,
+								"currency": "USD",
+								"unit": null,
+								"applies_to": "all_usage",
+								"source_path": "cost.text.input.cache.storage",
+								"period": null,
+								"resulting_rates": null
+							},
+							{
+								"id": "cost.text.output.price",
+								"when": null,
+								"meter": "text.output",
+								"operation": "set",
+								"amount": 7.5,
+								"currency": "USD",
+								"unit": {
+									"name": "token",
+									"quantity": 1000000
+								},
+								"applies_to": "all_usage",
+								"source_path": "cost.text.output.price",
+								"period": null,
+								"resulting_rates": null
+							},
+							{
+								"id": "cost.audio.input.price",
+								"when": null,
+								"meter": "audio.input",
+								"operation": "set",
+								"amount": 1.5,
+								"currency": "USD",
+								"unit": {
+									"name": "token",
+									"quantity": 1000000
+								},
+								"applies_to": "all_usage",
+								"source_path": "cost.audio.input.price",
+								"period": null,
+								"resulting_rates": null
+							},
+							{
+								"id": "cost.audio.input.cache.read",
+								"when": null,
+								"meter": "audio.cache_read",
+								"operation": "set",
+								"amount": 0.15,
+								"currency": "USD",
+								"unit": {
+									"name": "token",
+									"quantity": 1000000
+								},
+								"applies_to": "all_usage",
+								"source_path": "cost.audio.input.cache.read",
+								"period": null,
+								"resulting_rates": null
+							},
+							{
+								"id": "cost.audio.input.cache.storage",
+								"when": null,
+								"meter": "audio.cache_storage",
+								"operation": "set",
+								"amount": 1,
+								"currency": "USD",
+								"unit": null,
+								"applies_to": "all_usage",
+								"source_path": "cost.audio.input.cache.storage",
+								"period": null,
+								"resulting_rates": null
+							},
+							{
+								"id": "cost.web_search.price",
+								"when": null,
+								"meter": "web_search",
+								"operation": "set",
+								"amount": 14,
+								"currency": "USD",
+								"unit": {
+									"name": "search",
+									"quantity": 1000
+								},
+								"applies_to": "all_usage",
+								"source_path": "cost.web_search.price",
+								"period": null,
+								"resulting_rates": null
+							},
+							{
+								"id": "cost.multipliers[0].factor.text.input.price",
+								"when": {
+									"kind": "predicate",
+									"field": "request.service_tier",
+									"op": "eq",
+									"value": "priority"
+								},
+								"meter": "text.input",
+								"operation": "multiply",
+								"amount": 1.8,
+								"currency": null,
+								"unit": null,
+								"applies_to": "all_usage",
+								"source_path": "cost.multipliers[0].factor.text.input.price",
+								"period": null,
+								"resulting_rates": [
+									{
+										"meter": "text.input",
+										"amount": 2.7,
+										"currency": "USD",
+										"unit": {
+											"name": "token",
+											"quantity": 1000000
+										}
+									}
+								]
+							},
+							{
+								"id": "cost.multipliers[0].factor.text.input.cache.read",
+								"when": {
+									"kind": "predicate",
+									"field": "request.service_tier",
+									"op": "eq",
+									"value": "priority"
+								},
+								"meter": "text.cache_read",
+								"operation": "multiply",
+								"amount": 1.8,
+								"currency": null,
+								"unit": null,
+								"applies_to": "all_usage",
+								"source_path": "cost.multipliers[0].factor.text.input.cache.read",
+								"period": null,
+								"resulting_rates": [
+									{
+										"meter": "text.cache_read",
+										"amount": 0.27,
+										"currency": "USD",
+										"unit": {
+											"name": "token",
+											"quantity": 1000000
+										}
+									}
+								]
+							},
+							{
+								"id": "cost.multipliers[0].factor.text.output",
+								"when": {
+									"kind": "predicate",
+									"field": "request.service_tier",
+									"op": "eq",
+									"value": "priority"
+								},
+								"meter": "text.output",
+								"operation": "multiply",
+								"amount": 1.8,
+								"currency": null,
+								"unit": null,
+								"applies_to": "all_usage",
+								"source_path": "cost.multipliers[0].factor.text.output",
+								"period": null,
+								"resulting_rates": [
+									{
+										"meter": "text.output",
+										"amount": 13.5,
+										"currency": "USD",
+										"unit": {
+											"name": "token",
+											"quantity": 1000000
+										}
+									}
+								]
+							},
+							{
+								"id": "cost.multipliers[0].factor.audio.input.price",
+								"when": {
+									"kind": "predicate",
+									"field": "request.service_tier",
+									"op": "eq",
+									"value": "priority"
+								},
+								"meter": "audio.input",
+								"operation": "multiply",
+								"amount": 1.8,
+								"currency": null,
+								"unit": null,
+								"applies_to": "all_usage",
+								"source_path": "cost.multipliers[0].factor.audio.input.price",
+								"period": null,
+								"resulting_rates": [
+									{
+										"meter": "audio.input",
+										"amount": 2.7,
+										"currency": "USD",
+										"unit": {
+											"name": "token",
+											"quantity": 1000000
+										}
+									}
+								]
+							},
+							{
+								"id": "cost.multipliers[0].factor.audio.input.cache.read",
+								"when": {
+									"kind": "predicate",
+									"field": "request.service_tier",
+									"op": "eq",
+									"value": "priority"
+								},
+								"meter": "audio.cache_read",
+								"operation": "multiply",
+								"amount": 1.8,
+								"currency": null,
+								"unit": null,
+								"applies_to": "all_usage",
+								"source_path": "cost.multipliers[0].factor.audio.input.cache.read",
+								"period": null,
+								"resulting_rates": [
+									{
+										"meter": "audio.cache_read",
+										"amount": 0.27,
+										"currency": "USD",
+										"unit": {
+											"name": "token",
+											"quantity": 1000000
+										}
+									}
+								]
+							},
+							{
+								"id": "cost.multipliers[1].factor.text.input.price",
+								"when": {
+									"kind": "predicate",
+									"field": "request.service_tier",
+									"op": "eq",
+									"value": "flex"
+								},
+								"meter": "text.input",
+								"operation": "multiply",
+								"amount": 0.5,
+								"currency": null,
+								"unit": null,
+								"applies_to": "all_usage",
+								"source_path": "cost.multipliers[1].factor.text.input.price",
+								"period": null,
+								"resulting_rates": [
+									{
+										"meter": "text.input",
+										"amount": 0.75,
+										"currency": "USD",
+										"unit": {
+											"name": "token",
+											"quantity": 1000000
+										}
+									}
+								]
+							},
+							{
+								"id": "cost.multipliers[1].factor.text.input.cache.read",
+								"when": {
+									"kind": "predicate",
+									"field": "request.service_tier",
+									"op": "eq",
+									"value": "flex"
+								},
+								"meter": "text.cache_read",
+								"operation": "multiply",
+								"amount": 0.5,
+								"currency": null,
+								"unit": null,
+								"applies_to": "all_usage",
+								"source_path": "cost.multipliers[1].factor.text.input.cache.read",
+								"period": null,
+								"resulting_rates": [
+									{
+										"meter": "text.cache_read",
+										"amount": 0.075,
+										"currency": "USD",
+										"unit": {
+											"name": "token",
+											"quantity": 1000000
+										}
+									}
+								]
+							},
+							{
+								"id": "cost.multipliers[1].factor.text.output",
+								"when": {
+									"kind": "predicate",
+									"field": "request.service_tier",
+									"op": "eq",
+									"value": "flex"
+								},
+								"meter": "text.output",
+								"operation": "multiply",
+								"amount": 0.5,
+								"currency": null,
+								"unit": null,
+								"applies_to": "all_usage",
+								"source_path": "cost.multipliers[1].factor.text.output",
+								"period": null,
+								"resulting_rates": [
+									{
+										"meter": "text.output",
+										"amount": 3.75,
+										"currency": "USD",
+										"unit": {
+											"name": "token",
+											"quantity": 1000000
+										}
+									}
+								]
+							},
+							{
+								"id": "cost.multipliers[1].factor.audio.input.price",
+								"when": {
+									"kind": "predicate",
+									"field": "request.service_tier",
+									"op": "eq",
+									"value": "flex"
+								},
+								"meter": "audio.input",
+								"operation": "multiply",
+								"amount": 0.5,
+								"currency": null,
+								"unit": null,
+								"applies_to": "all_usage",
+								"source_path": "cost.multipliers[1].factor.audio.input.price",
+								"period": null,
+								"resulting_rates": [
+									{
+										"meter": "audio.input",
+										"amount": 0.75,
+										"currency": "USD",
+										"unit": {
+											"name": "token",
+											"quantity": 1000000
+										}
+									}
+								]
+							},
+							{
+								"id": "cost.multipliers[1].factor.audio.input.cache.read",
+								"when": {
+									"kind": "predicate",
+									"field": "request.service_tier",
+									"op": "eq",
+									"value": "flex"
+								},
+								"meter": "audio.cache_read",
+								"operation": "multiply",
+								"amount": 0.5,
+								"currency": null,
+								"unit": null,
+								"applies_to": "all_usage",
+								"source_path": "cost.multipliers[1].factor.audio.input.cache.read",
+								"period": null,
+								"resulting_rates": [
+									{
+										"meter": "audio.cache_read",
+										"amount": 0.075,
+										"currency": "USD",
+										"unit": {
+											"name": "token",
+											"quantity": 1000000
+										}
+									}
+								]
+							}
+						],
+						"rule_order": "listed",
+						"unparsed": [],
+						"evidence": [
+							{
+								"kind": "documented",
+								"url": "https://models.dev",
+								"date": "2026-11-30",
+								"note": "The cost models.dev records for google/gemini-3.8-flash: the API list price this subscription entry refers to. Rules are in the order models.dev applies them."
+							},
+							{
+								"kind": "documented",
+								"url": "https://models.dev",
+								"date": "2026-11-30",
+								"note": "models.dev gives this entry an introductory price, ending December 31, 2026; it is not shown: the entry shows the price that follows it, from January 1, 2027."
+							}
+						]
+					},
+					"safe": {
+						"price": {
+							"source": "models.dev",
+							"date": "2026-11-30",
+							"agreement": "single",
+							"differs": [],
+							"sources": [
+								{
+									"source": "models.dev",
+									"withheld": false,
+									"input": 1.5,
+									"output": 7.5,
+									"cache_read": 0.15,
+									"cache_write": null,
+									"cache_write_lifetimes": [],
+									"tiers": [],
+									"date": "2026-11-30",
+									"evidence_url": null
+								}
+							]
+						}
+					}
+				}
+			}
+		}
+	},
+	"xai": {
+		"id": "xai",
+		"name": "xAI",
+		"models": {
+			"grok-4.3": {
+				"id": "grok-4.3",
+				"name": "Grok 4.3",
+				"cost": {
+					"text": {
+						"input": {
+							"price": 1.25,
+							"cache": {
+								"read": 0.2
+							},
+							"overrides": [
+								{
+									"when": {
+										"context": {
+											"gte": 200000
+										}
+									},
+									"price": 2.5,
+									"cache": {
+										"read": 0.4
+									}
+								}
+							]
+						},
+						"output": {
+							"price": 2.5,
+							"overrides": [
+								{
+									"when": {
+										"context": {
+											"gte": 200000
+										}
+									},
+									"price": 5
+								}
+							]
+						}
+					},
+					"multipliers": [
+						{
+							"when": {
+								"service_tier": {
+									"equals": "priority"
+								}
+							},
+							"factor": {
+								"text": 2
+							}
+						}
+					],
+					"web_search": {
+						"price": 5
+					}
+				},
+				"providers_dev": {
+					"origin": "upstream",
+					"access": "api",
+					"pricing": {
+						"coverage": "partial",
+						"billing": "per_use",
+						"reference_ref": null,
+						"rules": [
+							{
+								"id": "cost.text.input.price",
+								"when": null,
+								"meter": "text.input",
+								"operation": "set",
+								"amount": 1.25,
+								"currency": "USD",
+								"unit": {
+									"name": "token",
+									"quantity": 1000000
+								},
+								"applies_to": "all_usage",
+								"source_path": "cost.text.input.price",
+								"period": null,
+								"resulting_rates": null
+							},
+							{
+								"id": "cost.text.input.cache.read",
+								"when": null,
+								"meter": "text.cache_read",
+								"operation": "set",
+								"amount": 0.2,
+								"currency": "USD",
+								"unit": {
+									"name": "token",
+									"quantity": 1000000
+								},
+								"applies_to": "all_usage",
+								"source_path": "cost.text.input.cache.read",
+								"period": null,
+								"resulting_rates": null
+							},
+							{
+								"id": "cost.text.output.price",
+								"when": null,
+								"meter": "text.output",
+								"operation": "set",
+								"amount": 2.5,
+								"currency": "USD",
+								"unit": {
+									"name": "token",
+									"quantity": 1000000
+								},
+								"applies_to": "all_usage",
+								"source_path": "cost.text.output.price",
+								"period": null,
+								"resulting_rates": null
+							},
+							{
+								"id": "cost.web_search.price",
+								"when": null,
+								"meter": "web_search",
+								"operation": "set",
+								"amount": 5,
+								"currency": "USD",
+								"unit": {
+									"name": "search",
+									"quantity": 1000
+								},
+								"applies_to": "all_usage",
+								"source_path": "cost.web_search.price",
+								"period": null,
+								"resulting_rates": null
+							},
+							{
+								"id": "cost.text.input.overrides[0].price",
+								"when": {
+									"kind": "predicate",
+									"field": "request.context_tokens",
+									"op": "gte",
+									"value": 200000
+								},
+								"meter": "text.input",
+								"operation": "set",
+								"amount": 2.5,
+								"currency": "USD",
+								"unit": {
+									"name": "token",
+									"quantity": 1000000
+								},
+								"applies_to": "all_usage",
+								"source_path": "cost.text.input.overrides[0].price",
+								"period": null,
+								"resulting_rates": null
+							},
+							{
+								"id": "cost.text.input.overrides[0].cache.read",
+								"when": {
+									"kind": "predicate",
+									"field": "request.context_tokens",
+									"op": "gte",
+									"value": 200000
+								},
+								"meter": "text.cache_read",
+								"operation": "set",
+								"amount": 0.4,
+								"currency": "USD",
+								"unit": {
+									"name": "token",
+									"quantity": 1000000
+								},
+								"applies_to": "all_usage",
+								"source_path": "cost.text.input.overrides[0].cache.read",
+								"period": null,
+								"resulting_rates": null
+							},
+							{
+								"id": "cost.text.output.overrides[0].price",
+								"when": {
+									"kind": "predicate",
+									"field": "request.context_tokens",
+									"op": "gte",
+									"value": 200000
+								},
+								"meter": "text.output",
+								"operation": "set",
+								"amount": 5,
+								"currency": "USD",
+								"unit": {
+									"name": "token",
+									"quantity": 1000000
+								},
+								"applies_to": "all_usage",
+								"source_path": "cost.text.output.overrides[0].price",
+								"period": null,
+								"resulting_rates": null
+							},
+							{
+								"id": "cost.multipliers[0].factor.text",
+								"when": {
+									"kind": "predicate",
+									"field": "request.service_tier",
+									"op": "eq",
+									"value": "priority"
+								},
+								"meter": "text.*",
+								"operation": "multiply",
+								"amount": 2,
+								"currency": null,
+								"unit": null,
+								"applies_to": "all_usage",
+								"source_path": "cost.multipliers[0].factor.text",
+								"period": null,
+								"resulting_rates": [
+									{
+										"meter": "text.input",
+										"amount": 2.5,
+										"currency": "USD",
+										"unit": {
+											"name": "token",
+											"quantity": 1000000
+										}
+									},
+									{
+										"meter": "text.cache_read",
+										"amount": 0.4,
+										"currency": "USD",
+										"unit": {
+											"name": "token",
+											"quantity": 1000000
+										}
+									},
+									{
+										"meter": "text.output",
+										"amount": 5,
+										"currency": "USD",
+										"unit": {
+											"name": "token",
+											"quantity": 1000000
+										}
+									}
+								]
+							}
+						],
+						"rule_order": "listed",
+						"unparsed": [],
+						"evidence": [
+							{
+								"kind": "documented",
+								"url": "https://models.dev",
+								"date": "2026-11-30",
+								"note": "The cost models.dev records for this entry. Rules are in the order models.dev applies them: base prices, overrides in their order, then multipliers."
+							}
+						]
+					},
+					"safe": {
+						"price": {
+							"source": "models.dev",
+							"date": "2026-11-30",
+							"agreement": "differ",
+							"differs": [
+								"tiers"
+							],
+							"sources": [
+								{
+									"source": "models.dev",
+									"withheld": false,
+									"input": 1.25,
+									"output": 2.5,
+									"cache_read": 0.2,
+									"cache_write": null,
+									"cache_write_lifetimes": [],
+									"tiers": [
+										{
+											"input_tokens_above": 199999,
+											"input": 2.5,
+											"output": 5,
+											"cache_read": 0.4,
+											"cache_write": null
+										}
+									],
+									"date": "2026-11-30",
+									"evidence_url": null
+								},
+								{
+									"source": "pi.dev",
+									"withheld": false,
+									"input": 1.25,
+									"output": 2.5,
+									"cache_read": 0.2,
+									"cache_write": null,
+									"cache_write_lifetimes": [],
+									"tiers": [
+										{
+											"input_tokens_above": 200000,
+											"input": 2.5,
+											"output": 5,
+											"cache_read": 0.4,
+											"cache_write": null
+										}
+									],
+									"date": "2026-11-30",
+									"evidence_url": null
+								}
+							]
+						}
+					}
+				}
+			}
+		}
+	},
+	"devin": {
+		"id": "devin",
+		"name": "Devin",
+		"models": {
+			"claude-opus-5-5": {
+				"id": "claude-opus-5-5",
+				"name": "Claude Opus 5.5",
+				"providers_dev": {
+					"origin": "added",
+					"access": "subscription",
+					"pricing": {
+						"coverage": "partial",
+						"billing": "per_use",
+						"reference_ref": null,
+						"rules": [
+							{
+								"id": "devin.input",
+								"when": null,
+								"meter": "text.input",
+								"operation": "set",
+								"amount": 4,
+								"currency": "USD",
+								"unit": {
+									"name": "token",
+									"quantity": 1000000
+								},
+								"applies_to": "all_usage",
+								"source_path": null,
+								"period": null,
+								"resulting_rates": null
+							},
+							{
+								"id": "devin.cache_read",
+								"when": null,
+								"meter": "text.cache_read",
+								"operation": "set",
+								"amount": 0.2,
+								"currency": "USD",
+								"unit": {
+									"name": "token",
+									"quantity": 1000000
+								},
+								"applies_to": "all_usage",
+								"source_path": null,
+								"period": null,
+								"resulting_rates": null
+							},
+							{
+								"id": "devin.cache_write",
+								"when": null,
+								"meter": "text.cache_write",
+								"operation": "set",
+								"amount": 5,
+								"currency": "USD",
+								"unit": {
+									"name": "token",
+									"quantity": 1000000
+								},
+								"applies_to": "all_usage",
+								"source_path": null,
+								"period": null,
+								"resulting_rates": null
+							},
+							{
+								"id": "devin.output",
+								"when": null,
+								"meter": "text.output",
+								"operation": "set",
+								"amount": 20,
+								"currency": "USD",
+								"unit": {
+									"name": "token",
+									"quantity": 1000000
+								},
+								"applies_to": "all_usage",
+								"source_path": null,
+								"period": null,
+								"resulting_rates": null
+							}
+						],
+						"rule_order": "listed",
+						"unparsed": [],
+						"evidence": [
+							{
+								"kind": "documented",
+								"url": "https://docs.devin.ai/desktop/models",
+								"date": "2026-11-29",
+								"note": "Pricing \"as of November 9, 2026\", Self-serve tab, columns Input | Cache read | Cache write | Output (per 1M tokens): \"Claude Opus 5.5 High\": $4.00 | $0.20 | $5.00 | $20.00; \"Claude Opus 5.5 Low\": $4.00 | $0.20 | $5.00 | $20.00; \"Claude Opus 5.5 Max\": $4.00 | $0.20 | $5.00 | $20.00; \"Claude Opus 5.5 Medium\": $4.00 | $0.20 | $5.00 | $20.00; \"Claude Opus 5.5 XHigh\": $4.00 | $0.20 | $5.00 | $20.00. The Enterprise (ACUs) tab lists the same rates."
+							}
+						]
+					},
+					"safe": {
+						"price": {
+							"source": "providers.dev",
+							"date": "2026-11-29",
+							"agreement": "single",
+							"differs": [],
+							"sources": [
+								{
+									"source": "providers.dev",
+									"withheld": false,
+									"input": 4,
+									"output": 20,
+									"cache_read": 0.2,
+									"cache_write": 5,
+									"cache_write_lifetimes": [],
+									"tiers": [],
+									"date": "2026-11-29",
+									"evidence_url": "https://docs.devin.ai/desktop/models"
+								}
+							]
+						}
+					}
+				}
+			},
+			"swe-2": {
+				"id": "swe-2",
+				"name": "swe-2",
+				"providers_dev": {
+					"origin": "added",
+					"access": "subscription",
+					"pricing": {
+						"coverage": "partial",
+						"billing": "per_use",
+						"reference_ref": null,
+						"rules": [
+							{
+								"id": "list.input",
+								"when": null,
+								"meter": "text.input",
+								"operation": "set",
+								"amount": 3,
+								"currency": "USD",
+								"unit": {
+									"name": "token",
+									"quantity": 1000000
+								},
+								"applies_to": "all_usage",
+								"source_path": null,
+								"period": null,
+								"resulting_rates": null
+							},
+							{
+								"id": "list.output",
+								"when": null,
+								"meter": "text.output",
+								"operation": "set",
+								"amount": 15,
+								"currency": "USD",
+								"unit": {
+									"name": "token",
+									"quantity": 1000000
+								},
+								"applies_to": "all_usage",
+								"source_path": null,
+								"period": null,
+								"resulting_rates": null
+							},
+							{
+								"id": "list.cache_read",
+								"when": null,
+								"meter": "text.cache_read",
+								"operation": "set",
+								"amount": 0.3,
+								"currency": "USD",
+								"unit": {
+									"name": "token",
+									"quantity": 1000000
+								},
+								"applies_to": "all_usage",
+								"source_path": null,
+								"period": null,
+								"resulting_rates": null
+							}
+						],
+						"rule_order": "listed",
+						"unparsed": [],
+						"evidence": [
+							{
+								"kind": "documented",
+								"url": "https://docs.devin.ai/desktop/models",
+								"date": "2026-11-29",
+								"note": "Pricing \"as of November 9, 2026\", Self-serve tab: \"SWE-2 is free for self-serve plans in Devin Desktop and Devin CLI through November 30, 2026 (Pacific time); it does not apply to Devin cloud sessions. From December 1 through December 31, 2026 (Pacific time), it costs $0.50/1M input, $2.50/1M output, and $0.05/1M cache reads. List pricing ($3.00/1M input, $15.00/1M output, $0.30/1M cache reads) applies afterward.\" Enterprise (ACUs) tab: \"SWE-2 costs $0.50/1M input, $2.50/1M output, and $0.05/1M cache reads through December 31, 2026 (Pacific time).\" The free price (ending November 30, 2026) and the reduced price (ending December 31, 2026) are promotional and are not shown: the entry shows the list price."
+							}
+						]
+					},
+					"safe": {
+						"price": {
+							"source": "providers.dev",
+							"date": "2026-11-29",
+							"agreement": "single",
+							"differs": [],
+							"sources": [
+								{
+									"source": "providers.dev",
+									"withheld": false,
+									"input": 3,
+									"output": 15,
+									"cache_read": 0.3,
+									"cache_write": null,
+									"cache_write_lifetimes": [],
+									"tiers": [],
+									"date": "2026-11-29",
+									"evidence_url": "https://docs.devin.ai/desktop/models"
+								}
+							]
+						}
+					}
+				}
+			},
+			"gemini-3-8-flash": {
+				"id": "gemini-3-8-flash",
+				"name": "Gemini 3.8 Flash",
+				"providers_dev": {
+					"origin": "added",
+					"access": "subscription",
+					"pricing": {
+						"coverage": "partial",
+						"billing": "per_use",
+						"reference_ref": null,
+						"rules": [
+							{
+								"id": "regular.input",
+								"when": null,
+								"meter": "text.input",
+								"operation": "set",
+								"amount": 1.5,
+								"currency": "USD",
+								"unit": {
+									"name": "token",
+									"quantity": 1000000
+								},
+								"applies_to": "all_usage",
+								"source_path": null,
+								"period": null,
+								"resulting_rates": null
+							},
+							{
+								"id": "regular.output",
+								"when": null,
+								"meter": "text.output",
+								"operation": "set",
+								"amount": 7.5,
+								"currency": "USD",
+								"unit": {
+									"name": "token",
+									"quantity": 1000000
+								},
+								"applies_to": "all_usage",
+								"source_path": null,
+								"period": null,
+								"resulting_rates": null
+							}
+						],
+						"rule_order": "listed",
+						"unparsed": [],
+						"evidence": [
+							{
+								"kind": "documented",
+								"url": "https://docs.devin.ai/desktop/models",
+								"date": "2026-11-29",
+								"note": "Pricing \"as of November 9, 2026\", Self-serve tab, columns Input | Cache read | Cache write | Output (per 1M tokens): \"Gemini 3.8 Flash High\": $0.75 | $0.075 | $0.75 | $3.75; \"Gemini 3.8 Flash Low\": $0.75 | $0.075 | $0.75 | $3.75; \"Gemini 3.8 Flash Medium\": $0.75 | $0.075 | $0.75 | $3.75. The Enterprise (ACUs) tab lists the same rates. Self-serve tab note: \"Gemini 3.7 Flash and Gemini 3.8 Flash are available at introductory pricing ($0.75/1M input, $3.75/1M output) through December 31, 2026. Regular pricing ($1.50/1M input, $7.50/1M output) applies afterward.\" The introductory price ends December 31, 2026 and is not shown: the entry shows the regular price. The note gives no regular cache prices, so no cache price is shown."
+							}
+						]
+					},
+					"safe": {
+						"price": {
+							"source": "providers.dev",
+							"date": "2026-11-29",
+							"agreement": "single",
+							"differs": [],
+							"sources": [
+								{
+									"source": "providers.dev",
+									"withheld": false,
+									"input": 1.5,
+									"output": 7.5,
+									"cache_read": null,
+									"cache_write": null,
+									"cache_write_lifetimes": [],
+									"tiers": [],
+									"date": "2026-11-29",
+									"evidence_url": "https://docs.devin.ai/desktop/models"
+								}
+							]
+						}
+					}
+				}
+			}
+		}
+	},
+	"openrouter": {
+		"id": "openrouter",
+		"name": "OpenRouter",
+		"models": {
+			"openai/gpt-6.2-sol": {
+				"id": "openai/gpt-6.2-sol",
+				"name": "GPT-6.2 Sol",
+				"cost": {
+					"text": {
+						"input": {
+							"price": 2,
+							"cache": {
+								"read": 0.1,
+								"write": {
+									"30m": 2.5,
+									"12h": 5
+								}
+							},
+							"overrides": [
+								{
+									"when": {
+										"context": {
+											"gt": 272000
+										}
+									},
+									"price": 4,
+									"cache": {
+										"read": 0.2,
+										"write": {
+											"30m": 5,
+											"12h": 10
+										}
+									}
+								}
+							]
+						},
+						"output": {
+							"price": 10,
+							"overrides": [
+								{
+									"when": {
+										"context": {
+											"gt": 272000
+										}
+									},
+									"price": 15
+								}
+							]
+						}
+					},
+					"web_search": {
+						"price": 10
+					}
+				},
+				"providers_dev": {
+					"origin": "upstream",
+					"access": "api",
+					"pricing": {
+						"coverage": "partial",
+						"billing": "per_use",
+						"reference_ref": null,
+						"rules": [
+							{
+								"id": "cost.text.input.price",
+								"when": null,
+								"meter": "text.input",
+								"operation": "set",
+								"amount": 2,
+								"currency": "USD",
+								"unit": {
+									"name": "token",
+									"quantity": 1000000
+								},
+								"applies_to": "all_usage",
+								"source_path": "cost.text.input.price",
+								"period": null,
+								"resulting_rates": null
+							},
+							{
+								"id": "cost.text.input.cache.read",
+								"when": null,
+								"meter": "text.cache_read",
+								"operation": "set",
+								"amount": 0.1,
+								"currency": "USD",
+								"unit": {
+									"name": "token",
+									"quantity": 1000000
+								},
+								"applies_to": "all_usage",
+								"source_path": "cost.text.input.cache.read",
+								"period": null,
+								"resulting_rates": null
+							},
+							{
+								"id": "cost.text.output.price",
+								"when": null,
+								"meter": "text.output",
+								"operation": "set",
+								"amount": 10,
+								"currency": "USD",
+								"unit": {
+									"name": "token",
+									"quantity": 1000000
+								},
+								"applies_to": "all_usage",
+								"source_path": "cost.text.output.price",
+								"period": null,
+								"resulting_rates": null
+							},
+							{
+								"id": "cost.web_search.price",
+								"when": null,
+								"meter": "web_search",
+								"operation": "set",
+								"amount": 10,
+								"currency": "USD",
+								"unit": {
+									"name": "search",
+									"quantity": 1000
+								},
+								"applies_to": "all_usage",
+								"source_path": "cost.web_search.price",
+								"period": null,
+								"resulting_rates": null
+							},
+							{
+								"id": "cost.text.input.cache.write.30m",
+								"when": {
+									"kind": "predicate",
+									"field": "cache.retention_s",
+									"op": "eq",
+									"value": 1800
+								},
+								"meter": "text.cache_write",
+								"operation": "set",
+								"amount": 2.5,
+								"currency": "USD",
+								"unit": {
+									"name": "token",
+									"quantity": 1000000
+								},
+								"applies_to": "all_usage",
+								"source_path": "cost.text.input.cache.write.30m",
+								"period": null,
+								"resulting_rates": null
+							},
+							{
+								"id": "cost.text.input.cache.write.12h",
+								"when": {
+									"kind": "predicate",
+									"field": "cache.retention_s",
+									"op": "eq",
+									"value": 43200
+								},
+								"meter": "text.cache_write",
+								"operation": "set",
+								"amount": 5,
+								"currency": "USD",
+								"unit": {
+									"name": "token",
+									"quantity": 1000000
+								},
+								"applies_to": "all_usage",
+								"source_path": "cost.text.input.cache.write.12h",
+								"period": null,
+								"resulting_rates": null
+							},
+							{
+								"id": "cost.text.input.overrides[0].price",
+								"when": {
+									"kind": "predicate",
+									"field": "request.context_tokens",
+									"op": "gt",
+									"value": 272000
+								},
+								"meter": "text.input",
+								"operation": "set",
+								"amount": 4,
+								"currency": "USD",
+								"unit": {
+									"name": "token",
+									"quantity": 1000000
+								},
+								"applies_to": "all_usage",
+								"source_path": "cost.text.input.overrides[0].price",
+								"period": null,
+								"resulting_rates": null
+							},
+							{
+								"id": "cost.text.input.overrides[0].cache.read",
+								"when": {
+									"kind": "predicate",
+									"field": "request.context_tokens",
+									"op": "gt",
+									"value": 272000
+								},
+								"meter": "text.cache_read",
+								"operation": "set",
+								"amount": 0.2,
+								"currency": "USD",
+								"unit": {
+									"name": "token",
+									"quantity": 1000000
+								},
+								"applies_to": "all_usage",
+								"source_path": "cost.text.input.overrides[0].cache.read",
+								"period": null,
+								"resulting_rates": null
+							},
+							{
+								"id": "cost.text.input.overrides[0].cache.write.30m",
+								"when": {
+									"kind": "all",
+									"conditions": [
+										{
+											"kind": "predicate",
+											"field": "request.context_tokens",
+											"op": "gt",
+											"value": 272000
+										},
+										{
+											"kind": "predicate",
+											"field": "cache.retention_s",
+											"op": "eq",
+											"value": 1800
+										}
+									]
+								},
+								"meter": "text.cache_write",
+								"operation": "set",
+								"amount": 5,
+								"currency": "USD",
+								"unit": {
+									"name": "token",
+									"quantity": 1000000
+								},
+								"applies_to": "all_usage",
+								"source_path": "cost.text.input.overrides[0].cache.write.30m",
+								"period": null,
+								"resulting_rates": null
+							},
+							{
+								"id": "cost.text.input.overrides[0].cache.write.12h",
+								"when": {
+									"kind": "all",
+									"conditions": [
+										{
+											"kind": "predicate",
+											"field": "request.context_tokens",
+											"op": "gt",
+											"value": 272000
+										},
+										{
+											"kind": "predicate",
+											"field": "cache.retention_s",
+											"op": "eq",
+											"value": 43200
+										}
+									]
+								},
+								"meter": "text.cache_write",
+								"operation": "set",
+								"amount": 10,
+								"currency": "USD",
+								"unit": {
+									"name": "token",
+									"quantity": 1000000
+								},
+								"applies_to": "all_usage",
+								"source_path": "cost.text.input.overrides[0].cache.write.12h",
+								"period": null,
+								"resulting_rates": null
+							},
+							{
+								"id": "cost.text.output.overrides[0].price",
+								"when": {
+									"kind": "predicate",
+									"field": "request.context_tokens",
+									"op": "gt",
+									"value": 272000
+								},
+								"meter": "text.output",
+								"operation": "set",
+								"amount": 15,
+								"currency": "USD",
+								"unit": {
+									"name": "token",
+									"quantity": 1000000
+								},
+								"applies_to": "all_usage",
+								"source_path": "cost.text.output.overrides[0].price",
+								"period": null,
+								"resulting_rates": null
+							}
+						],
+						"rule_order": "listed",
+						"unparsed": [],
+						"evidence": [
+							{
+								"kind": "documented",
+								"url": "https://models.dev",
+								"date": "2026-11-30",
+								"note": "The cost models.dev records for this entry. Rules are in the order models.dev applies them: base prices, overrides in their order, then multipliers."
+							},
+							{
+								"kind": "documented",
+								"url": "https://openrouter.ai/docs/guides/best-practices/prompt-caching#explicit-prompt-caching",
+								"date": "2026-11-29",
+								"note": "The page shows no date. OpenAI, Explicit prompt caching: \"Cache writes (30-minute TTL, default): charged at 1.25x the price of the original input pricing\"; \"Cache writes (12-hour TTL): charged at 2.5x the price of the original input pricing\"; \"Cache reads: charged at the model's discounted cache read rate, same as automatic caching, regardless of TTL\". \"Cached prefixes have a minimum 30-minute TTL by default, or 12 hours with \"ttl\": \"12h\".\" \"OpenAI explicit prompt caching is only supported by OpenAI GPT-5.6 and newer.\""
+							},
+							{
+								"kind": "documented",
+								"url": "https://openrouter.ai/docs/guides/best-practices/prompt-caching#explicit-prompt-caching",
+								"date": "2026-11-29",
+								"note": "The page shows no date. OpenAI, Explicit prompt caching: \"Cache writes (30-minute TTL, default): charged at 1.25x the price of the original input pricing\"; \"Cache writes (12-hour TTL): charged at 2.5x the price of the original input pricing\"; \"Cache reads: charged at the model's discounted cache read rate, same as automatic caching, regardless of TTL\". \"Cached prefixes have a minimum 30-minute TTL by default, or 12 hours with \"ttl\": \"12h\".\" \"OpenAI explicit prompt caching is only supported by OpenAI GPT-5.6 and newer.\""
+							}
+						]
+					},
+					"safe": {
+						"price": {
+							"source": "providers.dev",
+							"date": "2026-11-29",
+							"agreement": "differ",
+							"differs": [
+								"other"
+							],
+							"sources": [
+								{
+									"source": "providers.dev",
+									"withheld": false,
+									"input": 2,
+									"output": 10,
+									"cache_read": 0.1,
+									"cache_write": null,
+									"cache_write_lifetimes": [
+										{
+											"lifetime_s": 1800,
+											"lifetime_value": null,
+											"price": 2.5
+										},
+										{
+											"lifetime_s": 43200,
+											"lifetime_value": null,
+											"price": 5
+										}
+									],
+									"tiers": [
+										{
+											"input_tokens_above": 272000,
+											"input": 4,
+											"output": 15,
+											"cache_read": 0.2,
+											"cache_write": null
+										}
+									],
+									"date": "2026-11-29",
+									"evidence_url": "https://openrouter.ai/docs/guides/best-practices/prompt-caching#explicit-prompt-caching"
+								},
+								{
+									"source": "models.dev",
+									"withheld": false,
+									"input": 2,
+									"output": 10,
+									"cache_read": 0.1,
+									"cache_write": 2.5,
+									"cache_write_lifetimes": [],
+									"tiers": [
+										{
+											"input_tokens_above": 272000,
+											"input": 4,
+											"output": 15,
+											"cache_read": 0.2,
+											"cache_write": 5
+										}
+									],
+									"date": "2026-11-30",
+									"evidence_url": null
+								},
+								{
+									"source": "pi.dev",
+									"withheld": false,
+									"input": 2,
+									"output": 10,
+									"cache_read": 0.1,
+									"cache_write": 2.5,
+									"cache_write_lifetimes": [],
+									"tiers": [
+										{
+											"input_tokens_above": 272000,
+											"input": 4,
+											"output": 15,
+											"cache_read": 0.2,
+											"cache_write": 5
+										}
+									],
+									"date": "2026-11-30",
+									"evidence_url": null
+								}
+							]
+						}
+					}
+				}
+			}
+		}
+	}
+}

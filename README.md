@@ -31,7 +31,7 @@ see [Credits](#credits).
 | Command | What it does | When you would use it |
 | ------- | ------------ | --------------------- |
 | `/login Provimux` | Connects Pi to your server: asks for its address and key, checks that the server answers its model list with them, and loads its models. | The first time, or when the server's address or key changes. |
-| `/provimux-refresh` | Reloads the model list from your server, with the accounts behind each model where the server lists them, and the prices and cache lifetimes it gives for what they answered as; each model is registered again with those prices and limits where the server gives them. | You added or removed a model, an account or a priority on the server, and Pi is still running. |
+| `/provimux-refresh` | Reloads the model list from your server, with the accounts behind each model where the server lists them, and the prices and cache lifetimes it gives for what they answered as; each model is registered again with its price from providers.dev. | You added or removed a model, an account or a priority on the server, and Pi is still running. |
 | `/fast` | Turns Fast mode on or off, saved for later starts: asks the server for its priority service tier on Provimux models whose entry lists a service tier, which can cost more. | You want quicker answers and accept that they may cost more. |
 | `/ultrafast` | Turns Ultra Fast mode on or off, saved for later starts: asks the server for its Ultra Fast service tier on Provimux models whose entry lists a service tier. | You want the fastest tier the server offers for the model. |
 | `/pause` | Holds each new model request Pi sends, in every Pi window with pi-provimux that shares your `~/.pi/agent`, until you type `/continue`. | You need Pi to stop sending for a while, for example while you change something on the server. |
@@ -124,7 +124,7 @@ not asked: `Fast mode is on, saved for later starts, but the current model (clau
 already open keep their own until they load the extension again (a restart, `/reload`, a new or resumed session).
 `PROVIMUX_FAST` set at start wins over the saved choice. If the model list (which carries the prices) can't be
 reloaded, the mode is turned back in this window and the command says whether the saved setting was put back too. The prices Pi counts with change to the mode's
-prices where [models.dev](https://models.dev) has them.
+prices where [providers.dev](https://providers.dev) states them.
 
 **What they do not do.** They do not switch you to another model, and they do nothing on Claude models sent in
 Claude's own format. More: [Fast and Ultra Fast modes](#fast-and-ultra-fast-modes).
@@ -267,7 +267,8 @@ started after the update are not affected.
 From the original extension:
 
 - **Your models in pi.** It reads the model list from `{root}/v1/models?client_version=pi` and registers each model
-  with its context window, reasoning levels and, when [models.dev](https://models.dev) knows it, its price.
+  with its context window, reasoning levels and its price from [providers.dev](https://providers.dev) (see
+  [Prices in Pi, from providers.dev](#prices-in-pi-from-providersdev)).
 - **Setup by `/login`.** `/login Provimux` asks for the address and the key, checks them, and saves them.
 - **A model cache**, so Pi starts at once when the server is slow; `/provimux-refresh` reloads the list.
 - **`/fast` and `/ultrafast`**: faster service tiers on the models that offer them.
@@ -445,7 +446,7 @@ The modes are mutually exclusive. Run the active command again to turn it off, o
 
 Both modes apply only to models whose CLIProxyAPI catalog entry has a non-empty `service_tiers` array. The provider ignores `additional_speed_tiers`. When a mode is effective, Pi appends its yellow label to the bottom-right model status, and the command says what it turned on or off. On unsupported models, the commands still update the global preference and warn when enabling a mode, but the request and model status remain unchanged.
 
-Both modes are independent of Pi's reasoning level and use `experimental.modes.fast.cost` from `models.dev` when available. Otherwise, the registered model uses the standard price; the plugin does not guess prices from `-pro` or `-fast` model IDs.
+Both modes are independent of Pi's reasoning level. A model sent with the tier is registered with its price with providers.dev's rules for the `priority` service tier applied (for example every text price twice), in both modes. Where providers.dev states no such rule, or states it with another condition beside the tier, the registered model uses the standard price; the plugin does not guess prices from `-pro` or `-fast` model IDs.
 
 ## Pausing provider requests
 
@@ -507,7 +508,7 @@ From CPA catalog entry → Pi model:
 | `supports_reasoning_effort_updates` | `compat.supportsMidConvoEffort` |
 | `visibility: "hide"` | skipped |
 
-Unsupported Pi thinking levels are set to `null` so they are hidden in the UI. A level the model lacks asked on the command line of a one-shot run (`pi -p --thinking low`, `--model provimux/<model>:low`, or `--models provimux/<model>:low` when that pattern selects the model; also `--mode json`) is refused: nothing is sent, the error names the levels the model has, and Pi exits with 1. The flags are read as Pi reads them: a suffix that is part of a model's id (`--model provimux/local-assistant:high`, for a model listed as `local-assistant:high`) asks for no level. Elsewhere (the level picker, a saved default level, `--thinking` in an interactive or RPC session) Pi moves the level to the nearest one the model has, and the request names that level, never the missing one. When available, prices are matched against canonical model entries in `models.dev`; `cost.tiers[].tier.size` becomes Pi's `inputTokensAbove`, including thresholds such as `272000`. The legacy `context_over_200k` field is used only when no explicit tiers are present. Ambiguous reseller prices are not selected arbitrarily and fall back to zero. These are catalog/list prices, not a guarantee of CPA's own markup or billing.
+Unsupported Pi thinking levels are set to `null` so they are hidden in the UI. A level the model lacks asked on the command line of a one-shot run (`pi -p --thinking low`, `--model provimux/<model>:low`, or `--models provimux/<model>:low` when that pattern selects the model; also `--mode json`) is refused: nothing is sent, the error names the levels the model has, and Pi exits with 1. The flags are read as Pi reads them: a suffix that is part of a model's id (`--model provimux/local-assistant:high`, for a model listed as `local-assistant:high`) asks for no level. Elsewhere (the level picker, a saved default level, `--thinking` in an interactive or RPC session) Pi moves the level to the nearest one the model has, and the request names that level, never the missing one. When available, prices are matched against canonical model entries in providers.dev's API (see [Prices in Pi, from providers.dev](#prices-in-pi-from-providersdev)); each price tier's `input_tokens_above` becomes Pi's `inputTokensAbove`, including thresholds such as `272000`. Ambiguous reseller prices are not selected arbitrarily and fall back to zero. These are catalog/list prices, not a guarantee of CPA's own markup or billing.
 
 ## GPT Responses prompt caching
 
@@ -526,7 +527,7 @@ removes or changes that first item.
 
 Models whose catalog entry sets `supports_reasoning_effort_updates` (GPT-6 on CLIProxyAPI) get Pi's cache-preserving mid-session thinking level changes, with placement following the OpenAI documentation: the effort of the first turn becomes the fixed request-level `reasoning.effort`, and each later change is carried by a `configuration_update` input item placed immediately before the user message it applies to, so switching levels mid-session keeps the prompt prefix — and the upstream prompt cache — intact instead of rewriting it. WebSocket `previous_response_id` continuation also survives level changes. Pi's Codex adapter carries these changes itself; the provider only moves the items to the placement above. Pi records the level it sent on each reply, `none` with thinking off.
 
-The raw `models.dev` response is cached for 24 hours at `~/.pi/agent/tmp/models-dev-cache.json`. A fresh cache avoids the network request; an expired cache is refreshed with a three-second timeout, and stale data is retained if refresh fails. If neither the network nor a previous cache is available, pricing safely falls back to zero. A small explicit alias table covers known CLIProxyAPI variants such as `gemini-pro-agent` → `gemini-3.1-pro-preview`; unknown variants are not guessed.
+providers.dev's prices are kept for 24 hours at `~/.pi/agent/tmp/providers-dev-prices.json` (only what Pi uses of each entry). A fresh copy avoids the network request; an expired one is fetched again from `https://providers.dev/api.json` with a 15-second timeout, and the old copy is kept if that fails. If neither the network nor a previous copy is available, every price is zero. A small explicit alias table covers known CLIProxyAPI variants such as `gemini-pro-agent` → `gemini-3.1-pro-preview`; unknown variants are not guessed. pi-provimux no longer reads models.dev; an old `models-dev-cache.json` there is no longer read and can be deleted.
 
 ## Claude Messages format
 
@@ -545,7 +546,7 @@ instead of the Codex Responses format every other model uses. This happens autom
   and Anthropic writes the 1-hour tier, on API keys too. One-hour cache writes cost 2× the input price instead of
   1.25×. The thinking levels offered are also the model's own, not a generic list.
 - **Limits come from CLIProxyAPI:** the context window and output limit are what CLIProxyAPI reports, as for every
-  other model (or, with Provimux, [providers.dev's](#providersdevs-prices-and-limits-in-pi) where it gives them). Unlike the Codex format, Claude's format sends the output limit (`max_tokens`) on every request. In
+  other model, with Provimux too. Unlike the Codex format, Claude's format sends the output limit (`max_tokens`) on every request. In
   `"auto"`, a Claude model CLIProxyAPI reports no output limit for stays on the Codex format, which sends no output
   limit; with `true` Pi would fall back to 16,384 output tokens.
 - **Not available for these models:** Fast mode (a Codex service tier; they keep their standard price under `/fast`
@@ -624,18 +625,31 @@ It only ever shows the route that produced the answer you see.
 Set `"answered": false` in `~/.pi/agent/provimux.json` to turn it off (takes effect on the next start or
 `/reload`).
 
-## providers.dev's prices and limits in Pi
+## Prices in Pi, from providers.dev
 
-With a Provimux that gives providers.dev's figures (`/v1/models?include=figures`), each model is registered in Pi
-with the figures of the entry its first account (the one Provimux tries first) last answered as: the list price (input,
-output, cache read, cache write at its shortest lifetime, and the prices above a prompt size), the context window
-(the input window) and the output limit. Pi counts each turn and sizes the context with them, without pi-cache-keeper. A
-figure providers.dev does not give keeps its usual source: the price from [models.dev](https://models.dev), the limits
-from the server's model list. In Fast or Ultra Fast mode, a model sent with the service tier keeps models.dev's Fast
-price. A model whose first account has not answered yet, or answered as an entry without figures, is registered as
-before; it gets its figures at the next start or `/provimux-refresh` after its first answer. For a model with a
-fallback, these are the figures of the first account, not always of what answered: the footer and pi-cache-keeper
-show the figures of what really answered. With CLIProxyAPI, or a Provimux without figures, nothing changes.
+Every price Pi counts with comes from [providers.dev](https://providers.dev), which imports models.dev's data with its
+own corrections on top: list prices only, introductory prices folded, Devin's own prices. pi-provimux does not read
+models.dev itself.
+
+- **With Provimux 8.1.7-pmx.5 or newer, once the model's first account (the one Provimux tries first) has answered:**
+  the price of the providers.dev entry its answers named: input, output, cache read, cache write at its shortest
+  lifetime, and the prices above a prompt size, as providers.dev publishes them. Provimux's figures give it; for an
+  entry they do not hold, providers.dev's API gives the same entry's.
+- **Several entries under one name** (your `opus` answered as Opus and as Haiku): the dearest entry's whole price (the
+  highest input price, then output, cache read, cache write), so Pi never counts too little. Pi's total can then be
+  more than what was spent; the footer and pi-cache-keeper show what really answered, with its own price.
+- **Otherwise** (CLIProxyAPI, an older Provimux, Provimux's figures off, or a model that has not answered yet): the
+  model is looked up in providers.dev's API by its id, as the models.dev catalog was before: the entry of the model's
+  own provider, or the only one, or none. A name providers.dev does not know is priced 0.
+- **A price providers.dev gives as unknown is 0 in Pi** (Pi needs a number), in a tier too: nothing fills it from
+  another source. For example a tier above 272k tokens that states no cache write price counts cache writes there at 0.
+- **The context window and the output limit are never providers.dev's:** they are the server's model list's, the
+  smallest across the routes behind the name, so no request asks a route for more than it takes and compaction comes
+  in time.
+
+A model gets its entry's price at the next start or `/provimux-refresh` after its first answer. In Fast or Ultra Fast
+mode, a model sent with the service tier gets that price with providers.dev's rules for the `priority` tier applied
+(see [Fast and Ultra Fast modes](#fast-and-ultra-fast-modes)).
 
 ## What really answered, for pi-cache-keeper
 
@@ -648,7 +662,7 @@ yourself (`opus`) gets them too, once it has answered.
 
 - It shows no countdown for what answered yet; pi-cache-keeper's countdown is the same as before.
 - It does not change when the cache is kept warm.
-- Pi's own total for a turn uses the model's registered price ([providers.dev's prices and limits in Pi](#providersdevs-prices-and-limits-in-pi)), not that of what answered.
+- Pi's own total for a turn uses the model's registered price ([Prices in Pi, from providers.dev](#prices-in-pi-from-providersdev)), not that of what answered.
 
 **How it works.** From Provimux 8.1.7-pmx.5 on, each answer from Provimux names its
 [providers.dev](https://providers.dev) entry (except through an account it reaches over an upstream WebSocket; see
@@ -669,8 +683,8 @@ It never reads the list once per answer. It hands each answer's entry, and the l
   prices and what other extensions are told are as before, except for this version's other changes (see the
   CHANGELOG): Claude-format requests carry the session id, and after a Codex WebSocket replay other extensions are
   told the attempt that answered.
-- pi-provimux registers no new model: the models in `/model` are as before, and so are their prices and limits
-  except where Provimux gives figures (see [providers.dev's prices and limits in Pi](#providersdevs-prices-and-limits-in-pi)).
+- pi-provimux registers no new model: the models in `/model` are as before, and so are their limits. Their prices are
+  providers.dev's (see [Prices in Pi, from providers.dev](#prices-in-pi-from-providersdev)).
 - An answer that names its account but no entry has no values. Nothing is taken from the model's name or the kind of
   account.
 

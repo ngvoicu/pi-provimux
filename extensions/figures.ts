@@ -1,12 +1,11 @@
 /**
  * The prices and cache lifetimes a Provimux gateway gives for the providers.dev entry of each answer, held and handed on
- * to other extensions (pi-cache-keeper shows them), and the figures each model is registered with in Pi.
+ * to other extensions (pi-cache-keeper shows them), and the entries each model's price is taken from in Pi.
  *
- * A model is registered with the figures of the entry its first account (the one Provimux tries first: the list gives
- * the accounts in the order they are tried) last answered with: its list price, input window and output limit. A figure
- * the entry does not give keeps the model's own: the price from models.dev, the limits from the gateway's model list.
- * A request sent with Fast mode's service tier keeps models.dev's price: the figures carry no Fast rate. Without a
- * recorded entry, or without figures for it, the model is registered as before.
+ * A model is priced as the entries its first account (the one Provimux tries first: the list gives the accounts in the
+ * order they are tried) answered as, in its recorded answers: one entry, that entry's price; several, the dearest
+ * (prices.ts). The context window and the output limit are never taken from the figures: they stay the gateway's own
+ * list's, which is the value that holds on every route behind the name.
  *
  * A Provimux that has them answers `/v1/models?include=accounts,figures` with a `figures` object (contract 1): per
  * providers.dev entry (`<provider>/<model>`, the first slash ends the provider) its price, cache lifetimes, input window
@@ -21,7 +20,6 @@
  * - A gateway gives figures when its list has `figures` (whatever its `state`). One that does not (Provimux
  *   8.1.7-pmx.3 or older, plain CLIProxyAPI) is read and used exactly as before.
  */
-import type { PiProviderCost, PiProviderCostTier } from "./lib.ts";
 import type { Account } from "./sources.ts";
 
 /** The gateway's `figures` object as read: its state and dates, and its entries as the gateway gave them. */
@@ -43,8 +41,8 @@ export interface ListedSources {
 	figures?: GatewayFigures;
 	/** Any account row carries `answered`: a gateway that names answers' entries. */
 	answers?: boolean;
-	/** Model id → the entry its first account's newest recorded answer named (none where that answer named none). */
-	firstEntries?: Map<string, string>;
+	/** Model id → the entries its first account's recorded answers named (none where they named none). */
+	firstEntries?: Map<string, string[]>;
 	read?: boolean;
 }
 
@@ -71,71 +69,18 @@ export function parseFigures(value: unknown): GatewayFigures | undefined {
 	};
 }
 
-/** The entry the first of a list row's accounts last answered with: the newest item of its `answered`, if it names one. */
-export function firstAccountEntry(accounts: unknown): string | undefined {
-	if (!Array.isArray(accounts)) return undefined;
+/**
+ * The entries the first of a list row's accounts answered as: every entry its recorded answers (`answered`) name, each
+ * once, newest first. An answer that named none is not counted. Empty where it has no such record.
+ */
+export function firstAccountEntries(accounts: unknown): string[] {
+	if (!Array.isArray(accounts)) return [];
 	const first = accounts.find(
 		(account) => isRecord(account) && typeof account.provider === "string" && typeof account.kind === "string",
 	) as Record<string, unknown> | undefined;
-	const newest = Array.isArray(first?.answered) ? first.answered[0] : undefined;
-	return isRecord(newest) ? text(newest.entry) : undefined;
-}
-
-/** A model's figures as Pi registers them. */
-export interface ModelFigures {
-	cost: PiProviderCost;
-	contextWindow: number;
-	maxTokens: number;
-}
-
-const price = (value: unknown) =>
-	typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : undefined;
-const tokens = (value: unknown) =>
-	isRecord(value) && typeof value.tokens === "number" && Number.isSafeInteger(value.tokens) && value.tokens > 0
-		? value.tokens
-		: undefined;
-
-/**
- * A model with an entry's figures (contract 1, Entry) where the entry gives them; every other figure is the model's own.
- * `withPrice` false: the price is the model's own whatever the entry gives.
- *
- * - Input, output and cache read: the entry's list price. Cache write: its shortest lifetime's price (Pi prices a
- *   default cache write at that rate, and a 1-hour write at twice the input).
- * - Tiers: the entry's, where it gives any; a price a tier leaves null is the base price.
- * - Context window: the entry's input window; max output: its output limit.
- */
-export function withEntryFigures<T extends ModelFigures>(model: T, entry: unknown, withPrice: boolean): T {
-	if (!isRecord(entry)) return model;
-	const figures = isRecord(entry.price) && withPrice ? entry.price : {};
-	const writes = Array.isArray(figures.cache_write) ? figures.cache_write : [];
-	const write = writes.map((item) => (isRecord(item) ? price(item.price) : undefined)).find((v) => v !== undefined);
-	const cost: PiProviderCost = {
-		input: price(figures.input) ?? model.cost.input,
-		output: price(figures.output) ?? model.cost.output,
-		cacheRead: price(figures.cache_read) ?? model.cost.cacheRead,
-		cacheWrite: write ?? model.cost.cacheWrite,
-	};
-	const tiers = new Map<number, PiProviderCostTier>();
-	for (const tier of Array.isArray(figures.tiers) ? figures.tiers : []) {
-		if (!isRecord(tier)) continue;
-		const above = tier.input_tokens_above;
-		if (typeof above !== "number" || !Number.isSafeInteger(above) || above <= 0) continue;
-		tiers.set(above, {
-			input: price(tier.input) ?? cost.input,
-			output: price(tier.output) ?? cost.output,
-			cacheRead: price(tier.cache_read) ?? cost.cacheRead,
-			cacheWrite: price(tier.cache_write) ?? cost.cacheWrite,
-			inputTokensAbove: above,
-		});
-	}
-	if (tiers.size > 0) cost.tiers = [...tiers.values()].sort((a, b) => a.inputTokensAbove - b.inputTokensAbove);
-	else if (model.cost.tiers) cost.tiers = model.cost.tiers.map((tier) => ({ ...tier }));
-	return {
-		...model,
-		cost,
-		contextWindow: tokens(entry.input_window) ?? model.contextWindow,
-		maxTokens: tokens(entry.max_output) ?? model.maxTokens,
-	};
+	const answered = Array.isArray(first?.answered) ? first.answered : [];
+	const entries = answered.map((item) => (isRecord(item) ? text(item.entry) : undefined));
+	return [...new Set(entries.filter((entry): entry is string => entry !== undefined))];
 }
 
 /** The figures as handed on to other extensions: the gateway's own field names, the entries as it gave them. */

@@ -85,9 +85,9 @@ function writeConfig(
 	);
 }
 
-/** Requests beside the model catalog: models.dev prices and the list of credentials that serve each model. */
+/** Requests beside the model catalog: providers.dev's prices and the list of credentials that serve each model. */
 function isSideRequest(input: unknown): boolean {
-	return /models\.dev|include=accounts/.test(String(input));
+	return /providers\.dev|include=accounts/.test(String(input));
 }
 
 async function waitForAsyncRefresh(): Promise<void> {
@@ -507,7 +507,7 @@ describe("provider startup cache behavior", () => {
 			const remoteResponse = new Promise<Response>((resolve) => {
 				releaseRemote = resolve;
 			});
-			// The startup's three requests (the catalog, models.dev's prices, the credential list), however long the
+			// The startup's three requests (the catalog, providers.dev's prices, the credential list), however long the
 			// extension takes to send them: a fixed wait failed under a parallel run.
 			let sent = 0;
 			let allSent!: () => void;
@@ -545,7 +545,7 @@ describe("provider startup cache behavior", () => {
 			writeConfig(agentDir, { baseUrl: "http://127.0.0.1:8317", apiKey: "key", claudeMessages: true });
 			const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
 				const url = String(input);
-				if (url.includes("models.dev")) return new Response("{}", { status: 200 });
+				if (url.includes("providers.dev")) return new Response("{}", { status: 200 });
 				if (url.includes("client_version")) {
 					return new Response(
 						JSON.stringify({ models: [createCodexModel("claude-haiku-4-5"), createCodexModel("gpt-remote")] }),
@@ -587,7 +587,7 @@ describe("provider startup cache behavior", () => {
 			);
 			const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
 				const url = String(input);
-				if (url.includes("models.dev")) return new Response("{}", { status: 200 });
+				if (url.includes("providers.dev")) return new Response("{}", { status: 200 });
 				if (url.includes("client_version")) {
 					return new Response(
 						JSON.stringify({

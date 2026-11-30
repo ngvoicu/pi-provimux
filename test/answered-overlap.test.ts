@@ -500,11 +500,12 @@ async function startPi(options: StartOptions = {}): Promise<Harness> {
 				providers: { [PROVIDER]: { modelOverrides: { [CLAUDE]: { promptCache: { short: 11 } } } } },
 			}),
 		);
-	// Nothing leaves the machine: models.dev answers empty, the owner's proxy is never reached.
+	// Nothing leaves the machine: providers.dev answers empty, the owner's proxy is never reached.
 	globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
 		const url = new URL(input instanceof Request ? input.url : String(input));
 		if (FORBIDDEN_PORTS.has(url.port)) throw new Error(`refused: ${url.href}`);
-		if (url.hostname === "models.dev") return new Response("{}", { headers: { "content-type": "application/json" } });
+		if (url.hostname === "providers.dev")
+			return new Response("{}", { headers: { "content-type": "application/json" } });
 		if (url.hostname !== "127.0.0.1") throw new Error(`refused: ${url.href}`);
 		return realFetch(input, init);
 	}) as typeof fetch;

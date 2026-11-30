@@ -16,7 +16,6 @@ import {
 	decodeRefreshMeta,
 	encodeRefreshMeta,
 	extractReasoningEfforts,
-	fetchModelsDevCostMap,
 	firstNonEmpty,
 	isModelReferencedAsDefault,
 	isUnauthorizedModelsError,
@@ -24,7 +23,6 @@ import {
 	loadConfigFile,
 	loadConfiguredDefaultSettings,
 	ModelsHttpError,
-	matchModelCost,
 	parseBooleanSetting,
 	resolveConnection,
 	resolveEndpoints,
@@ -36,6 +34,8 @@ import {
 	toPiModel,
 	ZERO_COST,
 } from "../extensions/lib.ts";
+import { fetchPriceCatalog, matchModelPrice } from "../extensions/prices.ts";
+import { providersDevCatalog } from "./providers-dev-catalog.ts";
 
 const tempDirs: string[] = [];
 
@@ -255,73 +255,49 @@ describe("model mapping helpers", () => {
 	});
 });
 
-describe("models.dev cost mapping", () => {
-	it("uses canonical provider prices, preserves context tiers, and reads Fast mode costs", async () => {
-		const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValue(
-			new Response(
-				JSON.stringify({
-					openai: {
-						models: {
-							"gpt-5.6-sol": {
-								cost: {
-									input: 5,
-									output: 30,
-									cache_read: 0.5,
-									cache_write: 6.25,
-									tiers: [
-										{
-											input: 10,
-											output: 45,
-											cache_read: 1,
-											cache_write: 12.5,
-											tier: { type: "context", size: 272000 },
-										},
-									],
-									// This compatibility field must not create a duplicate 200k tier.
-									context_over_200k: { input: 10, output: 45, cache_read: 1, cache_write: 12.5 },
-								},
-								experimental: {
-									modes: {
-										fast: {
-											cost: { input: 10, output: 60, cache_read: 1, cache_write: 12.5 },
-										},
-									},
-								},
-							},
+describe("providers.dev price mapping", () => {
+	const answer = (catalog: unknown) =>
+		new Response(JSON.stringify(catalog), { status: 200, headers: { "Content-Type": "application/json" } });
+
+	it("uses the model's own provider's price, its tiers as published, and its priority tier for Fast mode", async () => {
+		const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+			expect(String(input)).toBe("https://providers.dev/api.json");
+			return answer(
+				providersDevCatalog({
+					"openai/gpt-5.6-sol": {
+						price: {
+							input: 5,
+							output: 30,
+							cache_read: 0.5,
+							cache_write_lifetimes: [
+								{ lifetime_s: 43200, price: 12.5 },
+								{ lifetime_s: 1800, price: 6.25 },
+							],
+							tiers: [{ input_tokens_above: 272000, input: 10, output: 45, cache_read: 1, cache_write: 12.5 }],
 						},
+						priority: 2,
 					},
-					xpersona: {
-						models: {
-							"gpt-5.6-sol": { cost: { input: 1.5, output: 12, cache_read: 0.15 } },
-						},
-					},
+					// A reseller at another price: not the model's own provider.
+					"xpersona/gpt-5.6-sol": { price: { input: 1.5, output: 12, cache_read: 0.15 } },
 				}),
-				{ status: 200, headers: { "Content-Type": "application/json" } },
-			),
-		);
+			);
+		});
 
 		try {
-			const catalog = await fetchModelsDevCostMap(tempAgentDir(), true);
-			expect(matchModelCost("gpt-5.6-sol", catalog)).toEqual({
+			const catalog = await fetchPriceCatalog(tempAgentDir(), true);
+			expect(matchModelPrice("gpt-5.6-sol", catalog)).toEqual({
 				input: 5,
 				output: 30,
 				cacheRead: 0.5,
 				cacheWrite: 6.25,
-				tiers: [
-					{
-						input: 10,
-						output: 45,
-						cacheRead: 1,
-						cacheWrite: 12.5,
-						inputTokensAbove: 272000,
-					},
-				],
+				tiers: [{ input: 10, output: 45, cacheRead: 1, cacheWrite: 12.5, inputTokensAbove: 272000 }],
 			});
-			expect(matchModelCost("gpt-5.6-sol", catalog, true)).toEqual({
+			expect(matchModelPrice("gpt-5.6-sol", catalog, true)).toEqual({
 				input: 10,
 				output: 60,
 				cacheRead: 1,
 				cacheWrite: 12.5,
+				tiers: [{ input: 20, output: 90, cacheRead: 2, cacheWrite: 25, inputTokensAbove: 272000 }],
 			});
 		} finally {
 			fetchMock.mockRestore();
@@ -330,49 +306,36 @@ describe("models.dev cost mapping", () => {
 
 	it("resolves confirmed proxy aliases to canonical model prices", async () => {
 		const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValue(
-			new Response(
-				JSON.stringify({
-					google: {
-						models: {
-							"gemini-3.1-pro-preview": {
-								cost: {
-									input: 2,
-									output: 12,
-									cache_read: 0.2,
-									tiers: [{ input: 4, output: 18, tier: { type: "context", size: 200000 } }],
-								},
-								experimental: { modes: { fast: { cost: { input: 4, output: 24, cache_read: 0.4 } } } },
-							},
-							"gemini-3.5-flash": { cost: { input: 1.5, output: 9, cache_read: 0.15 } },
-							"gemini-3.6-flash": { cost: { input: 1.5, output: 7.5, cache_read: 0.15 } },
+			answer(
+				providersDevCatalog({
+					"google/gemini-3.1-pro-preview": {
+						price: {
+							input: 2,
+							output: 12,
+							cache_read: 0.2,
+							tiers: [{ input_tokens_above: 200000, input: 4, output: 18 }],
 						},
+						priority: 2,
 					},
-					xai: {
-						models: {
-							"grok-4.3": {
-								cost: {
-									input: 1.25,
-									output: 2.5,
-									tiers: [{ input: 2.5, output: 5, tier: { type: "context", size: 200000 } }],
-								},
-							},
-							"xai/grok-3-mini": { cost: { input: 0.3, output: 0.5 } },
-						},
+					"google/gemini-3.5-flash": { price: { input: 1.5, output: 9, cache_read: 0.15 } },
+					"google/gemini-3.6-flash": { price: { input: 1.5, output: 7.5, cache_read: 0.15 } },
+					"xai/grok-4.3": {
+						price: { input: 1.25, output: 2.5, tiers: [{ input_tokens_above: 200000, input: 2.5, output: 5 }] },
 					},
+					"xai/xai/grok-3-mini": { price: { input: 0.3, output: 0.5 } },
 				}),
-				{ status: 200, headers: { "Content-Type": "application/json" } },
 			),
 		);
 
 		try {
-			const catalog = await fetchModelsDevCostMap(tempAgentDir(), true);
-			expect(matchModelCost("gemini-pro-agent", catalog)).toMatchObject({ input: 2, output: 12 });
-			expect(matchModelCost("gemini-pro-agent", catalog, true)).toMatchObject({ input: 4, output: 24 });
-			expect(matchModelCost("gemini-3.1-pro-low", catalog).input).toBe(2);
-			expect(matchModelCost("gemini-3.6-flash-high", catalog).output).toBe(7.5);
-			expect(matchModelCost("gemini-3-flash-agent", catalog).output).toBe(9);
-			expect(matchModelCost("grok-composer-2.5-fast", catalog).tiers?.[0]?.inputTokensAbove).toBe(200000);
-			expect(matchModelCost("grok-3-mini", catalog)).toEqual({
+			const catalog = await fetchPriceCatalog(tempAgentDir(), true);
+			expect(matchModelPrice("gemini-pro-agent", catalog)).toMatchObject({ input: 2, output: 12 });
+			expect(matchModelPrice("gemini-pro-agent", catalog, true)).toMatchObject({ input: 4, output: 24 });
+			expect(matchModelPrice("gemini-3.1-pro-low", catalog).input).toBe(2);
+			expect(matchModelPrice("gemini-3.6-flash-high", catalog).output).toBe(7.5);
+			expect(matchModelPrice("gemini-3-flash-agent", catalog).output).toBe(9);
+			expect(matchModelPrice("grok-composer-2.5-fast", catalog).tiers?.[0]?.inputTokensAbove).toBe(200000);
+			expect(matchModelPrice("grok-3-mini", catalog)).toEqual({
 				input: 0.3,
 				output: 0.5,
 				cacheRead: 0,
@@ -383,63 +346,44 @@ describe("models.dev cost mapping", () => {
 		}
 	});
 
-	it("caches models.dev payload to disk and serves subsequent calls from cache", async () => {
+	it("keeps providers.dev's prices on disk and serves later calls from there", async () => {
 		const tempDir = tempAgentDir();
 		let fetchCount = 0;
 		const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async () => {
 			fetchCount++;
-			return new Response(
-				JSON.stringify({
-					openai: {
-						models: {
-							"gpt-5.6-sol": { cost: { input: 5, output: 30 } },
-						},
-					},
-				}),
-				{ status: 200 },
-			);
+			return answer(providersDevCatalog({ "openai/gpt-5.6-sol": { price: { input: 5, output: 30 } } }));
 		});
 
 		try {
-			const catalog1 = await fetchModelsDevCostMap(tempDir);
+			const catalog1 = await fetchPriceCatalog(tempDir);
 			expect(fetchCount).toBe(1);
-			expect(matchModelCost("gpt-5.6-sol", catalog1).input).toBe(5);
+			expect(matchModelPrice("gpt-5.6-sol", catalog1).input).toBe(5);
+			expect(readFileSync(join(tempDir, "tmp", "providers-dev-prices.json"), "utf8")).toContain('"gpt-5.6-sol"');
 
-			// Second call within TTL should read from cache without hitting network
-			const catalog2 = await fetchModelsDevCostMap(tempDir);
+			// Within 24 hours the copy on disk serves, without a request.
+			const catalog2 = await fetchPriceCatalog(tempDir);
 			expect(fetchCount).toBe(1);
-			expect(matchModelCost("gpt-5.6-sol", catalog2).input).toBe(5);
+			expect(matchModelPrice("gpt-5.6-sol", catalog2).input).toBe(5);
 		} finally {
 			fetchMock.mockRestore();
 		}
 	});
 
-	it("falls back to stale disk cache when network request fails", async () => {
+	it("falls back to the copy on disk, however old, when providers.dev cannot be reached; else 0", async () => {
 		const tempDir = tempAgentDir();
 		let shouldFail = false;
 		const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async () => {
-			if (shouldFail) {
-				throw new Error("Network offline");
-			}
-			return new Response(
-				JSON.stringify({
-					openai: {
-						models: {
-							"gpt-5.6-sol": { cost: { input: 5, output: 30 } },
-						},
-					},
-				}),
-				{ status: 200 },
-			);
+			if (shouldFail) throw new Error("Network offline");
+			return answer(providersDevCatalog({ "openai/gpt-5.6-sol": { price: { input: 5, output: 30 } } }));
 		});
 
 		try {
-			await fetchModelsDevCostMap(tempDir);
+			await fetchPriceCatalog(tempDir);
 			shouldFail = true;
-
-			// Force refresh while offline should return stale cache instead of empty catalog
-			const catalog = await fetchModelsDevCostMap(tempDir, true);
-			expect(matchModelCost("gpt-5.6-sol", catalog).input).toBe(5);
+			const catalog = await fetchPriceCatalog(tempDir, true);
+			expect(matchModelPrice("gpt-5.6-sol", catalog).input).toBe(5);
+			const none = await fetchPriceCatalog(tempAgentDir(), true);
+			expect(matchModelPrice("gpt-5.6-sol", none)).toEqual({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0 });
 		} finally {
 			fetchMock.mockRestore();
 		}
