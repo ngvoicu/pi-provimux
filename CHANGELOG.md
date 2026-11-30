@@ -1,5 +1,19 @@
 # Changelog
 
+## 105.0.11
+
+**Prices come only from providers.dev: from Provimux's figures, or providers.dev's API when the gateway gives
+none. A subscription is counted at the same model's API list price. Model limits stay the gateway's own. The
+models.dev catalog is no longer fetched.** The first start after upgrading fetches prices once.
+
+- **Several entries under one name:** the dearest entry's whole price, chosen by the highest rates over the base and
+  every tier, whatever order they answered in.
+- **Provimux's figures off:** what the accounts answered is not used; the model is priced by its own id.
+- **A named entry** is priced as that entry, never by the name the model is shown by.
+- **After the upgrade:** the model list saved by 105.0.10 or older holds models.dev's prices; they are not used. Pi
+  starts with those models at 0 and registers providers.dev's prices once they load. An old `models-dev-cache.json`
+  is no longer read and can be deleted.
+
 ## 105.0.10
 
 **The README and the npm description lead with your API keys.** Words only: no code, command, setting or default
