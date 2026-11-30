@@ -899,7 +899,8 @@ export function reportedMaxTokens(model: CodexClientModel): number | undefined {
 
 /**
  * An entry's price as providers.dev gives it: Provimux's figures for it where they hold it, else providers.dev's API
- * for the same entry; undefined where neither has it. A model sent with the Fast tier: with providers.dev's rules for
+ * for the same entry; undefined where neither has it. A subscription with no price per token: the same model's API
+ * list price (prices.ts). A model sent with the Fast tier: with providers.dev's rules for
  * that tier, where it states them.
  */
 function entryCost(
@@ -910,7 +911,9 @@ function entryCost(
 ): PiProviderCost | undefined {
 	const record = prices.byEntry.get(entry);
 	if (figures && Object.hasOwn(figures.entries, entry)) {
-		const held = figures.entries[entry] as { price?: unknown };
+		const held = figures.entries[entry] as { price?: { billing?: unknown } };
+		// A subscription with no price per token (the figures give none): its API twin's price, from providers.dev's API.
+		if (record?.twin && held.price?.billing === "unknown") return recordCost(record, fastTier);
 		return recordCost({ cost: figuresCost(held.price), ...(record?.fast ? { fast: record.fast } : {}) }, fastTier);
 	}
 	return record ? recordCost(record, fastTier) : undefined;

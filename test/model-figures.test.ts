@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { firstAccountEntries } from "../extensions/figures.ts";
 import { loadMappedModels, type PiProviderModel } from "../extensions/lib.ts";
-import { applyFast, catalogCost, dearest, fastRules, figuresCost } from "../extensions/prices.ts";
+import { applyFast, catalogCost, dearest, fastRules, figuresCost, recordsFromCatalog } from "../extensions/prices.ts";
 
 // The model list Provimux's contract 1 gives as its example (`/v1/models?include=accounts,figures`), as recorded.
 const RECORDED = JSON.parse(readFileSync(new URL("./fixtures/provimux-models-figures.json", import.meta.url), "utf8"));
@@ -30,6 +30,7 @@ const CODEX_LIST = {
 		{ slug: "fast-or-deep", context_window: 200_000 },
 		{ slug: "gemini-3.8-flash", context_window: 1_000_000, max_tokens: 65_536 },
 		{ slug: "swe-2", context_window: 200_000 },
+		{ slug: "mai-code-2" },
 		{ slug: "house-model" },
 	],
 };
@@ -129,6 +130,48 @@ describe("the price, always from providers.dev", () => {
 		// gemini-3.8-flash: its login answered two entries; the one providers.dev prices is the one taken.
 		const { models } = await load(provimux());
 		expect(models["gemini-3.8-flash"]?.cost).toEqual({ input: 1.5, output: 7.5, cacheRead: 0.15, cacheWrite: 0 });
+	});
+
+	it("a subscription (no price per token): the same model's API list price; with no API twin, 0", async () => {
+		const body = recorded();
+		// As Provimux gives a subscription providers.dev prices not_applicable: no price at all.
+		body.figures.entries["claude-subscription/claude-opus-5-5"].price = {
+			billing: "unknown",
+			reference: null,
+			input: null,
+			output: null,
+			cache_read: null,
+			cache_write: [],
+			tiers: [],
+			other_rates: false,
+			source: null,
+			date: null,
+			sources_differ: false,
+		};
+		// mai-code-2's login answered as GitHub Copilot's entry: a subscription with no API entry of the model.
+		body.data.push({
+			id: "mai-code-2",
+			object: "model",
+			owned_by: "github-copilot",
+			accounts: [
+				{
+					provider: "copilot",
+					kind: "oauth",
+					answered: [{ entry: "github-copilot/mai-code-2", on: "2026-11-26" }],
+				},
+			],
+		});
+		const { models } = await load(provimux(body));
+		// opus through the Claude login: Anthropic's API price for claude-opus-5-5, from providers.dev's API.
+		const anthropic = { input: 4, output: 20, cacheRead: 0.2, cacheWrite: 5 };
+		expect(models.opus?.cost).toEqual(anthropic);
+		expect(models["mai-code-2"]?.cost).toEqual({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0 });
+		// The same without figures, where the login's entry is known only by name in the API: the same twin.
+		row(body, "opus").accounts[0].answered = [{ entry: "claude-subscription/claude-fable-5-2", on: "2026-11-26" }];
+		body.figures.entries = {};
+		const { models: viaApi } = await load(provimux(body));
+		expect(viaApi.opus?.cost).toEqual({ input: 8, output: 40, cacheRead: 0.2, cacheWrite: 10 });
+		expect(viaApi["mai-code-2"]?.cost).toEqual({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0 });
 	});
 
 	it("no figures: providers.dev's API price, by the model id", async () => {
@@ -283,6 +326,39 @@ describe("reading providers.dev's prices", () => {
 		});
 		// No price published (a subscription with no reference): no record, so the id finds another entry or none.
 		expect(catalogCost(entry("claude-subscription", "claude-opus-5-5"))).toBeUndefined();
+		// Such a subscription is recorded at its maker's API entry's price, the twin named; one with none is not.
+		const records = recordsFromCatalog(PROVIDERS_DEV);
+		expect(records["claude-subscription"]?.["claude-opus-5-5"]).toEqual({
+			...records.anthropic?.["claude-opus-5-5"],
+			twin: "anthropic/claude-opus-5-5",
+		});
+		expect(records["github-copilot"]?.["mai-code-2"]).toBeUndefined();
+		// The maker's entry keeps the id's case (MiniMax-M2.5); the canonical model names another id (Kimi's).
+		const sub = (canonical?: string) => ({
+			...(canonical ? { canonical_id: canonical } : {}),
+			providers_dev: {
+				access: "subscription",
+				pricing: { billing: "not_applicable" },
+				safe: { price: { source: null } },
+			},
+		});
+		const api = (input: number) => ({
+			providers_dev: {
+				access: "api",
+				safe: { price: { source: "providers.dev", sources: [{ source: "providers.dev", input, output: 1 }] } },
+			},
+		});
+		const plans = recordsFromCatalog({
+			minimax: { models: { "MiniMax-M2.5": api(0.3) } },
+			moonshotai: { models: { "kimi-k2.7-code": api(1.9) } },
+			"minimax-coding-plan": { models: { "MiniMax-M2.5": sub() } },
+			"kimi-code-plan": { models: { "kimi-for-coding": sub("moonshotai/kimi-k2.7-code") } },
+		});
+		expect(plans["minimax-coding-plan"]?.["MiniMax-M2.5"]).toMatchObject({
+			twin: "minimax/MiniMax-M2.5",
+			cost: { input: 0.3 },
+		});
+		expect(plans["kimi-code-plan"]?.["kimi-for-coding"]).toMatchObject({ twin: "moonshotai/kimi-k2.7-code" });
 		expect(catalogCost(null)).toBeUndefined();
 	});
 

@@ -9,6 +9,8 @@
  *   entry.
  * - Otherwise (plain CLIProxyAPI, an older Provimux, its figures off, or no entry yet) the model is looked up in
  *   providers.dev's API by its id, as the models.dev catalog was before.
+ * - A subscription has no price per token (providers.dev: billing not_applicable): it is counted at the same model's API
+ *   list price on providers.dev, its maker's API entry. A subscription with no such entry is 0.
  * - A price providers.dev gives as unknown (null) is 0 in Pi: Pi needs a number. Nothing fills it from elsewhere.
  * - The context window and the output limit are never taken from here: they stay the gateway's own list's.
  *
@@ -28,7 +30,7 @@ export const PRICES_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
 /** The catalog is one large answer (about 1.5 MB compressed): it gets longer than the gateway's model list. */
 export const PRICES_REQUEST_TIMEOUT_MS = 15_000;
 /** The version of the disk copy's structure: a change makes an older copy unread, and the next start fetches again. */
-const PRICES_CACHE_SCHEMA = 1;
+const PRICES_CACHE_SCHEMA = 2;
 
 const ZERO = (): PiProviderCost => ({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0 });
 
@@ -53,6 +55,11 @@ export interface PriceRecord {
 	cost: PiProviderCost;
 	/** Absent: no Fast rate is known (none stated, or stated in a way this reader does not read). */
 	fast?: FastRule[];
+	/**
+	 * A subscription entry providers.dev gives no price per token (billing not_applicable), counted at the same model's
+	 * API list price: the API entry (`<provider>/<model>`) whose price this is.
+	 */
+	twin?: string;
 }
 
 /** The entries by provider id and model id, as kept on disk. */
@@ -248,29 +255,60 @@ export function recordsFromCatalog(catalog: unknown): PriceRecords {
 	if (!isRecord(catalog)) return records;
 	const references = new Map<string, string>();
 	const rulesByEntry = new Map<string, FastRule[] | undefined>();
+	const apiEntries = new Set<string>();
+	const unpriced: Array<{ provider: string; model: string; canonical?: string }> = [];
 	for (const [provider, providerValue] of Object.entries(catalog)) {
 		const models = isRecord(providerValue) && isRecord(providerValue.models) ? providerValue.models : undefined;
 		if (!models) continue;
 		for (const [model, entry] of Object.entries(models)) {
-			const cost = catalogCost(entry);
-			if (!cost) continue;
 			const ref = `${provider}/${model}`;
+			const ext = isRecord(entry) && isRecord(entry.providers_dev) ? entry.providers_dev : undefined;
+			const pricing = ext && isRecord(ext.pricing) ? ext.pricing : undefined;
+			if (ext?.access === "api") apiEntries.add(ref);
+			const cost = catalogCost(entry);
+			if (!cost) {
+				if (ext?.access === "subscription" && pricing?.billing === "not_applicable") {
+					const canonical =
+						isRecord(entry) && typeof entry.canonical_id === "string" ? entry.canonical_id : undefined;
+					unpriced.push({ provider, model, ...(canonical ? { canonical } : {}) });
+				}
+				continue;
+			}
 			const fast = fastRules(entry);
 			records[provider] ??= {};
 			records[provider][model] = { cost, ...(fast ? { fast } : {}) };
 			rulesByEntry.set(ref, fast);
-			const ext = isRecord(entry) && isRecord(entry.providers_dev) ? entry.providers_dev : undefined;
-			const pricing = ext && isRecord(ext.pricing) ? ext.pricing : undefined;
 			if (pricing?.billing === "reference" && typeof pricing.reference_ref === "string")
 				references.set(ref, pricing.reference_ref);
 		}
 	}
+	const recordOf = (ref: string) => {
+		const slash = ref.indexOf("/");
+		return slash > 0 ? records[ref.slice(0, slash)]?.[ref.slice(slash + 1)] : undefined;
+	};
 	// A subscription entry priced as an API entry (billing reference) takes that entry's Fast rules where it has none.
 	for (const [ref, reference] of references) {
-		const slash = ref.indexOf("/");
-		const record = records[ref.slice(0, slash)]?.[ref.slice(slash + 1)];
+		const record = recordOf(ref);
 		const rules = rulesByEntry.get(reference);
 		if (record && !record.fast && rules) record.fast = rules;
+	}
+	// A subscription with no price per token: the same model's API list price, at its maker's API entry. That entry is
+	// the one the entry's canonical model names, else the same model id at the provider that makes it. None: no record.
+	for (const { provider, model, canonical } of unpriced) {
+		const makers = preferredProvidersForModel(model);
+		const candidates = uniqueStrings([
+			canonical ?? "",
+			...makers.flatMap((maker) => [`${maker}/${model}`, `${maker}/${stripModelNamespace(model)}`]),
+		]);
+		// Model ids keep their case in the data (MiniMax-M2.5): an API entry is matched with case ignored too.
+		const byLowerCase = (ref: string) => [...apiEntries].find((api) => api.toLowerCase() === ref.toLowerCase());
+		const twin = candidates
+			.map((ref) => (apiEntries.has(ref) ? ref : byLowerCase(ref)))
+			.find((ref): ref is string => ref !== undefined && recordOf(ref) !== undefined);
+		const record = twin ? recordOf(twin) : undefined;
+		if (!twin || !record) continue;
+		records[provider] ??= {};
+		records[provider][model] = { ...structuredClone(record), twin };
 	}
 	return records;
 }

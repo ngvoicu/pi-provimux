@@ -641,6 +641,9 @@ models.dev itself.
 - **Otherwise** (CLIProxyAPI, an older Provimux, Provimux's figures off, or a model that has not answered yet): the
   model is looked up in providers.dev's API by its id, as the models.dev catalog was before: the entry of the model's
   own provider, or the only one, or none. A name providers.dev does not know is priced 0.
+- **A subscription has no price per token; it is counted at the same model's API list price, so the cost shown is
+  what the same use would cost on the API.** That is the model's maker's API entry on providers.dev (for Opus 5.5
+  through a Claude login, Anthropic's API entry); a subscription with no such entry counts 0.
 - **A price providers.dev gives as unknown is 0 in Pi** (Pi needs a number), in a tier too: nothing fills it from
   another source. For example a tier above 272k tokens that states no cache write price counts cache writes there at 0.
 - **The context window and the output limit are never providers.dev's:** they are the server's model list's, the
