@@ -7,7 +7,13 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { readStoredCredential } from "@earendil-works/pi-coding-agent";
 import type { FastPreference } from "./fast.ts";
-import { type GatewayFigures, parseFigures, type SourcesReader } from "./figures.ts";
+import {
+	firstAccountEntry,
+	type GatewayFigures,
+	parseFigures,
+	type SourcesReader,
+	withEntryFigures,
+} from "./figures.ts";
 import { type Account, parseAccounts, sourceLabel } from "./sources.ts";
 
 // Local shape matching pi ThinkingLevelMap; avoid hard runtime peer imports here.
@@ -1110,6 +1116,8 @@ export interface ModelSources {
 	figures?: GatewayFigures;
 	/** An account row carries `answered`: a Provimux that names each answer's entry. */
 	answers?: boolean;
+	/** Model id → the entry its first account's newest recorded answer named. */
+	firstEntries?: Map<string, string>;
 }
 
 /**
@@ -1162,6 +1170,11 @@ async function readModelSources(
 			// A row that says what its answers were (`answered`): from a Provimux that gives figures.
 			if (Array.isArray(record?.accounts) && record.accounts.some((row) => Array.isArray(asRecord(row)?.answered)))
 				sources.answers = true;
+			const entry = firstAccountEntry(record?.accounts);
+			if (entry) {
+				sources.firstEntries ??= new Map();
+				sources.firstEntries.set(id, entry);
+			}
 		}
 		const held = parseFigures(asRecord(body)?.figures);
 		if (held) sources.figures = held;
@@ -1229,7 +1242,12 @@ export async function loadMappedModels(
 			const source = sourceLabel(sources.accounts.get(codexModelId(model)) ?? []);
 			const mapped = toPiModel(model, costCatalog, effectiveFastMode, claudeFormat, source);
 			if (mapped && claudeFormat) claudeFormatIds.add(mapped.id);
-			return mapped;
+			// providers.dev's figures for the entry the first account last answered with, where the gateway gives them.
+			const entry = mapped ? sources.firstEntries?.get(mapped.id) : undefined;
+			const entries = sources.figures?.entries;
+			if (!mapped || !entry || !entries || !Object.hasOwn(entries, entry)) return mapped;
+			const fastTier = effectiveFastMode && !claudeFormat && supportsFastServiceTier(model);
+			return withEntryFigures(mapped, entries[entry], pricingEnabled && !fastTier);
 		})
 		.filter((model): model is PiProviderModel => model !== null);
 	// Fast mode is a Codex-format service tier; Claude-format models don't use it.

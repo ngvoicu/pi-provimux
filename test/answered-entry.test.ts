@@ -7,7 +7,7 @@ import {
 	parseFigures,
 	type SourcesReader,
 } from "../extensions/figures.ts";
-import { fetchModelSources, loadMappedModels } from "../extensions/lib.ts";
+import { fetchModelSources } from "../extensions/lib.ts";
 import { parseAccounts } from "../extensions/sources.ts";
 import {
 	ANSWERED_EVENT,
@@ -120,68 +120,6 @@ describe("the model list, from a gateway with figures", () => {
 		expect(urls).toEqual(["http://gw/v1/models?include=accounts"]);
 		expect(sources.figures).toBeUndefined();
 		expect(sources.answers).toBeUndefined();
-	});
-});
-
-// The review's case (2026-11-27): an alias the owner set, `opus`, whose login has answered and is recorded; the list
-// is loaded again. Pi's price for it is the model's listed one, exactly as without the figures: nothing is priced from
-// them, also not Fast mode's price.
-describe("prices: pi-provimux prices nothing from the gateway's figures", () => {
-	it("a model's registered price is the same with the figures and the record as without them", async () => {
-		const opus = "claude-subscription/claude-opus-5-5";
-		const gpt = "openai/gpt-6.1-sol";
-		const rows = (recorded: boolean) => [
-			{
-				id: "opus",
-				owned_by: "anthropic",
-				accounts: [{ ...row(recorded ? [{ entry: opus }] : undefined), priority: 1 }],
-			},
-			{
-				id: "gpt-6.1-sol",
-				owned_by: "openai",
-				accounts: [
-					{
-						provider: "codex",
-						kind: "apikey",
-						priority: 1,
-						account: "s.bbbbbbbbbbbbbbbbbbbb",
-						...(recorded ? { answered: [{ entry: gpt }] } : {}),
-					},
-				],
-			},
-		];
-		const figures = held({
-			[gpt]: entry({ input: 4, output: 20, cache_read: null }),
-			[opus]: entry({ billing: "reference", input: 4, output: 20 }),
-		});
-		const load = async (recorded: boolean, fast: boolean) => {
-			vi.stubGlobal("fetch", async (input: unknown) => {
-				const url = String(input);
-				if (url.includes("models.dev"))
-					return Response.json({
-						openai: {
-							models: {
-								"gpt-6.1-sol": {
-									cost: { input: 4, output: 20 },
-									experimental: { modes: { fast: { cost: { input: 8, output: 40 } } } },
-								},
-							},
-						},
-					});
-				if (url.includes("client_version"))
-					return Response.json({
-						models: [{ slug: "opus" }, { slug: "gpt-6.1-sol", service_tiers: ["priority"] }],
-					});
-				return Response.json({
-					data: rows(recorded),
-					...(recorded && url.endsWith(",figures") ? { figures } : {}),
-				});
-			});
-			const loaded = await loadMappedModels("http://fixture.invalid", "k", fast, undefined);
-			return Object.fromEntries(loaded.models.map((model) => [model.id, model.cost]));
-		};
-		for (const fast of [false, true]) expect(await load(true, fast)).toEqual(await load(false, fast));
-		expect((await load(true, false)).opus).toEqual({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0 });
 	});
 });
 
