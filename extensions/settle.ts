@@ -44,15 +44,16 @@ export interface AnswerFacts {
 	serviceTier: string | null;
 	/** The cache ttl the request stated (its final payload's `cache_control.ttl`); null: none. */
 	lifetime: string | null;
-	/** What the gateway states it adds to a request on the account that answered (`cache.retention`). */
-	adds: Record<string, string>;
+	/** What the gateway states it adds to a request on the account that answered (`cache.retention`); null: unknown. */
+	adds: Record<string, string> | null;
 }
 
 /**
  * The cost of one answer at the price of the entry it named (R8), by its size (R3), its instant (R4), the tier its
  * request sent, and its cache writes at the lifetime the request asked for (R5): its stated ttl, else what the gateway
- * adds, else the entry's default. Pi's 5-minute and 1-hour split is not read: Pi reports a missing split as all
- * 5 minutes. Undefined where the dataset held has no summary of the entry: its price is unknown.
+ * adds, else the entry's default; where what the gateway adds is unknown, the lifetime is unknown and so is the write
+ * price (0). Pi's 5-minute and 1-hour split is not read: Pi reports a missing split as all 5 minutes. Undefined where
+ * the dataset held has no summary of the entry: its price is unknown.
  */
 export function settledCost(
 	data: Dataset,
@@ -98,9 +99,12 @@ export interface SettlementOptions {
 	providerId: string;
 	/** providers.dev's answers held for an entry, read with no request: an answer never waits on the network. */
 	dataset: (entry: string) => Dataset;
-	/** What the gateway adds on the account that answered a model's request. */
-	adds: (modelId: string, account: string | undefined) => Record<string, string>;
-	/** Told after each settled answer whether its price was unknown (the footer says so). */
+	/** What the gateway adds on the account that answered a model's request; null: unknown. */
+	adds: (modelId: string, account: string | undefined) => Record<string, string> | null;
+	/**
+	 * Told after each settled answer whether its price was unknown (the footer says so): no entry's price held, or cache
+	 * writes where what the gateway adds is unknown.
+	 */
 	onSettled?: (modelId: string, priceUnknown: boolean) => void;
 }
 
@@ -121,19 +125,24 @@ export function registerAnswerSettlement(pi: ExtensionAPI, options: SettlementOp
 		const usage = message.usage;
 		if (!entry || !isRecord(usage) || typeof message.model !== "string") return undefined;
 		let cost: AnswerCost | undefined;
+		let writeUnknown = false;
 		try {
 			const account = typeof said?.account === "string" && said.account ? said.account : undefined;
 			const timestamp = typeof message.timestamp === "number" ? message.timestamp : Date.now();
-			cost = settledCost(options.dataset(entry), entry, usage as unknown as AnsweredUsage, {
+			const adds = options.adds(message.model, account);
+			const answered = usage as unknown as AnsweredUsage;
+			// The lifetime written is unknown: its writes are counted 0, and the footer says the price is unknown.
+			writeUnknown = adds === null && answered.cacheWrite > 0;
+			cost = settledCost(options.dataset(entry), entry, answered, {
 				serviceTier: said?.sent?.serviceTier ?? null,
 				lifetime: said?.sent?.ttl ?? null,
-				adds: { ...options.adds(message.model, account) },
+				adds: adds === null ? null : { ...adds },
 				at: new Date(timestamp).toISOString(),
 			});
 		} catch {
 			cost = undefined;
 		}
-		options.onSettled?.(message.model, cost === undefined);
+		options.onSettled?.(message.model, cost === undefined || writeUnknown);
 		return {
 			message: {
 				...message,

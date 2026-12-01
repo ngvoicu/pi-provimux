@@ -3,7 +3,7 @@
  * `.github/provimux/design/prices-and-cache.md` 5.2, schema `prices-and-cache/openapi.yaml`: ModelList.contract,
  * Account.expected, Account.adds): `"contract": 2` on the list; on each row with an `account` marker, `answered`
  * (newest first, at most four, `{ entry, on }`), `expected` (an entry or null, never a guess) and `adds` (`{}` where it
- * adds nothing). No price, lifetime or limit anywhere.
+ * adds nothing, null where what it adds is unknown). No price, lifetime or limit anywhere.
  */
 
 /** A row as a test states it: the entries its answers named (newest first), and what else the row says. */
@@ -17,7 +17,8 @@ export interface RowSpec {
 	/** The entries the answers named, newest first; `null`: an answer that named the account and no entry. */
 	answered?: Array<string | null>;
 	expected?: string | null;
-	adds?: Record<string, string>;
+	/** What it adds; null: unknown (a payload rule can reach the request's cache fields). */
+	adds?: Record<string, string> | null;
 }
 
 /** A marker of the form Provimux gives one (`a.` and 20 base-32 letters), different for every seed. */
@@ -42,7 +43,7 @@ export function accountRow(spec: RowSpec, seed = "row") {
 	row.account = spec.account ?? marker(`${seed}/${provider}/${kind}/${spec.host ?? ""}`);
 	row.answered = (spec.answered ?? []).slice(0, 4).map((entry) => ({ entry, on: "2026-12-01" }));
 	row.expected = spec.expected ?? null;
-	row.adds = { ...(spec.adds ?? {}) };
+	row.adds = spec.adds === null ? null : { ...(spec.adds ?? {}) };
 	return row;
 }
 
@@ -95,7 +96,7 @@ export function servedRow(row: unknown, seed: string): Record<string, unknown> {
 		typeof account === "string" ? account : marker(`${seed}/${String(rest.provider)}/${String(rest.kind)}`);
 	served.answered = Array.isArray(rest.answered) ? rest.answered : [];
 	served.expected = expected ?? null;
-	served.adds = adds ?? {};
+	served.adds = adds === undefined ? {} : adds;
 	return served;
 }
 

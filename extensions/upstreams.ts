@@ -16,7 +16,8 @@
  *   accounts the gateway tries first named (several: not known which), `fallbacks` those of the accounts that may answer
  *   when those fail. An account that named no entry makes its model's `upstreams` empty: not known. `accounts` is every
  *   account listed, in order, with what contract 2 states for it: `priority` (absent: none given), `answered`,
- *   `expected` (null) and `adds` ({}).
+ *   `expected` (null) and `adds` ({}: it adds nothing; null: what it adds is unknown, and so is the cache lifetime a
+ *   request there gets: a reader times and prices no cache on it).
  * - `model-upstreams:answered`: `{ provider, model, upstreams }`, once per answer, while the request is out: the entry
  *   the answer named. Over HTTP and SSE only the response headers count; over the Codex WebSocket, which has no headers
  *   per turn, only the fields the gateway puts on response.created. An answer that names no entry, from a gateway that
@@ -89,8 +90,12 @@ export interface AccountRow {
 	answered: string[];
 	/** The entry the gateway expects for the model on this account; null where its routing leaves a choice. */
 	expected: string | null;
-	/** What the gateway adds to a request on this account, by providers.dev control id: `{ "cache.retention": "1h" }`. */
-	adds: Record<string, string>;
+	/**
+	 * What the gateway adds to a request on this account, by providers.dev control id: `{ "cache.retention": "1h" }`;
+	 * `{}`: nothing. null: unknown (a payload rule on the gateway can reach the request's cache fields), so the cache
+	 * lifetime a request there gets is unknown.
+	 */
+	adds: Record<string, string> | null;
 }
 
 export interface Route {
@@ -109,7 +114,7 @@ export function toldModel(modelId: string, listed: ModelAccounts): ToldModel {
 	return { ...routeOf(modelId, listed), ...(accounts.length > 0 ? { accounts: accounts.map(accountRow) } : {}) };
 }
 
-/** An account as the event tells it: `expected` and `adds` exactly as the gateway gives them (null and {} if not). */
+/** An account as the event tells it: `expected` and `adds` exactly as the gateway gives them (null and {} if not; `adds` null stays null). */
 export function accountRow(account: Account): AccountRow {
 	return {
 		...(account.account ? { account: account.account } : {}),
@@ -117,7 +122,7 @@ export function accountRow(account: Account): AccountRow {
 		subscription: account.kind !== "apikey",
 		answered: [...(account.answered ?? [])],
 		expected: account.expected ?? null,
-		adds: { ...(account.adds ?? {}) },
+		adds: account.adds === null ? null : { ...(account.adds ?? {}) },
 	};
 }
 

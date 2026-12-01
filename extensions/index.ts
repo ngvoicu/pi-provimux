@@ -1073,7 +1073,8 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 				.sources()
 				?.accounts.get(modelId)
 				?.find((one) => account !== undefined && one.account === account);
-			return { ...(row?.adds ?? {}) };
+			// null: the gateway does not know what it adds there, so neither the lifetime written nor its price is known.
+			return row?.adds === null ? null : { ...(row?.adds ?? {}) };
 		},
 		onSettled: (modelId, priceUnknown) => fastMode.setAnswerPriceUnknown(modelId, priceUnknown),
 	});

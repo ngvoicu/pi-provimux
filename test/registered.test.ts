@@ -235,6 +235,34 @@ describe("every value from providers.dev, for the entry the gateway names", () =
 		expect(models["acme-large"]!.cost.cacheWrite).toBe(4);
 	});
 
+	it("adds: {} is nothing added (the default 5m write), an object what is added (1h), null unknown: no write price", async () => {
+		const costOf = async (adds: unknown) =>
+			(
+				await load({
+					accounts: { ...ACCOUNTS, "acme-large": [account("oauth", ["acme/acme-large"], { adds })] },
+				})
+			).models["acme-large"]!.cost;
+		const nothing = await costOf({});
+		const hour = await costOf({ "cache.retention": "1h" });
+		const unknown = await costOf(null);
+		expect(nothing.cacheWrite).toBe(2.5);
+		expect(hour.cacheWrite).toBe(4);
+		// The lifetime the request gets is unknown, so is its write price (0 in Pi); every other part stays.
+		expect(unknown).toEqual({
+			input: 2,
+			output: 10,
+			cacheRead: 0.2,
+			cacheWrite: 0,
+			tiers: [{ inputTokensAbove: 200_000, input: 4, output: 15, cacheRead: 0.2, cacheWrite: 0 }],
+		});
+		// Pi's own 1-hour ask (PI_CACHE_RETENTION=long) does not make it known: the gateway may change it.
+		const route = gatewayRoute("acme-large", [
+			{ provider: "acme", kind: "oauth", answered: ["acme/acme-large"], adds: null },
+		]);
+		const situation = { input_tokens: 0, lifetime: "1h", service_tier: null, at: "2027-01-10T06:00:00.000Z" };
+		expect(registeredValues(exampleDataset(), route, situation).price.cache_write).toBeNull();
+	});
+
 	it("a gateway that names no entry (plain CLIProxyAPI): every model unknown, said by the list, and providers.dev not asked", async () => {
 		const { models, asked, namesEntries } = await load({ accounts: null });
 		expect(namesEntries).toBe(false);

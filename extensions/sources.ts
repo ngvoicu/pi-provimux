@@ -24,8 +24,12 @@ export interface Account {
 	answered?: string[];
 	/** The entry the gateway states it expects for the model on this account, where its routing leaves no doubt. */
 	expected?: string;
-	/** What the gateway states it adds to a request on this account, by providers.dev control id: { "cache.retention": "1h" }. */
-	adds?: Record<string, string>;
+	/**
+	 * What the gateway states it adds to a request on this account, by providers.dev control id: { "cache.retention": "1h" }.
+	 * null: the gateway says what it adds is unknown (a payload rule it is configured with can reach the request's cache
+	 * fields), so the lifetime the request gets is unknown. Absent: it adds nothing.
+	 */
+	adds?: Record<string, string> | null;
 }
 
 /** A table's own entry: a name such as `constructor` or `__proto__` finds nothing. */
@@ -43,8 +47,12 @@ function namedEntries(value: unknown): string[] {
 	return [...new Set(entries.filter((entry) => entry !== ""))];
 }
 
-/** What an account says the gateway adds, as given: string values by control id; undefined where it says nothing. */
-function statedAdds(value: unknown): Record<string, string> | undefined {
+/**
+ * What an account says the gateway adds, as given: string values by control id; null where it says it does not know
+ * (`adds: null`); undefined where it adds nothing ({}) or says nothing.
+ */
+function statedAdds(value: unknown): Record<string, string> | null | undefined {
+	if (value === null) return null;
 	if (!isRecord(value)) return undefined;
 	const adds: Record<string, string> = Object.create(null);
 	for (const [id, setting] of Object.entries(value)) if (typeof setting === "string") adds[id] = setting;
@@ -66,7 +74,7 @@ export function parseAccounts(value: unknown): Account[] {
 			...(typeof account.account === "string" && account.account ? { account: account.account } : {}),
 			...(answered.length > 0 ? { answered } : {}),
 			...(typeof account.expected === "string" && account.expected ? { expected: account.expected } : {}),
-			...(adds ? { adds } : {}),
+			...(adds !== undefined ? { adds } : {}),
 		});
 	}
 	return accounts;

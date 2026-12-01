@@ -7,7 +7,8 @@
  *   entry worked out from a model's name, its owner, a credential or a host.
  * - **Several entries, not known which serves** (R8): the smallest window and output limit, the dearest whole price.
  * - **The price** (R3 to R5, rows 6 to 10): the entry's own price in effect, by size of request, for the cache lifetime
- *   the request carries (the gateway's where it states one it adds, else Pi's, else the entry's default), and for a
+ *   the request carries (the gateway's where it states one it adds, else Pi's, else the entry's default; unknown, with
+ *   no cache-write price, where the gateway says what it adds is unknown), and for a
  *   request that names a service tier (Fast, Ultra Fast), that tier's own published price; none published: unknown.
  * - **The window and the output limit** (rows 12 and 13): the entry's safe values, else the provider's listing (R7).
  * - **Reasoning and kinds of input** (rows 19 and 20): the provider's listing.
@@ -178,7 +179,7 @@ export function gatewayAccount(account: Account): GatewayAccount {
 		access: account.kind === "apikey" ? "key" : "login",
 		answered: [...(account.answered ?? [])],
 		expected: account.expected ?? null,
-		adds: { ...(account.adds ?? {}) },
+		adds: account.adds === null ? null : { ...(account.adds ?? {}) },
 	};
 }
 

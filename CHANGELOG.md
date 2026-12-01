@@ -88,6 +88,13 @@ What you will see:
 - **One entry on two accounts counts on each.** When two accounts name the same entry and the gateway adds something
   on one of them (the 1-hour cache on a Claude login), the model gets the smallest cache lifetime and the dearer
   write price of the two, until an answer names its account (R8).
+- **An account whose additions are unknown has no cache lifetime.** Provimux lists `adds: null` for an account
+  where a payload rule it is configured with can reach the request's cache fields, since the rule may change the
+  lifetime the request asks for, and its write price, after Pi has set it. pi-provimux keeps that `null`: in the
+  values it registers (no cache-write price, whatever lifetime Pi asks for), in `model-upstreams`' `accounts` for other
+  extensions, and when it settles an answer (its cache writes count 0, and the footer says "price unknown"). With one
+  entry on two accounts, one of them `null`, the model's cache lifetime and write price are unknown. `{}` still means
+  nothing is added.
 - **Claude-format models offer only providers.dev's levels.** Fable 5.2 no longer offers `minimal`. No price is taken
   from Pi's catalog, including the $5/$25 of Pi's fallback model.
 - **A dated price change takes effect at its instant.** Ultra Fast on `gpt-6.2-sol` goes from 3 to 6 times the base

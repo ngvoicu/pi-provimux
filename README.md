@@ -714,7 +714,8 @@ are part of this package's tests.
 (`GET /v1/models?include=entries`): for each account behind the model, in the order the server tries them, the
 entries its recorded answers named (`answered`), else the entry the server states it expects for that account
 (`expected`, where its routing leaves no doubt), and what it adds to a request there (`adds`: the 1-hour cache on a
-Claude login). Nothing else names an entry: not the model's name, not its
+Claude login; `null` where it does not know, because a payload rule it is configured with can reach the request's
+cache fields). Nothing else names an entry: not the model's name, not its
 owner, not the account's credential or host.
 
 - **One entry:** that entry's values.
@@ -734,7 +735,7 @@ owner, not the account's credential or host.
 | Value | providers.dev field | Unknown |
 | ----- | ------------------- | ------- |
 | Input, output, cache read | the entry's `price_at_publication.rates`, in USD per million tokens; from `next_change.at` on, `next_change.rates`, at that instant (the models are registered again then, and a saved list is priced at the instant it is read, offline too) | 0 |
-| Cache write | the rate keyed by the lifetime the request carries: the one the server states it adds, else Pi's (`1h` with `PI_CACHE_RETENTION=long` on a Claude-format model), else the entry's default; a rate keyed by no lifetime is the price of every lifetime | 0 |
+| Cache write | the rate keyed by the lifetime the request carries: the one the server states it adds, else Pi's (`1h` with `PI_CACHE_RETENTION=long` on a Claude-format model), else the entry's default; a rate keyed by no lifetime is the price of every lifetime. Where the server says what it adds is unknown (`adds: null`), the lifetime is unknown, whatever Pi asks for: no write price, and an answer that writes cache there says "price unknown" | 0 |
 | Prices above a prompt size | `price_at_publication.tiers`, Pi's `inputTokensAbove` | the base price at every size |
 | Fast (`priority`) and Ultra Fast (`ultrafast`) | `price_at_publication.service_tiers`, the item of the tier the request sends, with its own tiers | 0, said as "price unknown"; never the base price or the other tier's |
 | Which tiers a request may name | the `service_tier` control of `request_controls`: its options for every request | no tier is sent |
@@ -848,7 +849,9 @@ each entry up on providers.dev. [pi-cache-keeper](https://github.com/ngvoicu/pi-
   `false` for an API key; `answered` the entries its recorded answers named, newest first; `expected` the entry the
   server expects for the model on that account, `null` where its routing leaves a choice; `adds` what the server adds
   to a request on that account, by providers.dev control id, such as `{ "cache.retention": "1h" }` on a Claude login
-  (`{}`: nothing). A server that lists no accounts gives no `accounts`. They are told as given, with no value worked out
+  (`{}`: nothing; `null`: unknown, as Provimux says where a payload rule it is configured with can reach the
+  request's cache fields: the lifetime a request there gets is unknown, so a reader times and prices no cache on it).
+  A server that lists no accounts gives no `accounts`. They are told as given, with no value worked out
   from them: a reader takes the entries an account names (its `answered`, else its `expected`) and reads them on
   providers.dev, and `adds` gives the cache lifetime a request carries before its first answer.
 - **`model-upstreams:answered-entry`** (Provimux): `{ provider, model, entry, account? }`, told just before an
