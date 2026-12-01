@@ -30,7 +30,7 @@ afterEach(() => {
 	vi.restoreAllMocks();
 });
 
-/** An account of the gateway's `?include=accounts` list. */
+/** An account of the gateway's contract-2 list (`?include=entries`). */
 const account = (kind: "oauth" | "apikey", answered: string[], extra: Record<string, unknown> = {}) => ({
 	provider: kind === "oauth" ? "acme" : "openai-compatible-acme",
 	kind,
@@ -88,23 +88,18 @@ async function load(
 		const answer = providersDevAnswer(data, url, asked, 200, init);
 		if (answer) return answer;
 		if (url.includes("client_version")) return Response.json(CODEX_LIST);
-		const include = includeOf(url);
-		if (include) {
+		if (includeOf(url)) {
 			// Plain CLIProxyAPI: its plain list, whatever is asked.
 			if (accounts === null) return Response.json({ data: CODEX_LIST.models.map((model) => ({ id: model.slug })) });
-			// Provimux, as it serves contract 2 (include=entries): expected and adds on a row with a marker, on
-			// include=entries only; include=accounts without them.
+			// Provimux, as it serves contract 2 (include=entries): expected and adds on a row with a marker.
 			return Response.json(
-				served(
-					{
-						data: CODEX_LIST.models.map((model) => ({
-							id: model.slug,
-							owned_by: options.owners?.[model.slug] ?? "acme",
-							accounts: accounts[model.slug] ?? [],
-						})),
-					},
-					include,
-				),
+				served({
+					data: CODEX_LIST.models.map((model) => ({
+						id: model.slug,
+						owned_by: options.owners?.[model.slug] ?? "acme",
+						accounts: accounts[model.slug] ?? [],
+					})),
+				}),
 			);
 		}
 		throw new Error(`not answered: ${url}`);

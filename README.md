@@ -11,7 +11,9 @@ starts, or with `/provimux-refresh`). With Provimux, each model's name also says
 (`Anthropic api, fallback OpenRouter api`), the footer names the service that answered (`answered: OpenRouter api`),
 and pi-cache-keeper is told which [providers.dev](https://providers.dev) entry answered. Every value Pi registers for a model (price, window, output limit, thinking levels, kinds of input) is providers.dev's, for the entry your server names; see [Every value from providers.dev](#every-value-from-providersdev). With CLIProxyAPI, which names no entry, those values are unknown (0), the other Provimux parts stay quiet, and everything else works except `/provimux-route`, which needs Provimux.
 
-It needs Pi 1.6.0 or newer, and a running Provimux or CLIProxyAPI with a client key for Pi.
+It needs Pi 1.6.0 or newer, and a running Provimux or CLIProxyAPI with a client key for Pi. The entries, and so
+every providers.dev value, need **Provimux 8.1.8-pmx.4 or newer**: an older Provimux names no entry in its model list,
+and every value is then unknown (0), as with CLIProxyAPI.
 
 ```bash
 pi install npm:pi-provimux
@@ -606,11 +608,9 @@ instead of the Codex Responses format every other model uses. This happens autom
 ## Where each model comes from, in its name
 
 Through CLIProxyAPI Pi sees one provider, so its model list does not say which of your API keys (or logins) serves a
-model, nor whose. [Provimux](https://github.com/ngvoicu/provimux), or a CLIProxyAPI that lists its credentials
-([router-for-me/CLIProxyAPI#7634](https://github.com/router-for-me/CLIProxyAPI/pull/7634)), is asked for them with the
-plain model list (`GET /v1/models?include=entries`, Provimux's contract 2; a gateway whose answer is not contract 2
-is asked `include=accounts` next), and each model's name then
-ends with where it comes from:
+model, nor whose. [Provimux](https://github.com/ngvoicu/provimux) 8.1.8-pmx.4 or newer is asked for them with the plain
+model list (`GET /v1/models?include=entries`, Provimux's contract 2), and each model's name then ends with where it
+comes from:
 
 ```
 Claude Opus 5.5 · Anthropic api, fallback OpenRouter api
@@ -625,8 +625,9 @@ anthropic/claude-opus-5.5 · OpenRouter api
 - **The service** is the one behind CLIProxyAPI's provider (`claude` is Anthropic, `codex` is OpenAI …). An API key
   goes by the host CLIProxyAPI names for it (`openrouter.ai` is OpenRouter whatever the entry is called; a host that
   is not known is shown as it is). A provider that is not known keeps CLIProxyAPI's name for it.
-- Everything is read from CLIProxyAPI's list; nothing is guessed from a model's id or owner. A CLIProxyAPI that does
-  not list its credentials, or a list that can't be read, leaves every name as it was.
+- Everything is read from the server's list; nothing is guessed from a model's id or owner. A server whose list is not
+  contract 2 (plain CLIProxyAPI, Provimux before 8.1.8-pmx.4), or a list that can't be read, leaves every name as it
+  was: accounts on a list that is not contract 2 are not read.
 - It says what the list said when it was fetched: after changing credentials or priorities in CLIProxyAPI, run
   `/provimux-refresh` (the startup refresh also updates it). What answered a given request is a separate matter:
   see the next section.
@@ -682,7 +683,7 @@ are part of this package's tests.
 (`GET /v1/models?include=entries`): for each account behind the model, in the order the server tries them, the
 entries its recorded answers named (`answered`), else the entry the server states it expects for that account
 (`expected`, where its routing leaves no doubt), and what it adds to a request there (`adds`: the 1-hour cache on a
-Claude login). Those two come only with `include=entries`. Nothing else names an entry: not the model's name, not its
+Claude login). Nothing else names an entry: not the model's name, not its
 owner, not the account's credential or host.
 
 - **One entry:** that entry's values.
@@ -692,7 +693,8 @@ owner, not the account's credential or host.
   order). Parts of two entries are never mixed. Levels and kinds of input are what they all state, unknown where two
   differ. An account that may answer and names no entry (neither `answered` nor `expected`) is one of them, of which
   nothing is known: every value of the name is then unknown.
-- **No entry named** (plain CLIProxyAPI, or a model no answer has named yet): every value is unknown: price 0, window
+- **No entry named** (a server whose list is not contract 2: plain CLIProxyAPI, or Provimux before 8.1.8-pmx.4; or a
+  model no answer has named yet): every value is unknown: price 0, window
   unknown, output limit unknown, no thinking levels, text input only, no service tier. Pi's log says so once. When
   an answer names an entry the list did not name for that model and account, pi-provimux reads the list once more and
   registers the models again with that entry's values (an alias whose first answer names an entry another model already
@@ -769,12 +771,12 @@ pi-provimux reads that list at the start and on `/provimux-refresh`. When an ans
 name, it reads the list once more and, where the entries changed, registers the models again with their values and
 tells other extensions the new routes. It never reads the list once per answer. It hands each answer's entry on to
 other extensions ([for other extensions](#where-each-model-comes-from-for-other-extensions)), with no value: a reader
-looks the entry up on providers.dev itself. Provimux's own figures are not read.
+looks the entry up on providers.dev itself.
 
 **When there is no entry.**
 
-- With a server that names no entries (Provimux before 8.1.7-pmx.5, or CLIProxyAPI), every model's values are unknown,
-  and what other extensions are told names no route (`upstreams: []`).
+- With a server whose model list is not contract 2 (Provimux before 8.1.8-pmx.4, or CLIProxyAPI), every model's values
+  are unknown, said once in Pi's log, and what other extensions are told names no route (`upstreams: []`).
 - An answer that names its account but no entry has none: its route is not known. Nothing is taken from the model's
   name or the kind of account.
 
@@ -794,7 +796,7 @@ provider, and they can differ in window, prompt-cache lifetime and price. This p
 each entry up on providers.dev. [pi-cache-keeper](https://github.com/ngvoicu/pi-cache-keeper) uses it.
 
 - **`model-upstreams:request`**: an extension that wants the routes sends this (any payload). This package then asks
-  the server `GET /v1/models?include=entries` (else `?include=accounts`) again and answers. Without such an extension
+  the server `GET /v1/models?include=entries` again and answers. Without such an extension
   this adds no request; the model list itself is always loaded that way, for the entries, the names and the Claude Messages
   format. The answer belongs to the session that asked: when it ends (quit, `/reload`, another session) before the
   list arrives, the lookup is aborted and nothing is said.
@@ -804,7 +806,8 @@ each entry up on providers.dev. [pi-cache-keeper](https://github.com/ngvoicu/pi-
   accounts that may answer when those fail or cool down. The server uses the highest priority that is free and picks
   among the accounts sharing it (round-robin by default; with no priority set, all share 0), so `upstreams` are those
   of the accounts at the highest priority. An account at the top that named no entry makes `upstreams` empty: not
-  known. A server that lists no accounts (plain CLIProxyAPI) gives every model `upstreams: []`.
+  known. A server that lists no accounts (its list is not contract 2: plain CLIProxyAPI, Provimux before 8.1.8-pmx.4)
+  gives every model `upstreams: []`.
   `accounts` is every account the server lists for the model, in the order it lists them, as Provimux's contract 2
   states each (`/v1/models?include=entries`): `{ account?, priority?, subscription, answered, expected, adds }`.
   `account` is Provimux's marker of the account (absent where the row has none); `priority` is the server's priority
@@ -814,10 +817,9 @@ each entry up on providers.dev. [pi-cache-keeper](https://github.com/ngvoicu/pi-
   `false` for an API key; `answered` the entries its recorded answers named, newest first; `expected` the entry the
   server expects for the model on that account, `null` where its routing leaves a choice; `adds` what the server adds
   to a request on that account, by providers.dev control id, such as `{ "cache.retention": "1h" }` on a Claude login
-  (`{}`: nothing). A server that serves contract 1 only gives `expected: null` and `adds: {}`; one that lists no
-  accounts gives no `accounts`. They are told as given, with no value worked out from them: a reader takes the
-  entries an account names (its `answered`, else its `expected`) and reads them on providers.dev, and `adds` gives
-  the cache lifetime a request carries before its first answer.
+  (`{}`: nothing). A server that lists no accounts gives no `accounts`. They are told as given, with no value worked out
+  from them: a reader takes the entries an account names (its `answered`, else its `expected`) and reads them on
+  providers.dev, and `adds` gives the cache lifetime a request carries before its first answer.
 - **`model-upstreams:answered-entry`** (Provimux): `{ provider, model, entry, account? }`, told just before an
   answer's `model-upstreams:answered`. `entry` is the entry the answer named (`null` where it named its account but no
   entry); `account` is Provimux's marker of the account that answered.

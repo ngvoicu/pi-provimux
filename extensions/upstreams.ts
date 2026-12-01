@@ -3,9 +3,9 @@
  *
  * Through the gateway Pi sees one provider, but a model can be served by a subscription login or an API key, and the
  * two can differ in window, prompt-cache lifetime and price. A Provimux names, per model, the accounts that serve it in
- * the order it tries them, and for each the providers.dev entries its answers named (`/v1/models?include=accounts`,
- * `answered`); every answer names its own entry (`X-Provimux-Entry`, `provimux_entry`). Those entries are all this file
- * tells: never an entry or a provider worked out from a model's name, its owner, a credential's kind or a host.
+ * the order it tries them, and for each the providers.dev entries its answers named (`/v1/models?include=entries`,
+ * Provimux's contract 2: `answered`); every answer names its own entry (`X-Provimux-Entry`, `provimux_entry`). Those
+ * entries are all this file tells: never an entry or a provider worked out from a model's name, its owner, a credential's kind or a host.
  *
  * This file turns that into the `model-upstreams` events other extensions read (pi-cache-keeper reads providers.dev's
  * values for the entries named):
@@ -186,8 +186,8 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
 	typeof value === "object" && value !== null && !Array.isArray(value);
 
 /**
- * `/v1/models?include=entries` (Provimux's contract 2), else `?include=accounts`. A CLIProxyAPI that knows neither
- * answers the plain list.
+ * `/v1/models?include=entries` (Provimux's contract 2). A gateway that does not serve it (an older Provimux, a plain
+ * CLIProxyAPI) lists no account: its models name no entry.
  */
 export async function fetchModelAccounts(
 	baseUrlInput: string,

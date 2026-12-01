@@ -238,8 +238,8 @@ export interface MappedModels {
 	fastMode?: FastPreference;
 	claudeMessages?: ClaudeMessagesMode;
 	/**
-	 * The proxy listed the credentials that serve its models (`?include=accounts`): it names what answers. false: its
-	 * list was read and listed none; absent: not known (the lookup failed, or the cache, which records only true).
+	 * The gateway listed the credentials that serve its models (Provimux's contract 2, `?include=entries`): it names what
+	 * answers. false: its list was read and listed none (a gateway that does not serve contract 2); absent: not known (the lookup failed, or the cache, which records only true).
 	 */
 	listsCredentials?: boolean;
 	/** The gateway named a providers.dev entry for at least one model: false, every model's values are unknown (D3). */
@@ -1041,15 +1041,12 @@ export interface ModelSources {
 	read?: boolean;
 	/** An account row carries `answered`: a Provimux that names each answer's entry. */
 	answers?: boolean;
-	/** The list is Provimux's contract 2 (`include=entries`). */
-	contract?: 2;
 }
 
 /**
  * The gateway's plain OpenAI model list with the accounts that serve each model (`?include=entries`, Provimux's contract
- * 2; else `?include=accounts`): for each, the
- * entries its answers named (Provimux). A CLIProxyAPI that does not know the parameter answers the plain list: owners
- * only. Empty on any failure.
+ * 2): for each, the entries its answers named. A gateway that does not serve contract 2 (an older Provimux, a plain
+ * CLIProxyAPI): owners only, no account and no entry. Empty on any failure.
  */
 export async function fetchModelSources(
 	plainModelsUrl: string,
@@ -1061,7 +1058,6 @@ export async function fetchModelSources(
 	try {
 		const listed = await fetchListedRows(plainModelsUrl, apiKey, timeoutMs, signal);
 		if (!listed.read) return sources;
-		if (listed.contract === 2) sources.contract = 2;
 		for (const item of listed.rows) {
 			const record = asRecord(item);
 			const id = typeof record?.id === "string" ? record.id.trim() : "";

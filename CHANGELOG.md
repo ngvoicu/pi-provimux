@@ -74,10 +74,12 @@ What you will see:
   entry, no tier is sent to it, and `/fast` and `/ultrafast` say the mode is unavailable for that model, and why.
 - **Claude-format models offer thinking off only where providers.dev lists `none`.** Elsewhere off is set
   unsupported, on Claude Opus 4.5 to 5, Sonnet 4.6 and 5, and Haiku 5.5.
-- **Contract 2.** The gateway is asked `/v1/models?include=entries`, which is how Provimux serves the entry it expects
-  for an account and what it adds to a request. A model no answer has named yet then has its values, and a Claude
-  login's write is priced for the hour the gateway adds. A gateway whose answer is not contract 2 is asked
-  `include=accounts` next.
+- **Contract 2 only: entries need Provimux 8.1.8-pmx.4 or newer.** The gateway is asked
+  `/v1/models?include=entries`, which is how Provimux serves the entry it expects for an account and what it adds to
+  a request. A model no answer has named yet then has its values, and a Claude login's write is priced for the hour
+  the gateway adds. A gateway whose list is not contract 2 (an older Provimux, plain CLIProxyAPI) is asked nothing
+  more: it names no entry, every value is unknown, and Pi's log says so once. Its accounts are not read, so model
+  names carry no `Anthropic sub`-style suffix there either.
 - **An alias's first answer brings its values,** also when another model already named the same entry. The list is
   read again per model and account, not per entry.
 - **A name with an account that names no entry has no values.** A named login with an API key that may answer and
@@ -107,7 +109,8 @@ The details:
 - **Removed:** the 128,000 and 16,384 defaults. Also gone: the server's windows, output limits, levels and kinds of
   input used as model values, and the whole price derivation of `prices.ts` (the shortest cache write, the Fast rule
   reader, Ultra Fast priced as Fast, the dearest of several entries, the twin by name prefix, and the name lookup with
-  its aliases). Provimux's figures are no longer read, so no values are taken from them or handed on to other
+  its aliases). Provimux's contract 1 is gone: the `include=accounts` list is no longer asked for, as a fallback or
+  otherwise, and Provimux's figures are no longer read, so no values are taken from them or handed on to other
   extensions. Routes worked out from credentials, hosts, owners and Pi's catalog are gone too, and so is the match of
   Claude models to Pi's catalog by a normalised name: the id must be exact.
 - **Added:** `extensions/reading.ts`, providers.dev's reference reader (R1 to R8) with its shapes, and

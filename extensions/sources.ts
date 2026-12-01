@@ -4,8 +4,8 @@
  * Through CLIProxyAPI pi sees one provider, so a model list says nothing about where a model comes from. A gateway that
  * lists its credentials names, per model, each credential's provider, its kind (a subscription login or an API key), its
  * priority and, for an API key, the host it is sent to: Provimux in its contract 2 (`/v1/models?include=entries`), with
- * each account's marker, the entries its answers named, the entry it expects and what it adds; a CLIProxyAPI that knows
- * `include=accounts` without those. Everything here is read from that list: nothing is guessed from a model's id or owner.
+ * each account's marker, the entries its answers named, the entry it expects and what it adds. A gateway that does not
+ * serve contract 2 lists none. Everything here is read from that list: nothing is guessed from a model's id or owner.
  */
 
 /** A credential that serves a model, as the gateway's list gives it. */
@@ -175,21 +175,21 @@ export function sourceLabel(accounts: Account[]): string | undefined {
 	return fallbacks.length > 0 ? `${label}, fallback ${fallbacks.map(say).join(", ")}` : label;
 }
 
-/** The gateway's list with its accounts, as read: its rows, and whether it is Provimux's contract 2. */
+/** The gateway's list with its accounts, as read. */
 export interface ListedRows {
 	/** HTTP 200 with a list. */
 	read: boolean;
+	/** The list's models. Their `accounts` are Provimux's contract 2, or absent: a list that is not contract 2 has none. */
 	rows: unknown[];
-	/** 2: Provimux's contract 2 (`include=entries`): `expected` and `adds` on every account with a marker. */
-	contract?: 2;
 	/** The HTTP status of a list that was not read; absent where it answered 200 without a list. */
 	status?: number;
 }
 
 /**
- * `GET /v1/models?include=entries`, Provimux's contract 2: per model and account, the entries its answers named, the entry
- * it expects and what it adds. A gateway whose answer is not contract 2 (an older Provimux, a CLIProxyAPI) is asked
- * `include=accounts`, which it may know; one that knows neither answers its plain list.
+ * `GET /v1/models?include=entries`, Provimux's contract 2 (pmx.4 or later): per model and account, the entries its
+ * answers named, the entry it expects and what it adds. A gateway that does not serve contract 2 (an older Provimux, a
+ * plain CLIProxyAPI) answers its plain list, or with its own accounts: its models are read, and none of its accounts,
+ * so it names no entry and every value is unknown.
  */
 export async function fetchListedRows(
 	plainModelsUrl: string,
@@ -197,38 +197,23 @@ export async function fetchListedRows(
 	timeoutMs: number,
 	signal?: AbortSignal,
 ): Promise<ListedRows> {
-	let last: ListedRows = { read: false, rows: [] };
-	for (const include of ["entries", "accounts"] as const) {
-		const timeout = AbortSignal.timeout(timeoutMs);
-		let response: Response;
-		try {
-			response = await fetch(`${plainModelsUrl}?include=${include}`, {
-				headers: { Authorization: `Bearer ${apiKey}`, Accept: "application/json" },
-				signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
-			});
-		} catch (error) {
-			// The second ask failed: the plain list the first answer gave, where it gave one.
-			if (include === "accounts" && last.read) return last;
-			throw error;
-		}
-		if (!response.ok) {
-			if (include === "accounts" && last.read) return last;
-			last = { read: false, rows: [], status: response.status };
-			continue;
-		}
-		const body: unknown = await response.json().catch(() => undefined);
-		const rows = isRecord(body) && Array.isArray(body.data) ? body.data : undefined;
-		if (!rows) {
-			if (include === "accounts" && last.read) return last;
-			// An answer with no list: not a status to report.
-			last = { read: false, rows: [] };
-			continue;
-		}
-		if (include === "entries" && (body as { contract?: unknown }).contract !== 2) {
-			last = { read: true, rows };
-			continue;
-		}
-		return { read: true, rows, ...(include === "entries" ? { contract: 2 as const } : {}) };
-	}
-	return last;
+	const timeout = AbortSignal.timeout(timeoutMs);
+	const response = await fetch(`${plainModelsUrl}?include=entries`, {
+		headers: { Authorization: `Bearer ${apiKey}`, Accept: "application/json" },
+		signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+	});
+	if (!response.ok) return { read: false, rows: [], status: response.status };
+	const body: unknown = await response.json().catch(() => undefined);
+	const list = isRecord(body) ? body : undefined;
+	// An answer with no list: not a status to report.
+	if (!Array.isArray(list?.data)) return { read: false, rows: [] };
+	const rows: unknown[] = list.data;
+	if (list.contract === 2) return { read: true, rows };
+	return { read: true, rows: rows.map((row) => (isRecord(row) ? withoutAccounts(row) : row)) };
+}
+
+/** A model of a list that is not contract 2, without the accounts it may carry. */
+function withoutAccounts(row: Record<string, unknown>): Record<string, unknown> {
+	const { accounts: _accounts, ...rest } = row;
+	return rest;
 }

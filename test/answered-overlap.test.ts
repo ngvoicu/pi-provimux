@@ -116,7 +116,7 @@ const INNER_GATEWAY = {
 
 const plans = new Map<string, Plan>();
 const held = new Map<string, Held>();
-/** How many times the proxy was asked for its credential list (`?include=accounts`), and answered it. */
+/** How many times the proxy was asked for its credential list (`?include=entries`), and answered it. */
 let listHits = 0;
 let accountsAnswered = 0;
 /** The credential list's answer: a failure status instead of the list; held until released. */
@@ -256,15 +256,7 @@ function serveHttp(req: IncomingMessage, res: ServerResponse) {
 	req.on("end", () => {
 		const url = new URL(req.url ?? "/", "http://fixture");
 		const include = url.searchParams.get("include");
-		// Plain CLIProxyAPI knows no contract 2: it answers include=entries with its plain list, and is asked accounts next.
-		if (req.method === "GET" && url.pathname === "/v1/models" && include === "entries" && listing === "plain") {
-			res.writeHead(200, { "content-type": "application/json" });
-			res.end(
-				JSON.stringify({ object: "list", data: [CLAUDE, GPT, GPT_HELPER].map((id) => ({ id, object: "model" })) }),
-			);
-			return;
-		}
-		if (req.method === "GET" && url.pathname === "/v1/models" && (include === "entries" || include === "accounts")) {
+		if (req.method === "GET" && url.pathname === "/v1/models" && include === "entries") {
 			// The credential lookup, as the test lets it: held, or failing with a status.
 			void (async () => {
 				listHits++;
@@ -276,55 +268,45 @@ function serveHttp(req: IncomingMessage, res: ServerResponse) {
 					return;
 				}
 				res.writeHead(200, { "content-type": "application/json" });
-				const accounts = (list: unknown[]) => (listing === "plain" ? {} : { accounts: list });
-				const { claude, codex } = listing === "plain" ? DEFAULT_LISTING : listing;
-				res.end(
-					JSON.stringify(
-						// Provimux's contract 2 (include=entries), or its accounts list.
-						served(
-							{
+				if (listing === "plain") {
+					// Plain CLIProxyAPI knows no contract 2: its plain list, whatever is asked.
+					res.end(
+						JSON.stringify({
+							object: "list",
+							data: [CLAUDE, GPT, GPT_HELPER].map((id) => ({ id, object: "model" })),
+						}),
+					);
+				} else {
+					const { claude, codex } = listing;
+					res.end(
+						JSON.stringify(
+							// Provimux's contract 2 (include=entries).
+							served({
 								data: [
-									{ id: CLAUDE, owned_by: "anthropic", ...accounts(claude) },
-									{ id: GPT, owned_by: "openai", ...accounts(codex) },
-									{ id: GPT_HELPER, owned_by: "openai", ...accounts(codex) },
+									{ id: CLAUDE, owned_by: "anthropic", accounts: claude },
+									{ id: GPT, owned_by: "openai", accounts: codex },
+									{ id: GPT_HELPER, owned_by: "openai", accounts: codex },
 								],
-							},
-							include === "entries" ? "entries" : "accounts",
+							}),
 						),
-					),
-				);
+					);
+				}
 				accountsAnswered++;
 			})();
 			return;
 		}
 		if (req.method === "GET" && url.pathname === "/v1/models") {
 			res.writeHead(200, { "content-type": "application/json" });
-			if (url.searchParams.get("include") === "accounts") {
-				// A plain CLIProxyAPI does not know the parameter: its plain list, with no credentials.
-				const accounts = (list: unknown[]) => (listing === "plain" ? {} : { accounts: list });
-				const { claude, codex } = listing === "plain" ? DEFAULT_LISTING : listing;
-				res.end(
-					JSON.stringify({
-						object: "list",
-						data: [
-							{ id: CLAUDE, object: "model", owned_by: "anthropic", ...accounts(claude) },
-							{ id: GPT, object: "model", owned_by: "openai", ...accounts(codex) },
-							{ id: GPT_HELPER, object: "model", owned_by: "openai", ...accounts(codex) },
-						],
-					}),
-				);
-			} else {
-				res.end(
-					JSON.stringify({
-						models: [CLAUDE, GPT, GPT_HELPER].map((slug) => ({
-							slug,
-							display_name: slug,
-							input_modalities: ["text"],
-							context_window: 200_000,
-						})),
-					}),
-				);
-			}
+			res.end(
+				JSON.stringify({
+					models: [CLAUDE, GPT, GPT_HELPER].map((slug) => ({
+						slug,
+						display_name: slug,
+						input_modalities: ["text"],
+						context_window: 200_000,
+					})),
+				}),
+			);
 			return;
 		}
 		const raw = Buffer.concat(chunks);

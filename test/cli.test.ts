@@ -191,8 +191,10 @@ function modelsBody(url: URL) {
 				supported_reasoning_levels: m.levels.map((effort) => ({ effort })),
 			})),
 		};
+	// Provimux's contract 2 (include=entries).
 	return {
 		object: "list",
+		contract: 2,
 		data: models.map((m) => ({
 			id: m.slug,
 			object: "model",
@@ -309,7 +311,7 @@ async function answerAccounts(req: IncomingMessage, res: ServerResponse, url: UR
 async function serve(req: IncomingMessage, res: ServerResponse) {
 	const url = new URL(req.url ?? "/", "http://fixture");
 	if (url.pathname === "/v1/models") {
-		if (url.searchParams.get("include") === "accounts") return answerAccounts(req, res, url);
+		if (url.searchParams.get("include") === "entries") return answerAccounts(req, res, url);
 		res.writeHead(200, { "content-type": "application/json" });
 		res.end(JSON.stringify(modelsBody(url)));
 		return;

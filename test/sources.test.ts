@@ -105,7 +105,7 @@ describe("toPiModel with a source", () => {
 	});
 });
 
-describe("model names from a CLIProxyAPI that lists its credentials", () => {
+describe("model names from a gateway that lists its credentials (contract 2)", () => {
 	const agentDir = () => mkdtempSync(join(tmpdir(), "pi-cpa-sources-"));
 
 	function mockCpa(plainList: unknown, status = 200) {
@@ -121,7 +121,7 @@ describe("model names from a CLIProxyAPI that lists its credentials", () => {
 					}),
 				);
 			}
-			if (url.endsWith("/v1/models?include=accounts")) {
+			if (url.endsWith("/v1/models?include=entries")) {
 				return new Response(JSON.stringify(plainList), { status });
 			}
 			return new Response("{}");
@@ -130,6 +130,7 @@ describe("model names from a CLIProxyAPI that lists its credentials", () => {
 
 	it("carry where each model comes from, whatever the Claude format setting", async () => {
 		mockCpa({
+			contract: 2,
 			data: [
 				{
 					id: "model-a",
@@ -147,10 +148,11 @@ describe("model names from a CLIProxyAPI that lists its credentials", () => {
 		expect(loaded.models.find((m) => m.id === "model-b")?.name).toBe("Model B");
 	});
 
-	it("stay as they are when CLIProxyAPI lists no credentials", async () => {
+	it("stay as they are when the gateway does not serve contract 2 (plain CLIProxyAPI, Provimux before pmx.4)", async () => {
+		// Even with accounts on its rows: a list that is not contract 2 is read for its models only.
 		mockCpa({
 			data: [
-				{ id: "model-a", owned_by: "anthropic" },
+				{ id: "model-a", owned_by: "anthropic", accounts: [{ provider: "claude", kind: "oauth", priority: 5 }] },
 				{ id: "model-b", owned_by: "openai" },
 			],
 		});
@@ -170,6 +172,7 @@ describe("fetchModelSources", () => {
 		const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValue(
 			new Response(
 				JSON.stringify({
+					contract: 2,
 					data: [
 						{
 							id: "model-a",
@@ -182,11 +185,7 @@ describe("fetchModelSources", () => {
 			),
 		);
 		const sources = await fetchModelSources("http://cpa/v1/models", "key");
-		// Contract 2 first; this answer is not contract 2, so the accounts are asked next.
-		expect(fetchMock.mock.calls.map((call) => String(call[0]))).toEqual([
-			"http://cpa/v1/models?include=entries",
-			"http://cpa/v1/models?include=accounts",
-		]);
+		expect(fetchMock.mock.calls.map((call) => String(call[0]))).toEqual(["http://cpa/v1/models?include=entries"]);
 		expect(sources.owners.get("model-a")).toBe("anthropic");
 		expect(sources.owners.get("model-b")).toBe("openai");
 		expect(sources.accounts.get("model-a")).toEqual([{ provider: "claude", kind: "oauth", priority: 5 }]);
@@ -214,7 +213,6 @@ describe("Provimux's contract 2, as it is landed (prices-and-cache.md 5.2)", () 
 		});
 		const sources = await fetchModelSources("http://gw/v1/models", "k");
 		expect(asked).toEqual(["http://gw/v1/models?include=entries"]);
-		expect(sources.contract).toBe(2);
 		const accounts = sources.accounts.get("opus")!;
 		expect(accounts).toEqual([
 			{
@@ -245,7 +243,7 @@ describe("Provimux's contract 2, as it is landed (prices-and-cache.md 5.2)", () 
 		});
 	});
 
-	it("the test fixture serves that shape: every marked row with answered, expected and adds; none on include=accounts", () => {
+	it("the test fixture serves that shape: every marked row with answered, expected and adds", () => {
 		const list = provimuxList([
 			{
 				id: "opus",
@@ -268,28 +266,24 @@ describe("Provimux's contract 2, as it is landed (prices-and-cache.md 5.2)", () 
 		expect(login!.answered).toEqual([{ entry: "claude-subscription/claude-opus-5-5", on: "2026-12-01" }]);
 		expect(devin).toMatchObject({ answered: [], expected: null, adds: {} });
 		expect(unmarked).toEqual({ provider: "claude", kind: "oauth", priority: 0 });
-		const accountsOnly = provimuxList([{ id: "opus", accounts: [{ provider: "claude" }] }], "accounts");
-		expect(accountsOnly).not.toHaveProperty("contract");
-		expect(accountsOnly.data[0]!.accounts[0]).not.toHaveProperty("expected");
-		expect(accountsOnly.data[0]!.accounts[0]).not.toHaveProperty("adds");
-		expect(includeOf("http://gw/v1/models?include=Accounts,ENTRIES")).toBe("entries");
+		expect(includeOf("http://gw/v1/models?include=Models,ENTRIES")).toBe("entries");
 	});
 
-	it("an answer to include=entries that is not contract 2 is not read for expected or adds: include=accounts is asked", async () => {
+	it("an answer to include=entries that is not contract 2 is read for its models only: no account, nothing else asked", async () => {
 		const asked: string[] = [];
 		vi.stubGlobal("fetch", async (input: unknown) => {
-			const url = String(input);
-			asked.push(url);
-			// An older Provimux ignores the value it does not know and answers its plain list.
-			if (includeOf(url) === "entries") return Response.json({ object: "list", data: [{ id: "opus" }] });
-			return Response.json(
-				provimuxList([{ id: "opus", accounts: [{ provider: "claude", answered: ["anthropic/x"] }] }], "accounts"),
-			);
+			asked.push(String(input));
+			// An older Provimux: its rows' accounts, named entries and all, without `contract: 2`.
+			const { contract: _contract, ...older } = provimuxList([
+				{ id: "opus", owned_by: "anthropic", accounts: [{ provider: "claude", answered: ["anthropic/x"] }] },
+			]);
+			return Response.json(older);
 		});
 		const sources = await fetchModelSources("http://gw/v1/models", "k");
-		expect(asked).toEqual(["http://gw/v1/models?include=entries", "http://gw/v1/models?include=accounts"]);
-		expect(sources.contract).toBeUndefined();
-		expect(sources.accounts.get("opus")?.[0]).toMatchObject({ answered: ["anthropic/x"] });
-		expect(sources.accounts.get("opus")?.[0]).not.toHaveProperty("expected");
+		expect(asked).toEqual(["http://gw/v1/models?include=entries"]);
+		expect(sources.read).toBe(true);
+		expect(sources.owners.get("opus")).toBe("anthropic");
+		expect(sources.accounts.size).toBe(0);
+		expect(sources.answers).toBeUndefined();
 	});
 });

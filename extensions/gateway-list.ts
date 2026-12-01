@@ -1,5 +1,5 @@
 /**
- * The gateway's model list with its accounts (`/v1/models?include=accounts`), shared by everything in this extension
+ * The gateway's model list with its accounts (`/v1/models?include=entries`, Provimux's contract 2), shared by everything in this extension
  * that reads it: the model loads, and the routes told to other extensions.
  *
  * A Provimux that names its answers' entries says, per account, which providers.dev entries its recorded answers named

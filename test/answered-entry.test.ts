@@ -83,7 +83,6 @@ describe("the model list", () => {
 		const sources = await fetchModelSources("http://gw/v1/models", "k");
 		expect(urls).toEqual(["http://gw/v1/models?include=entries"]);
 		expect(sources.answers).toBe(true);
-		expect(sources.contract).toBe(2);
 		expect(sources.accounts.get("claude-fable-5-2")).toEqual([
 			{
 				provider: "claude",
@@ -105,28 +104,28 @@ describe("the model list", () => {
 		expect([...entriesNamed(sources)].sort()).toEqual([LOGIN_ENTRY, OPENROUTER]);
 	});
 
-	it("a gateway whose answer is not contract 2 (an older Provimux, a CLIProxyAPI) is asked include=accounts next", async () => {
+	it("a gateway whose answer is not contract 2 (an older Provimux, a CLIProxyAPI) is asked nothing more: no entry", async () => {
 		const urls: string[] = [];
 		vi.stubGlobal(
 			"fetch",
 			vi.fn(async (url: string) => {
 				urls.push(url);
-				// An older Provimux knows no include=entries: its plain list; include=accounts: its accounts.
-				const accounts = url.endsWith("include=accounts") ? [row([{ entry: LOGIN_ENTRY }])] : undefined;
-				return Response.json({ data: [{ id: "claude-fable-5-2", ...(accounts ? { accounts } : {}) }] });
+				// An older Provimux: its list with accounts that name entries, without `contract: 2`.
+				return Response.json({ data: [{ id: "claude-fable-5-2", accounts: [row([{ entry: LOGIN_ENTRY }])] }] });
 			}),
 		);
 		const sources = await fetchModelSources("http://gw/v1/models", "k");
-		expect(urls).toEqual(["http://gw/v1/models?include=entries", "http://gw/v1/models?include=accounts"]);
-		expect(sources.contract).toBeUndefined();
-		expect(sources.accounts.get("claude-fable-5-2")?.[0]?.answered).toEqual([LOGIN_ENTRY]);
-		expect([...entriesNamed(sources)]).toEqual([LOGIN_ENTRY]);
+		expect(urls).toEqual(["http://gw/v1/models?include=entries"]);
+		expect(sources.read).toBe(true);
+		expect(sources.answers).toBeUndefined();
+		expect(sources.accounts.size).toBe(0);
+		expect(entriesNamed(sources).size).toBe(0);
 	});
 
 	it("a list whose accounts record nothing (plain CLIProxyAPI) names no entry", async () => {
 		vi.stubGlobal(
 			"fetch",
-			vi.fn(async () => new Response(JSON.stringify({ data: [{ id: "opus", accounts: [row()] }] }))),
+			vi.fn(async () => new Response(JSON.stringify({ contract: 2, data: [{ id: "opus", accounts: [row()] }] }))),
 		);
 		const sources = await fetchModelSources("http://gw/v1/models", "k");
 		expect(sources.answers).toBeUndefined();

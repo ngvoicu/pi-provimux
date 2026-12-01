@@ -159,7 +159,7 @@ describe("fetchModelSources owners", () => {
 			.mockResolvedValueOnce(
 				new Response(JSON.stringify({ data: [{ id: "claude-opus-5-5", owned_by: "Anthropic" }, { id: "x" }] })),
 			)
-			// The plain list answers include=entries; every later ask fails (the include=accounts one, then the second read).
+			// The plain list answers include=entries; the second read fails.
 			.mockRejectedValue(new Error("offline"));
 		const { owners } = await fetchModelSources("http://cpa/v1/models", "key");
 		expect(owners.get("claude-opus-5-5")).toBe("anthropic");

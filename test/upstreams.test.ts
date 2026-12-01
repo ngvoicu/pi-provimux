@@ -360,7 +360,7 @@ describe("the events", () => {
 					"claude-opus-5-5": {
 						upstreams: [SUB],
 						fallbacks: [API],
-						// Every account listed, as the gateway states it: contract 1 states no expected and adds nothing.
+						// Every account listed, as the gateway states it: these rows state no expected entry (null) and add nothing ({}).
 						accounts: [
 							{ priority: -15, subscription: true, answered: [SUB_ENTRY], expected: null, adds: {} },
 							{ priority: -25, subscription: false, answered: [API_ENTRY], expected: null, adds: {} },

@@ -1004,7 +1004,7 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 		if (loaded.namesEntries === false && loaded.models.length > 0 && !saidNoEntry) {
 			saidNoEntry = true;
 			logWarn(
-				`the ${identity.providerName} server names no providers.dev entry for its models (plain CLIProxyAPI, or no answer recorded yet): their prices, windows and output limits are unknown (0) until an answer names its entry.`,
+				`the ${identity.providerName} server names no providers.dev entry for its models (it does not serve Provimux's contract 2: Provimux before pmx.4, or plain CLIProxyAPI; or no answer recorded yet): their prices, windows and output limits are unknown (0) until an answer names its entry.`,
 			);
 		}
 		const held = loaded.providersDev;
