@@ -38,6 +38,8 @@ export interface RouteCommandOptions {
 	closeWebSocketSessions?: (sessionId: string) => void;
 	/** Where a message goes in print and JSON mode, which show no notification: stderr. */
 	report?: (message: string) => void;
+	/** A line about the price of the model's requests, where it is not known (a tier with no published price). */
+	priceNote?: (modelId: string) => string | undefined;
 	/** For tests: the fetch the two requests use, and the time zone times are written in. */
 	fetch?: Fetch;
 	timeZone?: string;
@@ -126,7 +128,11 @@ export function registerRouteCommand(options: RouteCommandOptions): void {
 			return;
 		}
 		if (!release) {
-			ctx.ui.notify(showText(shown, model.id, clockOf(shown), ctx.mode === "tui"), "info");
+			const note = options.priceNote?.(model.id);
+			ctx.ui.notify(
+				`${showText(shown, model.id, clockOf(shown), ctx.mode === "tui")}${note ? `\n${note}` : ""}`,
+				"info",
+			);
 			return;
 		}
 

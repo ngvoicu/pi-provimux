@@ -278,7 +278,14 @@ describe("resolveMappedModels cache behavior", () => {
 		const agentDir = tempAgentDir();
 		const standard = { input: 2, output: 10, cacheRead: 0.2, cacheWrite: 2.5 };
 		const priority = { input: 4, output: 20, cacheRead: 0.4, cacheWrite: 5 };
-		const model = { ...createModel("cached"), cost: standard, standardCost: standard, tierCosts: { priority } };
+		// Its entry offers both tiers; providers.dev publishes no price for ultrafast (null).
+		const model = {
+			...createModel("cached"),
+			cost: standard,
+			standardCost: standard,
+			tierCosts: { priority, ultrafast: null },
+			serviceTiers: ["priority", "ultrafast"] as Array<"priority" | "ultrafast">,
+		};
 		saveModelsCache(agentDir, createMappedModels({ models: [model], fastMode: false }), Date.now(), "key");
 		const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async () => {
 			throw new Error("should not fetch");
@@ -289,7 +296,7 @@ describe("resolveMappedModels cache behavior", () => {
 			expect(fetchMock).not.toHaveBeenCalled();
 			expect(fast.fromCache).toBe(true);
 			expect(fast.loaded.models[0]?.cost).toEqual(priority);
-			// Ultra Fast: no price published for that tier: 0, never Fast's.
+			// Ultra Fast: offered, with no price published for that tier: 0 (price unknown), never Fast's.
 			const ultra = await resolveMappedModels(agentDir, "http://127.0.0.1:8317", "key", { fastMode: "ultrafast" });
 			expect(ultra.loaded.models[0]?.cost).toEqual({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0 });
 		} finally {
@@ -695,7 +702,8 @@ describe("provider startup cache behavior", () => {
 				expect(refreshedCallsWithModels.at(-1)?.[1].models?.[0].id).toBe("background-fresh");
 				const diskCache = loadModelsCache(agentDir, "http://127.0.0.1:8317");
 				expect(diskCache?.models[0].id).toBe("background-fresh");
-				expect(diskCache?.fastModelIds).toEqual(["background-fresh"]);
+				// The gateway lists a tier for it, and no providers.dev entry offers one (none is named): no tier.
+				expect(diskCache?.fastModelIds).toEqual([]);
 			} finally {
 				fetchMock.mockRestore();
 			}
@@ -1276,6 +1284,39 @@ describe("provider startup cache behavior", () => {
 	});
 });
 
+describe("what providers.dev does not publish, said once", () => {
+	it("models whose effort switch or default effort is unknown: Pi's own behaviour, said once in the log, not at every load", async () => {
+		await withTempAgentDir(async (agentDir) => {
+			writeConfig(agentDir, { baseUrl: "http://127.0.0.1:8317", apiKey: "key" });
+			// acme/acme-large's values, with levels; no entry in full is published, so neither is known.
+			const data = withEntry(exampleDataset(), "openai/gpt-reasoner");
+			const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+				const url = String(input);
+				const answer = providersDevAnswer(data, url);
+				if (answer) return answer;
+				if (url.includes("client_version")) return Response.json({ models: [createCodexModel("gpt-reasoner")] });
+				return Response.json({ data: [{ id: "gpt-reasoner", accounts: named("openai/gpt-reasoner") }] });
+			});
+			const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+			const { pi, commands } = createPiMock();
+			try {
+				await providerExtension(pi);
+				const ctx = { ui: { notify: vi.fn() } } as unknown as ExtensionCommandContext;
+				await commands.get("provimux-refresh")!.handler("", ctx);
+				const said = warn.mock.calls
+					.map((call) => call.map(String).join(" "))
+					.filter((line) => line.includes("effort"));
+				expect(said).toHaveLength(1);
+				expect(said[0]).toContain("gpt-reasoner");
+				expect(said[0]).toContain("Pi's own behaviour");
+			} finally {
+				fetchMock.mockRestore();
+				warn.mockRestore();
+			}
+		});
+	});
+});
+
 describe("/provimux-refresh command", () => {
 	it("is registered by the provider extension", async () => {
 		await withTempAgentDir(async () => {
@@ -1366,7 +1407,8 @@ describe("/provimux-refresh command", () => {
 
 				const diskCache = loadModelsCache(agentDir, "http://127.0.0.1:8317");
 				expect(diskCache?.models.map((model) => model.id)).toEqual(["refreshed"]);
-				expect(diskCache?.fastModelIds).toEqual(["refreshed"]);
+				// The gateway lists a tier for it, and no providers.dev entry offers one (none is named): no tier.
+				expect(diskCache?.fastModelIds).toEqual([]);
 				const infoMessages = notify.mock.calls
 					.filter(([, level]) => level === "info")
 					.map(([message]) => String(message));

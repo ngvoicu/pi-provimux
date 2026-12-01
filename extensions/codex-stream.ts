@@ -165,9 +165,6 @@ const EXTRACT_ACCOUNT_ID_PATCH = `function extractAccountId(token) {
     }
 }`;
 
-/** Request-level reasoning.effort pinned while configuration_update items carry the level. */
-export const MID_CONVO_BASELINE_EFFORT = "medium";
-
 interface WireInputItemLike {
 	type?: string;
 	role?: string;
@@ -188,8 +185,12 @@ interface WireInputItemLike {
  * Only effort changes survive, so adjacent duplicates cannot occur.
  *
  * Bodies without any configuration_update item are returned unchanged.
+ *
+ * The request-level effort is the first turn's. Where the first update names none, it is the effort providers.dev
+ * publishes as the model's default (`defaultEffort`, its entry's `capabilities.reasoning.default`); where that is not
+ * published either, Pi's own request is left as Pi built it: no effort is put in.
  */
-export function reshapeConfigurationUpdates<T extends Record<string, unknown>>(body: T): T {
+export function reshapeConfigurationUpdates<T extends Record<string, unknown>>(body: T, defaultEffort?: string): T {
 	const input = (body as { input?: unknown }).input;
 	if (!Array.isArray(input)) {
 		return body;
@@ -200,6 +201,10 @@ export function reshapeConfigurationUpdates<T extends Record<string, unknown>>(b
 		return body;
 	}
 	const firstEffort = typeof firstUpdate.reasoning?.effort === "string" ? firstUpdate.reasoning.effort : undefined;
+	/** The request-level effort: the first turn's, else the published default; undefined: Pi's request as it is. */
+	const baseline = firstEffort ?? defaultEffort;
+	const bodyReasoning = (body as { reasoning?: { effort?: unknown } }).reasoning;
+	const piEffort = typeof bodyReasoning?.effort === "string" ? bodyReasoning.effort : undefined;
 
 	const ASSISTANT_ITEM_TYPES = new Set([
 		"reasoning",
@@ -299,7 +304,7 @@ export function reshapeConfigurationUpdates<T extends Record<string, unknown>>(b
 	// stay at the exact chronological boundary where they were recorded;
 	// seed the tracked effort from them in order so later changes compare
 	// against the actual wire state.
-	let trackedEffort = firstEffort ?? MID_CONVO_BASELINE_EFFORT;
+	let trackedEffort = baseline ?? piEffort;
 	const orphanByAnchorIndex = new Map<number, WireInputItemLike>();
 	for (const orphan of orphanUpdates) {
 		const orphanEffort = effortOf(orphan.update);
@@ -341,7 +346,7 @@ export function reshapeConfigurationUpdates<T extends Record<string, unknown>>(b
 			announcementByIndex.delete(trailingTarget.startIndex);
 			// Announcing it advanced the tracked effort; step back to the
 			// effort announced by the preceding turns before comparing.
-			let effortBefore = firstEffort ?? MID_CONVO_BASELINE_EFFORT;
+			let effortBefore = baseline ?? piEffort;
 			for (const turn of turns) {
 				if (turn === trailingTarget) {
 					break;
@@ -390,11 +395,12 @@ export function reshapeConfigurationUpdates<T extends Record<string, unknown>>(b
 		reshaped.push(trailingForwardUpdate);
 	}
 
-	const reasoning = (body as { reasoning?: { effort?: unknown } }).reasoning;
+	// No effort known for the request level: Pi's own request, as it built it.
+	if (baseline === undefined) return { ...body, input: reshaped };
 	const nextReasoning =
-		reasoning && typeof reasoning === "object"
-			? { ...reasoning, effort: firstEffort ?? MID_CONVO_BASELINE_EFFORT }
-			: { effort: firstEffort ?? MID_CONVO_BASELINE_EFFORT, summary: "auto" };
+		bodyReasoning && typeof bodyReasoning === "object"
+			? { ...bodyReasoning, effort: baseline }
+			: { effort: baseline, summary: "auto" };
 	return { ...body, input: reshaped, reasoning: nextReasoning };
 }
 
@@ -934,9 +940,14 @@ export async function loadProvimuxCodexStreams(
 			// pi's own configuration_update items are moved to the documented placement. The efforts recovered from the
 			// history (the first turn's at the request level, later turns' in configuration_update items) are checked
 			// against the model as it is now: a level the catalog no longer has is moved, as pi moves it, and never sent.
+			// The model's default effort as providers.dev publishes it (registered as reasoningDefault), where it does.
+			const stated = (model as unknown as { reasoningDefault?: unknown }).reasoningDefault;
 			const reshaped = withSupportedEfforts(
 				model,
-				reshapeConfigurationUpdates(effective as Record<string, unknown>),
+				reshapeConfigurationUpdates(
+					effective as Record<string, unknown>,
+					typeof stated === "string" ? stated : undefined,
+				),
 			);
 			// Prefix the final full body before either transport, including WebSocket delta detection.
 			return moveGptInstructionsToInput(reshaped);

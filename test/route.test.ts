@@ -33,6 +33,14 @@ describe("/provimux-route: the show", () => {
 		expect(run.order).toEqual(["show"]);
 	});
 
+	it("says the price is unknown where the model's requests ask for a tier providers.dev publishes no price for", async () => {
+		const note =
+			"Price unknown: this conversation's requests ask for the Ultra Fast tier, and providers.dev publishes no price for it on opus. Pi counts them at 0.";
+		const text = await shown(C.FellBack, { priceNote: (id) => (id === "opus" ? note : undefined) });
+		expect(text.endsWith(`\n${note}`)).toBe(true);
+		expect(await shown(C.FellBack, { priceNote: () => undefined })).not.toContain("Price unknown");
+	});
+
 	it("still cooling: one time for any higher-priority route, never one account's, and a hint to check again", async () => {
 		const text = await shown(C.Cooling);
 		expect(text).toContain(

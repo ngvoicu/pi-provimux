@@ -70,6 +70,7 @@ import {
 	resolveTpsDefault,
 	saveConfigFile,
 	tightenSavedFiles,
+	UNKNOWN_WINDOW,
 	withSessionAffinity,
 } from "./lib.ts";
 import type { PauseController } from "./pause.ts";
@@ -408,7 +409,7 @@ async function configureAndRegister(options: {
 		refreshCoordinator,
 		onRefreshOutcome,
 	});
-	fastMode.setSupportedModelIds(loaded.fastModelIds);
+	fastMode.setServiceTiers(loaded.models);
 
 	onRefreshOutcome?.(loaded);
 	const staleModels = loaded.models.filter((m) => m.stale);
@@ -585,13 +586,29 @@ function registerProvider(
 		...(apiKey ? { apiKey } : {}),
 		...(models && models.length > 0
 			? {
+					// Pi's type wants a number for maxTokens; an extension's model is taken as given
+					// (extensionModelFromDefinition), and one with none sends no output limit (UNKNOWN_WINDOW, toPiModel).
 					models: models.map((model) =>
 						model.api === ANTHROPIC_MESSAGES_API
 							? { ...withSessionAffinity(model), baseUrl: endpoints.messagesBaseUrl }
 							: model,
-					),
+					) as Array<PiProviderModel & { maxTokens: number }>,
 				}
 			: {}),
+	});
+}
+
+/**
+ * Pi marks a window it does not know as 0 (UNKNOWN_WINDOW), and most of Pi reads it so. Pi 1.7.0's check after an
+ * answer does not: `_checkCompaction` compacts when `tokens > window - reserve`, which with a window of 0 holds after
+ * every answer of a session long enough to compact. That compaction (reason "threshold") is cancelled for this
+ * provider's models of an unknown window; one Pi asks for after a context overflow, and `/compact`, go ahead.
+ */
+export function registerUnknownWindowGuard(pi: ExtensionAPI, providerId: string): void {
+	pi.on("session_before_compact", (event, ctx) => {
+		const model = ctx.model;
+		if (event.reason !== "threshold" || model?.provider !== providerId) return undefined;
+		return model.contextWindow === UNKNOWN_WINDOW ? { cancel: true } : undefined;
 	});
 }
 
@@ -746,11 +763,16 @@ export function registerFastCommands(options: {
 				onStatusChange?.(ctx);
 
 				const currentModel = ctx.model;
-				const supported =
-					currentModel !== undefined &&
-					currentModel.provider === providerId &&
-					fastMode.isModelSupported(currentModel.id);
+				const sent =
+					currentModel !== undefined && currentModel.provider === providerId
+						? fastMode.getServiceTierFor(currentModel.id)
+						: undefined;
+				const supported = sent !== undefined;
 				const tier = selected === "ultrafast" ? "Ultra Fast" : "priority";
+				const unpriced =
+					sent !== undefined && currentModel !== undefined && fastMode.isTierPriceUnknown(currentModel.id, sent)
+						? ` providers.dev publishes no price for that tier on ${currentModel.id}: price unknown, counted as 0.`
+						: "";
 				const instead =
 					previousPreference !== false && preference !== false ? ` (in place of ${otherLabel} mode)` : "";
 				if (preference === false) {
@@ -758,9 +780,9 @@ export function registerFastCommands(options: {
 						`${label} mode is off, saved for later starts: requests no longer ask for a faster service tier.`,
 						"info",
 					);
-				} else if (supported) {
+				} else if (supported && currentModel) {
 					ctx.ui.notify(
-						`${label} mode is on, saved for later starts${instead}: requests to ${currentModel.id} ask the server for its ${tier} service tier, which can cost more. Type /${name} again to turn it off.`,
+						`${label} mode is on, saved for later starts${instead}: requests to ${currentModel.id} ask the server for its ${tier} service tier, which can cost more.${unpriced} Type /${name} again to turn it off.`,
 						"info",
 					);
 				} else {
@@ -768,9 +790,9 @@ export function registerFastCommands(options: {
 						? "no model is selected"
 						: currentModel.provider !== providerId
 							? `the current model (${currentModel.id}) is not a Provimux model, so its requests stay as they are`
-							: `the current model (${currentModel.id}) is not asked for a tier (its server entry lists none, or it is sent in Claude's own format), so its requests stay as they are`;
+							: `the current model (${currentModel.id}) is not asked for the ${tier} tier (its providers.dev entry does not offer it, or it is sent in Claude's own format), so its requests stay as they are`;
 					ctx.ui.notify(
-						`${label} mode is on, saved for later starts${instead}, but ${current}. It applies to the Provimux models whose server entry lists a service tier, except those sent in Claude's own format. Type /${name} again to turn it off.`,
+						`${label} mode is on, saved for later starts${instead}, but ${current}. It applies to the Provimux models whose providers.dev entry offers that service tier, except those sent in Claude's own format. Type /${name} again to turn it off.`,
 						"warning",
 					);
 				}
@@ -1048,6 +1070,8 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 	let listsCredentials = false;
 	/** Said once per run: the gateway names no providers.dev entry, so every model's values are unknown (D3). */
 	let saidNoEntry = false;
+	/** Said once per run: models whose effort switch or default effort providers.dev does not publish. */
+	let saidEffortUnknown = false;
 	const handleRefreshOutcome = (loaded: MappedModels): void => {
 		// Only a credential lookup that answered (or the cache it was saved to) changes what is known.
 		if (typeof loaded.listsCredentials === "boolean") listsCredentials = loaded.listsCredentials;
@@ -1055,6 +1079,14 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 			saidNoEntry = true;
 			logWarn(
 				`the ${identity.providerName} server names no providers.dev entry for its models (plain CLIProxyAPI, or no answer recorded yet): their prices, windows and output limits are unknown (0) until an answer names its entry.`,
+			);
+		}
+		if (loaded.effortUnknown && loaded.effortUnknown.length > 0 && !saidEffortUnknown) {
+			saidEffortUnknown = true;
+			const shown = loaded.effortUnknown.slice(0, 8).join(", ");
+			const more = loaded.effortUnknown.length > 8 ? ` and ${loaded.effortUnknown.length - 8} more` : "";
+			logWarn(
+				`providers.dev publishes no mid-conversation effort switch or no default effort for ${shown}${more}: Pi's own behaviour there (no switch; the effort Pi sends).`,
 			);
 		}
 		const staleModels = loaded.models.filter((m) => m.stale);
@@ -1086,6 +1118,8 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 	registerTransientNetworkErrorRetry(pi, identity.providerId);
 	// `pi -p --thinking low` on a model without low is refused, not moved silently.
 	registerThinkingLevelGuard(pi, identity.providerId);
+	// A model whose window is unknown is compacted by no window, as Pi means it to be.
+	registerUnknownWindowGuard(pi, identity.providerId);
 	// Which providers.dev entries each model is, for other extensions: read when they are told (at the start, on
 	// /provimux-refresh), and told again when a list read names other entries.
 	const gateway = new GatewayList(fetchModelSources, () => {
@@ -1236,7 +1270,7 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 			);
 			if (!modelRefreshCoordinator.isCurrent(refresh.generation)) return undefined;
 
-			fastMode.setSupportedModelIds(loaded.fastModelIds);
+			fastMode.setServiceTiers(loaded.models);
 
 			// Prefer OAuth-only registration when /login already stored credentials so
 			// `/login <provider>` jumps straight into the multi-field flow. Fall back to
@@ -1335,6 +1369,12 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 		providerId: identity.providerId,
 		providerName: identity.providerName,
 		closeWebSocketSessions: (sessionId) => closeCodexWebSockets?.(sessionId),
+		priceNote: (modelId) => {
+			const tier = fastMode.getServiceTierFor(modelId);
+			if (!tier || !fastMode.isTierPriceUnknown(modelId, tier)) return undefined;
+			const label = tier === "ultrafast" ? "Ultra Fast" : "Fast";
+			return `Price unknown: this conversation's requests ask for the ${label} tier, and providers.dev publishes no price for it on ${modelId}. Pi counts them at 0.`;
+		},
 	});
 
 	if (!connection) {

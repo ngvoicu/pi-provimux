@@ -132,6 +132,28 @@ describe("speed commands", () => {
 		}
 	});
 
+	it("/ultrafast on a model whose entry offers the tier with no published price: on, and the price said unknown", async () => {
+		const agentDir = tempAgentDir();
+		const fastMode = new FastModeController(false);
+		const priced = { input: 1, output: 1, cacheRead: 1, cacheWrite: 1 };
+		fastMode.setServiceTiers([
+			{
+				id: supportedModel.id,
+				serviceTiers: ["priority", "ultrafast"],
+				tierCosts: { priority: priced, ultrafast: null },
+			},
+		]);
+		const harness = createCommandHarness(fastMode, supportedModel, agentDir);
+		await harness.command("ultrafast").handler("", harness.ctx);
+		expect(harness.notify).toHaveBeenLastCalledWith(
+			`Ultra Fast mode is on, saved for later starts: requests to ${supportedModel.id} ask the server for its Ultra Fast service tier, which can cost more. providers.dev publishes no price for that tier on ${supportedModel.id}: price unknown, counted as 0. Type /ultrafast again to turn it off.`,
+			"info",
+		);
+		// /fast: its price is published, nothing more is said.
+		await harness.command("fast").handler("", harness.ctx);
+		expect(harness.notify.mock.lastCall?.[0]).not.toContain("price unknown");
+	});
+
 	it.each(["fast", "ultrafast"])("rejects arguments to /%s", async (name) => {
 		const agentDir = tempAgentDir();
 		const fastMode = new FastModeController(false);
@@ -163,7 +185,7 @@ describe("speed commands", () => {
 		expect(loadConfigFile(agentDir)).toEqual({ fast: preference });
 		expect(harness.onStatusChange).toHaveBeenCalledTimes(1);
 		expect(harness.notify).toHaveBeenLastCalledWith(
-			`${label} mode is on, saved for later starts, but the current model (gpt-5.6-sol) is not asked for a tier (its server entry lists none, or it is sent in Claude's own format), so its requests stay as they are. It applies to the Provimux models whose server entry lists a service tier, except those sent in Claude's own format. Type /${name} again to turn it off.`,
+			`${label} mode is on, saved for later starts, but the current model (gpt-5.6-sol) is not asked for the ${name === "fast" ? "priority" : "Ultra Fast"} tier (its providers.dev entry does not offer it, or it is sent in Claude's own format), so its requests stay as they are. It applies to the Provimux models whose providers.dev entry offers that service tier, except those sent in Claude's own format. Type /${name} again to turn it off.`,
 			"warning",
 		);
 

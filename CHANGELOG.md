@@ -35,6 +35,19 @@ What you will see:
   has no slot for (`ultra` on `gpt-6.2-*`, `default` on Groq's Qwen), is not offered.
 - **A subscription is counted at the reference price providers.dev publishes in its own entry.** There are no
   guessed API twins any more.
+- **Fast and Ultra Fast go only to a model whose providers.dev entry offers the tier.** An entry's
+  `service_tier` control lists `priority` for Fast and `ultrafast` for Ultra Fast. The server's list no longer
+  decides it, so Ultra Fast is not sent to a model whose entry offers only priority. A tier the entry offers with no
+  published price counts 0, and the footer, `/fast`, `/ultrafast` and `/provimux-route` say "price unknown".
+- **Changing the thinking level mid-conversation, and the effort of a request that names none, are providers.dev's.**
+  They come from the entry's `effort_updates` and `capabilities.reasoning.default`. Where neither is published, Pi
+  does what it does on its own: no mid-conversation switch, and the effort Pi sends. Pi's log names those models once.
+  The `medium` that was put in when the first turn named no effort is gone.
+- **An unknown window no longer compacts after every answer, and an unknown output limit no longer cuts answers at
+  16 tokens.** In Pi 1.6.0 and 1.7.0, a window of 0 compacted a long session after each answer, and an output limit
+  of 0 sent `max_output_tokens: 16`. An unknown window is still 0, which is how Pi marks one it doesn't know. The
+  compaction that one check of Pi starts for it is cancelled ("Auto-compaction cancelled"). An unknown output limit is
+  left out, and Pi then sends none.
 - **The first start after updating loads the model list from the server again.** A list saved by 105.0.12 or older
   is not used. Offline with only such a list, no models load until Pi is online once.
 
@@ -47,9 +60,11 @@ The details:
   extensions. Routes worked out from credentials, hosts, owners and Pi's catalog are gone too, and so is the match of
   Claude models to Pi's catalog by a normalised name: the id must be exact.
 - **Added:** `extensions/reading.ts`, providers.dev's reference reader (R1 to R8) with its shapes, and
-  `extensions/providers-dev.ts`, which reads `/api/v1/entries?provider=…`, `/api/v1/listings/{provider}` and
-  `/api/v1/meta` for the providers of the named entries only. The answers are kept a day at
-  `~/.pi/agent/tmp/providers-dev-data.json`, and the copy on disk is used when providers.dev cannot be reached.
+  `extensions/providers-dev.ts`. That reads `/api/v1/entries?provider=…`, `/api/v1/listings/{provider}` and
+  `/api/v1/meta` for the providers of the named entries only, and `/api/v1/entries/{provider}/{model}` for each named
+  entry in full. Each answer is kept a day at `~/.pi/agent/tmp/providers-dev-data.json` with its `ETag`. After a day
+  it is asked again with `If-None-Match`, and a 304 keeps it. Another dataset version asks every answer again. The
+  copy on disk is used when providers.dev cannot be reached.
 - **`registeredValues(data, route, situation)`** (`extensions/registered.ts`) gives what pi-provimux registers for a
   route, with no side effect. The model load uses it, and providers.dev's consistency check (`npm run check:clients`)
   calls it.
@@ -61,12 +76,17 @@ The details:
   upstream is `{ provider, model, subscription?, entry }`, the entry split at its first slash. An answer with no
   entry is `upstreams: []`, whatever credential it names. `model-upstreams` no longer carries `figures`. It is told
   again when a list read brought by an answer changes the routes.
-- **Kept, because the server decides them:** which models exist, their ids, names and request format; which models
-  take a service tier (`service_tiers`); `supports_reasoning_effort_updates`; and the words in a model's name and in
-  the footer. Pi's compat flags, and the value Pi sends for each level of a Claude-format model, still come from Pi's
-  catalog, for a model with that exact id.
+- **Kept, because the server decides them:** which models exist, their ids, names and request format, and the words
+  in a model's name and in the footer. The server's `service_tiers` and `supports_reasoning_effort_updates` are no
+  longer read. Pi's compat flags other than the effort switch, and the value Pi sends for each level of a
+  Claude-format model, still come from Pi's catalog, for a model with that exact id.
+- **The models' fields:** `serviceTiers` (the tiers the entry offers), `tierCosts` with `null` for an offered tier with
+  no published price, `reasoningDefault` (the published default effort), and `maxTokens` left out where it is unknown.
 - **Tests:** providers.dev's 25 worked examples (`test/fixtures/reading-examples.json`) run through the reader and
-  through `registeredValues`. Every test that loads models now reads providers.dev's answers from a fixture.
+  through `registeredValues`. Every test that loads models now reads providers.dev's answers from a fixture, with
+  ETags and 304s. In a real Pi session, a model of window 0 starts threshold compactions that are all cancelled (and
+  without the guard Pi compacts). Over the wire, window 0 with output limit 0 sends `max_output_tokens: 16`, while
+  the registered form sends none.
 
 ## 105.0.12
 

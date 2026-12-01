@@ -115,6 +115,7 @@ describe("toPiModel with the Claude format", () => {
 		window: 200_000,
 		max_output: 64_000,
 		reasoning_levels: ["low", "medium", "high", "max"],
+		effort_updates: true,
 	};
 
 	it("uses anthropic-messages with Pi's compat and its value for each level providers.dev lists", () => {
@@ -130,6 +131,17 @@ describe("toPiModel with the Claude format", () => {
 		expect(mapped?.thinkingLevelMap?.max).toBe("max");
 		// xhigh: Pi has a value for it, providers.dev lists no such level: not offered.
 		expect(mapped?.thinkingLevelMap?.xhigh).toBeNull();
+	});
+
+	it("the effort switch is providers.dev's for the format, over Pi's catalog's", () => {
+		const off = toPiModel(model, { ...values, effort_updates: false }, undefined, entry);
+		expect(off?.compat).toEqual({
+			forceAdaptiveThinking: true,
+			supportsTemperature: false,
+			supportsMidConvoEffort: false,
+		});
+		const unknown = toPiModel(model, { ...values, effort_updates: null }, undefined, entry);
+		expect(unknown?.compat).toEqual({ forceAdaptiveThinking: true, supportsTemperature: false });
 	});
 
 	it("stays on the Codex format without an entry", () => {
@@ -156,7 +168,12 @@ describe("fetchModelSources owners", () => {
 describe("loadMappedModels with claudeMessages", () => {
 	/** providers.dev: claude-opus-5-5's entry with an output limit (acme/acme-large's values); gpt-6.1-sol's likewise. */
 	const dataset = (withOutputLimit: boolean) => {
-		const data = withEntry(withEntry(exampleDataset(), "anthropic/claude-opus-5-5"), "openai/gpt-6.1-sol");
+		// gpt-6.1-sol's entry offers the priority tier (acme/acme-fast's control); claude-opus-5-5's none.
+		const data = withEntry(
+			withEntry(exampleDataset(), "anthropic/claude-opus-5-5"),
+			"openai/gpt-6.1-sol",
+			"acme/acme-fast",
+		);
 		if (!withOutputLimit) {
 			const summary = data.summaries.find((one) => one.ref === "anthropic/claude-opus-5-5")!;
 			summary.safe.max_output.value = null;
@@ -221,9 +238,10 @@ describe("loadMappedModels with claudeMessages", () => {
 		for (const mode of ["auto", "on"] as const) {
 			mockCpa(false);
 			const withoutLimit = await loadMappedModels("http://cpa.invalid", "key", false, agentDir(), undefined, mode);
-			expect(withoutLimit.models.find((m) => m.id === "claude-opus-5-5")).toMatchObject({ maxTokens: 0 });
+			expect(withoutLimit.models.find((m) => m.id === "claude-opus-5-5")).not.toHaveProperty("maxTokens");
 			expect(withoutLimit.models.find((m) => m.id === "claude-opus-5-5")?.api).toBeUndefined();
-			expect(withoutLimit.fastModelIds).toContain("claude-opus-5-5");
+			// On the Codex format, and still sent with no tier: its entry offers none (the gateway lists one).
+			expect(withoutLimit.fastModelIds).not.toContain("claude-opus-5-5");
 			vi.restoreAllMocks();
 		}
 	});

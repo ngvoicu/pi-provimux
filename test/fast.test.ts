@@ -17,7 +17,7 @@ import { FastModeController } from "../extensions/fast.ts";
 import { FastFooterController, formatFastModelStatus } from "../extensions/fast-footer.ts";
 import { loadMappedModels } from "../extensions/lib.ts";
 import { PauseController } from "../extensions/pause.ts";
-import { exampleDataset, providersDevAnswer, withServiceTiers } from "./providers-dev-fixture.ts";
+import { exampleDataset, providersDevAnswer, withEntry, withServiceTiers } from "./providers-dev-fixture.ts";
 
 const model = {
 	id: "gpt-5.4",
@@ -205,6 +205,22 @@ describe("Fast footer model status", () => {
 		handlers.get("session_shutdown")?.({}, ctx);
 	});
 
+	it('says "price unknown" beside a tier the model\'s entry offers with no published price, and not beside a priced one', () => {
+		const fastMode = new FastModeController("ultrafast");
+		const free = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
+		fastMode.setServiceTiers([
+			{ id: "unpriced", serviceTiers: ["priority", "ultrafast"], tierCosts: { priority: free, ultrafast: null } },
+			{ id: "priced", serviceTiers: ["ultrafast"], tierCosts: { ultrafast: free } },
+		]);
+		const footer = new FastFooterController("provimux", fastMode, () => undefined, new PauseController(false));
+		expect(footer.formatModelStatus("unpriced", false, "off", "ultrafast")).toBe(
+			"unpriced • Ultra Fast · price unknown",
+		);
+		expect(footer.formatModelStatus("priced", false, "off", "ultrafast")).toBe("priced • Ultra Fast");
+		// Fast on the same model: its priority price is published.
+		expect(footer.formatModelStatus("unpriced", false, "off", "priority")).toBe("unpriced • fast");
+	});
+
 	it("patches and restores the built-in footer across session reloads", () => {
 		const originalRender = FooterComponent.prototype.render;
 		const displayModel = { id: model.id, provider: model.provider, reasoning: true, contextWindow: 372000 };
@@ -327,25 +343,40 @@ describe("Fast footer model status", () => {
 });
 
 describe("Fast catalog mapping", () => {
-	it("returns the model ids that advertise Fast", async () => {
-		const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValue(
-			new Response(
+	it("returns the model ids whose providers.dev entry offers a tier Fast or Ultra Fast sends; the gateway's list offers none", async () => {
+		// gpt-5.4's entry offers priority and ultrafast; gpt-5.5's entry offers none (acme/acme-large's control), though the
+		// gateway lists a tier for it; the other two name no entry.
+		const data = withEntry(withServiceTiers(exampleDataset(), "openai/gpt-5.4"), "openai/gpt-5.5");
+		const named = (entry: string) => [{ provider: "codex", kind: "apikey", answered: [{ entry, on: "2026-12-01" }] }];
+		const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+			const answer = providersDevAnswer(data, String(input));
+			if (answer) return answer;
+			if (String(input).endsWith("include=accounts")) {
+				return Response.json({
+					data: [
+						{ id: "gpt-5.4", accounts: named("openai/gpt-5.4") },
+						{ id: "gpt-5.5", accounts: named("openai/gpt-5.5") },
+					],
+				});
+			}
+			return new Response(
 				JSON.stringify({
 					models: [
-						{ slug: "gpt-5.4", service_tiers: [{ id: "priority", name: "Fast" }] },
-						{ slug: "gpt-5.5", service_tiers: [{ id: "flex" }] },
+						{ slug: "gpt-5.4" },
+						{ slug: "gpt-5.5", service_tiers: [{ id: "priority", name: "Fast" }] },
 						{ slug: "speed-tier-only", additional_speed_tiers: ["fast"] },
-						{ slug: "custom-model", service_tiers: [] },
+						{ slug: "custom-model", service_tiers: [{ id: "priority" }] },
 					],
 				}),
 				{ status: 200, headers: { "Content-Type": "application/json" } },
-			),
-		);
+			);
+		});
 
 		const agentDir = mkdtempSync(join(tmpdir(), "pi-provimux-fast-test-"));
 		try {
 			const loaded = await loadMappedModels("http://127.0.0.1:8317", "test-key", false, agentDir);
-			expect(loaded.fastModelIds).toEqual(["gpt-5.4", "gpt-5.5"]);
+			expect(loaded.fastModelIds).toEqual(["gpt-5.4"]);
+			expect(loaded.models.find((model) => model.id === "gpt-5.4")?.serviceTiers).toEqual(["priority", "ultrafast"]);
 			expect(loaded.models.map((entry) => entry.id)).toEqual([
 				"gpt-5.4",
 				"gpt-5.5",

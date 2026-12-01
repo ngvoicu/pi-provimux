@@ -21,7 +21,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { gunzipSync, zstdDecompressSync } from "node:zlib";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { DATA_CACHE_SCHEMA, dataCachePath } from "../extensions/providers-dev.ts";
+import { DATA_CACHE_SCHEMA, dataCachePath, entriesUrl, fullUrl, listingUrl } from "../extensions/providers-dev.ts";
 import { FellBack as FELL_BACK } from "./session-route-contract.ts";
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
@@ -485,8 +485,8 @@ interface Run {
 
 /**
  * providers.dev's answers for the fixture's entries (`fixture/<slug>`), fresh on disk as the extension keeps them: an
- * online Pi has no reason to ask providers.dev. Each entry: a window of 160,000, an output limit of 2,000, no price, and
- * the fixture's levels as its listing's.
+ * online Pi has no reason to ask providers.dev. Each entry: a window of 160,000, an output limit of 2,000, no price, the
+ * fixture's levels as its listing's, and its effort switch (`effortUpdates`) as its entry's `effort_updates`.
  */
 function writeProvidersDev(): void {
 	const summary = (m: FixtureModel) => ({
@@ -521,12 +521,24 @@ function writeProvidersDev(): void {
 		})),
 	};
 	mkdirSync(join(agentDir, "tmp"), { recursive: true });
+	const fetchedAt = Date.now();
+	const held = (data: unknown, next?: number | null) => ({ fetchedAt, data, ...(next !== undefined ? { next } : {}) });
 	writeFileSync(
 		dataCachePath(agentDir),
 		JSON.stringify({
 			schema: DATA_CACHE_SCHEMA,
-			meta: { dataset_version: "fixture", generated_at: "2026-12-01T00:00:00.000Z" },
-			providers: { fixture: { fetchedAt: Date.now(), summaries: models.map(summary), listing } },
+			meta: held({ dataset_version: "fixture", generated_at: "2026-12-01T00:00:00.000Z" }),
+			answers: {
+				[entriesUrl("fixture", 0)]: held(models.map(summary), null),
+				[listingUrl("fixture")]: held(listing),
+				// Each entry in full: effort_updates where the fixture says so (published), else not published (unknown).
+				...Object.fromEntries(
+					models.map((m) => [
+						fullUrl(`fixture/${m.slug}`),
+						held({ entry: { id: m.slug, capabilities: m.effortUpdates ? { effort_updates: true } : {} } }),
+					]),
+				),
+			},
 		}),
 	);
 }

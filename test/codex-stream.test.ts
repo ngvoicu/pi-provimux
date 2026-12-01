@@ -7,7 +7,6 @@ import { afterEach, describe, expect, it } from "vitest";
 import {
 	computePatchedModuleCachePath,
 	loadProvimuxCodexStreams,
-	MID_CONVO_BASELINE_EFFORT,
 	patchCodexSource,
 	reshapeConfigurationUpdates,
 	resolveCodexModuleFromNodeEntry,
@@ -677,6 +676,9 @@ function wireUserItemIndex(body: Record<string, any>, text: string): number {
 	});
 }
 
+/** An effort as Pi puts it at the request level of a body it built (any level the model has). */
+const PI_EFFORT = "medium";
+
 describe("reshapeConfigurationUpdates", () => {
 	const update = (effort: string) => ({ type: "configuration_update", reasoning: { effort } });
 	const user = (text: string) => ({ role: "user", content: [{ type: "input_text", text }] });
@@ -691,7 +693,7 @@ describe("reshapeConfigurationUpdates", () => {
 		// request-level effort, the follow-up switches via configuration_update.
 		const body = reshapeConfigurationUpdates({
 			model: "gpt-6-astra",
-			reasoning: { effort: MID_CONVO_BASELINE_EFFORT, summary: "auto" },
+			reasoning: { effort: PI_EFFORT, summary: "auto" },
 			input: [
 				user("Draft a database migration plan."),
 				update("low"),
@@ -709,7 +711,7 @@ describe("reshapeConfigurationUpdates", () => {
 	it("collapses repeated efforts and pulls the trailing change before its user message", () => {
 		const body = reshapeConfigurationUpdates({
 			model: "gpt-6-sol",
-			reasoning: { effort: MID_CONVO_BASELINE_EFFORT },
+			reasoning: { effort: PI_EFFORT },
 			input: [
 				user("one"),
 				update("high"),
@@ -729,7 +731,7 @@ describe("reshapeConfigurationUpdates", () => {
 
 		const trailingChange = reshapeConfigurationUpdates({
 			model: "gpt-6-sol",
-			reasoning: { effort: MID_CONVO_BASELINE_EFFORT },
+			reasoning: { effort: PI_EFFORT },
 			input: [user("one"), update("high"), assistant("a1"), user("two"), update("xhigh")],
 		});
 		expect(configurationUpdates(trailingChange)).toEqual(["xhigh"]);
@@ -747,7 +749,7 @@ describe("reshapeConfigurationUpdates", () => {
 		// high then xhigh, the second turn ending in tool output.
 		const body = reshapeConfigurationUpdates({
 			model: "gpt-6-sol",
-			reasoning: { effort: MID_CONVO_BASELINE_EFFORT, summary: "auto" },
+			reasoning: { effort: PI_EFFORT, summary: "auto" },
 			input: [
 				user("hello"),
 				update("high"),
@@ -777,7 +779,7 @@ describe("reshapeConfigurationUpdates", () => {
 	it("keeps a bare function_call turn's update on its own user item", () => {
 		const body = reshapeConfigurationUpdates({
 			model: "gpt-6-sol",
-			reasoning: { effort: MID_CONVO_BASELINE_EFFORT },
+			reasoning: { effort: PI_EFFORT },
 			input: [
 				user("one"),
 				update("high"),
@@ -799,7 +801,7 @@ describe("reshapeConfigurationUpdates", () => {
 	it("keeps a mid-tool-loop change at the end instead of rewriting history", () => {
 		const body = reshapeConfigurationUpdates({
 			model: "gpt-6-sol",
-			reasoning: { effort: MID_CONVO_BASELINE_EFFORT },
+			reasoning: { effort: PI_EFFORT },
 			input: [
 				user("one"),
 				update("low"),
@@ -842,7 +844,7 @@ describe("reshapeConfigurationUpdates", () => {
 		// after the tool outputs so the transmitted prefix never changes.
 		const body = reshapeConfigurationUpdates({
 			model: "gpt-6-sol",
-			reasoning: { effort: MID_CONVO_BASELINE_EFFORT },
+			reasoning: { effort: PI_EFFORT },
 			input: [
 				user("one"),
 				update("low"),
@@ -870,7 +872,7 @@ describe("reshapeConfigurationUpdates", () => {
 		const developer = { role: "developer", content: [{ type: "input_text", text: "meta" }] };
 		const body = reshapeConfigurationUpdates({
 			model: "gpt-6-sol",
-			reasoning: { effort: MID_CONVO_BASELINE_EFFORT },
+			reasoning: { effort: PI_EFFORT },
 			input: [
 				user("one"),
 				update("low"),
@@ -899,7 +901,7 @@ describe("reshapeConfigurationUpdates", () => {
 	it("keeps orphan updates at their chronological boundaries", () => {
 		const body = reshapeConfigurationUpdates({
 			model: "gpt-6-sol",
-			reasoning: { effort: MID_CONVO_BASELINE_EFFORT },
+			reasoning: { effort: PI_EFFORT },
 			input: [
 				update("low"),
 				assistant("a0"),
@@ -927,7 +929,7 @@ describe("reshapeConfigurationUpdates", () => {
 	it("does not treat typed user messages as assistant output", () => {
 		const body = reshapeConfigurationUpdates({
 			model: "gpt-6-sol",
-			reasoning: { effort: MID_CONVO_BASELINE_EFFORT },
+			reasoning: { effort: PI_EFFORT },
 			input: [
 				user("one"),
 				update("low"),
@@ -948,7 +950,7 @@ describe("reshapeConfigurationUpdates", () => {
 	it("seeds effort tracking from orphan updates", () => {
 		const body = reshapeConfigurationUpdates({
 			model: "gpt-6-sol",
-			reasoning: { effort: MID_CONVO_BASELINE_EFFORT },
+			reasoning: { effort: PI_EFFORT },
 			input: [
 				update("low"),
 				assistant("a0"),
@@ -972,7 +974,7 @@ describe("reshapeConfigurationUpdates", () => {
 		// request-level effort and no update item remains.
 		const body = reshapeConfigurationUpdates({
 			model: "gpt-6-sol",
-			reasoning: { effort: MID_CONVO_BASELINE_EFFORT },
+			reasoning: { effort: PI_EFFORT },
 			input: [
 				user("one"),
 				{ type: "function_call", call_id: "c1", name: "t", arguments: "{}" },
@@ -984,16 +986,28 @@ describe("reshapeConfigurationUpdates", () => {
 		expect(configurationUpdates(body)).toEqual([]);
 	});
 
-	it("falls back to the baseline when the first effort is missing", () => {
-		const body = reshapeConfigurationUpdates({
+	it("the first effort missing: the default effort providers.dev publishes for the model", () => {
+		const body = reshapeConfigurationUpdates(
+			{ model: "m", input: [user("one"), { type: "configuration_update", reasoning: {} }, assistant("a1")] },
+			"high",
+		);
+		expect((body as { reasoning?: unknown }).reasoning).toEqual({ effort: "high", summary: "auto" });
+		expect(configurationUpdates(body)).toEqual([]);
+	});
+
+	it("the first effort missing and no default published: Pi's own request, with no effort put in by a constant", () => {
+		const bare = reshapeConfigurationUpdates({
 			model: "m",
 			input: [user("one"), { type: "configuration_update", reasoning: {} }, assistant("a1")],
 		});
-		expect((body as { reasoning?: unknown }).reasoning).toEqual({
-			effort: MID_CONVO_BASELINE_EFFORT,
-			summary: "auto",
+		expect(bare).not.toHaveProperty("reasoning");
+		const pis = reshapeConfigurationUpdates({
+			model: "m",
+			reasoning: { effort: "low", summary: "auto" },
+			input: [user("one"), { type: "configuration_update", reasoning: {} }, assistant("a1")],
 		});
-		expect(configurationUpdates(body)).toEqual([]);
+		expect((pis as { reasoning?: unknown }).reasoning).toEqual({ effort: "low", summary: "auto" });
+		expect(configurationUpdates(pis)).toEqual([]);
 	});
 });
 
@@ -1035,6 +1049,29 @@ describe("GPT Responses prompt caching", () => {
 		// pi puts the prompt, as given, in its own leading developer item for every model; it is sent as is.
 		expect(body).not.toHaveProperty("instructions");
 		expect(body.input).toEqual([piDeveloperItem(prompt), user]);
+	});
+
+	// Pi 1.7.0, simple-options.js: clampMaxTokensToContext returns max(1, maxTokens) for a window of 0 or less, and the
+	// Codex adapter sends max_output_tokens = max(maxTokens, 16). A model whose window and output limit were both 0 would
+	// be cut at 16 tokens; with the output limit left out (unknown), no limit is sent.
+	it("a window and an output limit both unknown: 0 and 0 would cap every answer at 16 tokens; with no output limit, none is sent", async () => {
+		const streams = await loadProvimuxCodexStreams();
+		const send = async (model: Record<string, unknown>) => {
+			const captured: CapturedRequest[] = [];
+			const result = await streams
+				.streamSimple(model as any, { messages: [userMessage("q")] }, sseOptions(captured))
+				.result();
+			expect(result.errorMessage).toBeUndefined();
+			return captured[0]!.body;
+		};
+		const zeros = await send({ ...midConvoModel(false), contextWindow: 0, maxTokens: 0 });
+		expect(zeros.max_output_tokens).toBe(16);
+		const { maxTokens: _none, ...unknownLimit } = midConvoModel(false);
+		const registered = await send({ ...unknownLimit, contextWindow: 0 });
+		expect(registered).not.toHaveProperty("max_output_tokens");
+		// A known output limit is sent as it is, whatever the window.
+		const known = await send({ ...midConvoModel(false), contextWindow: 0, maxTokens: 64_000 });
+		expect(known.max_output_tokens).toBe(64_000);
 	});
 
 	it.each(["priority", "ultrafast"] as const)("applies %s before the caller's SSE payload hook", async (tier) => {

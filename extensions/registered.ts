@@ -28,8 +28,23 @@ export const OFF_LEVEL = "none";
 /** Pi's kinds of input. */
 const PI_INPUT_KINDS = new Set(["text", "image"]);
 
+/** The request format a model is sent in: the Codex Responses format, or Claude's Messages format. */
+export type RequestFormat = "responses" | "messages";
+
 /** The values this extension registers for a model, by providers.dev's rules. null = unknown. */
-export type RegisteredValues = Pick<
+export type RegisteredValues = ReadValues & {
+	/**
+	 * The service tiers a request may name (row 21): the values of the entries' `service_tier` control, stated for every
+	 * request; several entries: what they all state. null: unknown, no tier is offered.
+	 */
+	service_tiers: string[] | null;
+	/** Whether the effort may change mid-conversation (row 22), for the format the model is sent in. null: unknown. */
+	effort_updates: boolean | null;
+	/** The effort of a request that names none (row 23). null: unknown. */
+	default_effort: string | null;
+};
+
+type ReadValues = Pick<
 	Values,
 	| "entries"
 	| "access"
@@ -47,7 +62,12 @@ export type RegisteredValues = Pick<
  * The values pi-provimux registers in Pi for one route in one situation: providers.dev's, read by its rules, kept to
  * what Pi has a place for (its thinking levels, its kinds of input). No side effect.
  */
-export function registeredValues(data: Dataset, route: Route, situation: Situation): RegisteredValues {
+export function registeredValues(
+	data: Dataset,
+	route: Route,
+	situation: Situation,
+	format: RequestFormat = "responses",
+): RegisteredValues {
 	const values = read(data, route, situation);
 	const levels =
 		values.reasoning_levels === null
@@ -66,7 +86,80 @@ export function registeredValues(data: Dataset, route: Route, situation: Situati
 		reasoning_levels: levels,
 		input_kinds: values.input_kinds === null ? null : values.input_kinds.filter((kind) => PI_INPUT_KINDS.has(kind)),
 		from_listing: [...values.from_listing],
+		service_tiers: agreed(values.entries.map((ref) => serviceTiersOf(summaryOf(data, ref)))),
+		effort_updates: agreed(values.entries.map((ref) => effortUpdatesOf(fullOf(data, ref), format))),
+		default_effort: agreed(values.entries.map((ref) => defaultEffortOf(fullOf(data, ref), format))),
 	};
+}
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+	typeof value === "object" && value !== null && !Array.isArray(value);
+
+/** What every entry states alike; unknown where one states none or two differ, and with no entry (R8). */
+function agreed<T>(values: Array<T | null>): T | null {
+	const [first] = values;
+	if (first === undefined || first === null) return null;
+	return values.every((value) => JSON.stringify(value) === JSON.stringify(first)) ? first : null;
+}
+
+function summaryOf(data: Dataset, ref: string): Record<string, unknown> | undefined {
+	return (data.summaries as unknown[]).find((one): one is Record<string, unknown> => isRecord(one) && one.ref === ref);
+}
+
+/** An entry in full (`/api/v1/entries/{provider}/{model}`'s `entry`), where the dataset holds it. */
+function fullOf(data: Dataset, ref: string): Record<string, unknown> | undefined {
+	const full = (data as { full?: Record<string, unknown> }).full;
+	const entry = full && Object.hasOwn(full, ref) ? full[ref] : undefined;
+	return isRecord(entry) ? entry : undefined;
+}
+
+/** Row 21: the tiers of the entry's `service_tier` control that hold for every request; none supported: []. */
+function serviceTiersOf(summary: Record<string, unknown> | undefined): string[] | null {
+	const controls = isRecord(summary?.request_controls) ? summary.request_controls.items : undefined;
+	const control = Array.isArray(controls)
+		? controls.find((item): item is Record<string, unknown> => isRecord(item) && item.id === "service_tier")
+		: undefined;
+	if (!control || control.support === "unknown") return null;
+	if (control.support !== "supported") return [];
+	const options = Array.isArray(control.options) ? control.options : [];
+	return options
+		.filter((option) => isRecord(option) && typeof option.value === "string" && (option.when ?? null) === null)
+		.map((option) => String((option as { value: string }).value))
+		.sort();
+}
+
+/** The capabilities of an entry for a format: `api.<format>.capabilities` first, then the entry's own. */
+function capabilitiesOf(
+	entry: Record<string, unknown> | undefined,
+	format: RequestFormat,
+): Array<Record<string, unknown>> {
+	const api = isRecord(entry?.api) ? entry.api[format] : undefined;
+	return [isRecord(api) ? api.capabilities : undefined, entry?.capabilities].filter(isRecord);
+}
+
+/** Row 22: `effort_updates` of the format the route uses, else of the entry. */
+function effortUpdatesOf(entry: Record<string, unknown> | undefined, format: RequestFormat): boolean | null {
+	for (const capabilities of capabilitiesOf(entry, format)) {
+		if (typeof capabilities.effort_updates === "boolean") return capabilities.effort_updates;
+	}
+	return null;
+}
+
+/** Row 23: `capabilities.reasoning.default.value` of the format the route uses, else of the entry. */
+function defaultEffortOf(entry: Record<string, unknown> | undefined, format: RequestFormat): string | null {
+	for (const capabilities of capabilitiesOf(entry, format)) {
+		const reasoning = isRecord(capabilities.reasoning) ? capabilities.reasoning : undefined;
+		const stated = isRecord(reasoning?.default) ? reasoning.default : undefined;
+		// An effort, not a budget of tokens.
+		if (
+			stated &&
+			(stated.type === undefined || stated.type === "effort") &&
+			typeof stated.value === "string" &&
+			stated.value
+		)
+			return stated.value;
+	}
+	return null;
 }
 
 /** A gateway's account as the reader takes it: what the gateway named or stated for it, and nothing else. */

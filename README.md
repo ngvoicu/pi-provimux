@@ -123,11 +123,13 @@ take an address or key: use `/login Provimux` for that. More: [Model cache](#mod
 ### /fast and /ultrafast
 
 **What they do.** They ask the server for a faster service tier: `/fast` for the priority tier, `/ultrafast` for the
-Ultra Fast one. Only Provimux models whose server entry lists a service tier (any one) and that are not sent in
-Claude's own format are asked, for the tier of the command typed; on the others nothing changes. How fast an answer comes and what it costs is the server's to decide. The same command again turns the mode
+Ultra Fast one. Only Provimux models whose providers.dev entry offers that tier (its `service_tier` control lists
+`priority` for Fast, `ultrafast` for Ultra Fast) and that are not sent in Claude's own format are asked; on the others
+nothing changes. Where the entry offers the tier and providers.dev publishes no price for it, Pi counts it at 0 and says
+so: `price unknown` beside the tier in the footer, in the command's message, and in `/provimux-route`. How fast an answer comes and what it costs is the server's to decide. The same command again turns the mode
 off; the other command switches to it directly.
 
-**Example.** With a model whose entry lists a service tier, you type `/fast`. Pi shows `fast` in yellow beside the model's name in the
+**Example.** With a model whose entry offers the priority tier, you type `/fast`. Pi shows `fast` in yellow beside the model's name in the
 footer, and:
 
 ```text
@@ -136,7 +138,7 @@ Fast mode is on, saved for later starts: requests to gpt-5.6-sol ask the server 
 
 Then `/ultrafast` reads `Ultra Fast mode is on, saved for later starts (in place of Fast mode): …`, and `/ultrafast` again
 reads `Ultra Fast mode is off, saved for later starts: requests no longer ask for a faster service tier.` On a Provimux model that is
-not asked: `Fast mode is on, saved for later starts, but the current model (claude-opus-5-5) is not asked for a tier (its server entry lists none, or it is sent in Claude's own format), so its requests stay as they are. It applies to the Provimux models whose server entry lists a service tier, except those sent in Claude's own format. Type /fast again to turn it off.` On another provider's model it says that the model is not a Provimux model.
+not asked: `Fast mode is on, saved for later starts, but the current model (claude-opus-5-5) is not asked for the priority tier (its providers.dev entry does not offer it, or it is sent in Claude's own format), so its requests stay as they are. It applies to the Provimux models whose providers.dev entry offers that service tier, except those sent in Claude's own format. Type /fast again to turn it off.` On another provider's model it says that the model is not a Provimux model.
 
 **What it changes, and for how long.** This Pi window, all its sessions, and every later start that uses the same
 `~/.pi/agent`: the choice is saved as `fast` in `provimux.json`, until you type the command again. Other Pi windows
@@ -480,7 +482,7 @@ Both modes are **off by default**. They request faster processing for supported 
 
 The modes are mutually exclusive. Run the active command again to turn it off, or run the other command to switch directly. Each change saves the global preference in `~/.pi/agent/provimux.json` and refreshes the provider's model pricing. The saved preference is restored at the next startup unless `PROVIMUX_FAST` overrides it.
 
-Both modes apply only to models whose CLIProxyAPI catalog entry has a non-empty `service_tiers` array. The provider ignores `additional_speed_tiers`. When a mode is effective, Pi appends its yellow label to the bottom-right model status, and the command says what it turned on or off. On unsupported models, the commands still update the global preference and warn when enabling a mode, but the request and model status remain unchanged.
+Each mode applies only to models whose providers.dev entry offers its tier: the `service_tier` control of the entry (`request_controls`) lists `priority` (Fast) or `ultrafast` (Ultra Fast), for every request. With several entries behind a name, a tier they all offer. The server's `service_tiers` and `additional_speed_tiers` are not read. When a mode is effective, Pi appends its yellow label to the bottom-right model status, and the command says what it turned on or off. On unsupported models, the commands still update the global preference and warn when enabling a mode, but the request and model status remain unchanged.
 
 Both modes are independent of Pi's reasoning level. A model sent with the tier is registered with the price providers.dev publishes for a request that names that tier (`price_at_publication.service_tiers`): Fast at the `priority` tier's price, Ultra Fast at the `ultrafast` tier's, each as published (Ultra Fast on GPT-6.1 Sol is 6 times the base price, not Fast's 2). Where providers.dev publishes no price for the tier sent, the price is unknown and Pi counts 0, never the standard price or the other tier's; the plugin does not guess prices from `-pro` or `-fast` model IDs. A saved model list holds each model's price without a tier and with each tier, so switching modes reprices it at once.
 
@@ -540,12 +542,10 @@ From the server's model list → Pi model (every other field is providers.dev's,
 | ----------- | ---------- |
 | `slug` | `id` |
 | `display_name` | `name`, followed by [where the model comes from](#where-each-model-comes-from-in-its-name) when CLIProxyAPI says |
-| `supports_reasoning_effort_updates` | `compat.supportsMidConvoEffort`, on a model providers.dev lists levels for |
-| `service_tiers` | whether `/fast` and `/ultrafast` send a tier for the model |
 | `visibility: "hide"` | skipped |
 
-The server's `context_window`, `max_tokens`, `input_modalities` and `supported_reasoning_levels` are not read as the
-model's values.
+The server's `context_window`, `max_tokens`, `input_modalities`, `supported_reasoning_levels`, `service_tiers` and
+`supports_reasoning_effort_updates` are not read as the model's values.
 
 Unsupported Pi thinking levels are set to `null` so they are hidden in the UI. A level the model lacks asked on the command line of a one-shot run (`pi -p --thinking low`, `--model provimux/<model>:low`, or `--models provimux/<model>:low` when that pattern selects the model; also `--mode json`) is refused: nothing is sent, the error names the levels the model has, and Pi exits with 1. The flags are read as Pi reads them: a suffix that is part of a model's id (`--model provimux/local-assistant:high`, for a model listed as `local-assistant:high`) asks for no level. Elsewhere (the level picker, a saved default level, `--thinking` in an interactive or RPC session) Pi moves the level to the nearest one the model has, and the request names that level, never the missing one. Each price tier's `input_tokens_above` becomes Pi's `inputTokensAbove`, including thresholds such as `272000`. These are list prices, not a guarantee of the server's own markup or billing.
 
@@ -564,7 +564,7 @@ removes or changes that first item.
 
 ## Cache-preserving thinking level changes
 
-Models whose catalog entry sets `supports_reasoning_effort_updates` (GPT-6 on CLIProxyAPI) get Pi's cache-preserving mid-session thinking level changes, with placement following the OpenAI documentation: the effort of the first turn becomes the fixed request-level `reasoning.effort`, and each later change is carried by a `configuration_update` input item placed immediately before the user message it applies to, so switching levels mid-session keeps the prompt prefix — and the upstream prompt cache — intact instead of rewriting it. WebSocket `previous_response_id` continuation also survives level changes. Pi's Codex adapter carries these changes itself; the provider only moves the items to the placement above. Pi records the level it sent on each reply, `none` with thinking off.
+Models whose providers.dev entry publishes `effort_updates: true` (for the format the model is sent in: `api.responses` or `api.messages`, else the entry's own capabilities) get Pi's cache-preserving mid-session thinking level changes, with placement following the OpenAI documentation: the effort of the first turn becomes the fixed request-level `reasoning.effort`, and each later change is carried by a `configuration_update` input item placed immediately before the user message it applies to, so switching levels mid-session keeps the prompt prefix — and the upstream prompt cache — intact instead of rewriting it. WebSocket `previous_response_id` continuation also survives level changes. Pi's Codex adapter carries these changes itself; the provider only moves the items to the placement above. Pi records the level it sent on each reply, `none` with thinking off.
 
 providers.dev's answers are kept for a day at `~/.pi/agent/tmp/providers-dev-data.json` (see [Every value from providers.dev](#every-value-from-providersdev)). The copies older versions kept (`providers-dev-prices.json`, `models-dev-cache.json`) are no longer read and can be deleted.
 
@@ -686,7 +686,7 @@ owner, not the account's credential or host.
   order). Parts of two entries are never mixed. Levels and kinds of input are what they all state, unknown where two
   differ.
 - **No entry named** (plain CLIProxyAPI, or a model no answer has named yet): every value is unknown: price 0, window
-  0 (so Pi does not compact by window), output limit 0, no thinking levels, text input only. Pi's log says so once. When
+  unknown, output limit unknown, no thinking levels, text input only, no service tier. Pi's log says so once. When
   an answer names an entry the list did not name, pi-provimux reads the list once more and registers the models again
   with that entry's values.
 
@@ -695,23 +695,37 @@ owner, not the account's credential or host.
 | Input, output, cache read | the entry's `price_at_publication.rates`, in USD per million tokens; from `next_change.at` on, `next_change.rates` | 0 |
 | Cache write | the rate keyed by the lifetime the request carries: the one the server states it adds, else Pi's (`1h` with `PI_CACHE_RETENTION=long` on a Claude-format model), else the entry's default; a rate keyed by no lifetime is the price of every lifetime | 0 |
 | Prices above a prompt size | `price_at_publication.tiers`, Pi's `inputTokensAbove` | the base price at every size |
-| Fast (`priority`) and Ultra Fast (`ultrafast`) | `price_at_publication.service_tiers`, the item of the tier the request sends, with its own tiers | 0, never the base price or the other tier's |
+| Fast (`priority`) and Ultra Fast (`ultrafast`) | `price_at_publication.service_tiers`, the item of the tier the request sends, with its own tiers | 0, said as "price unknown"; never the base price or the other tier's |
+| Which tiers a request may name | the `service_tier` control of `request_controls`: its options for every request | no tier is sent |
 | A subscription | its `billing: reference` entry already carries the API list price of `price_from` in its own price fields | `billing: not_applicable`: 0 |
-| Context window | `safe.input_window.value`, else the provider's listing (`max_input`, else `context_window`) | 0 |
-| Output limit | `safe.max_output.value`, else the listing's `max_output` | 0, and the model is not sent in Claude's format |
+| Context window | `safe.input_window.value`, else the provider's listing (`max_input`, else `context_window`) | 0, Pi's own mark for a window it does not know (below) |
+| Output limit | `safe.max_output.value`, else the listing's `max_output` | left out: no output limit is sent, and the model is not sent in Claude's format |
+| Effort changed mid-conversation | the entry in full: `api.<format>.capabilities.effort_updates`, else `capabilities.effort_updates` | Pi's own behaviour: no switch |
+| The effort of a request that names none | the entry in full: `capabilities.reasoning.default` (an effort) | Pi's own behaviour: the effort Pi sends |
 | Thinking levels | the listing's `reasoning.levels` (`none` is Pi's off); a level Pi has no slot for is not offered | none: thinking off only |
 | Kinds of input | the listing's `input_modalities` (text, image) | text only |
 
 pi-provimux asks providers.dev only for the providers of the entries your server names
-(`/api/v1/entries?provider=…`, `/api/v1/listings/{provider}`, `/api/v1/meta`), never for a model, and keeps the
-answers for a day at `~/.pi/agent/tmp/providers-dev-data.json`, with the dataset's version and date. When
-providers.dev cannot be reached it uses that copy, however old; with none, every value is unknown. With Pi offline it
-uses the copy only.
+(`/api/v1/entries?provider=…`, `/api/v1/listings/{provider}`, `/api/v1/meta`) and for each named entry in full
+(`/api/v1/entries/{provider}/{model}`), and keeps each answer for a day at
+`~/.pi/agent/tmp/providers-dev-data.json`, with the `ETag` it came with and the dataset's version and date. After a
+day it asks again with `If-None-Match`, and a 304 keeps what is held; when the dataset's version changed, every answer
+is asked again. When providers.dev cannot be reached it uses that copy, however old; with none, every value is unknown.
+With Pi offline it uses the copy only. Models whose effort switch or default effort is not published are named once in
+Pi's log.
 
-What stays the server's: which models exist, their ids and names, the request format (Codex or Claude's), which
-models take a service tier (`service_tiers` in its list), whether a model takes thinking level changes mid-conversation
-(`supports_reasoning_effort_updates`), and which account answered. Pi's own adapter switches for a Claude-format model
-(its compat flags, and the value Pi sends for each level) come from Pi's catalog, for a model with exactly that id.
+**An unknown window and output limit, in Pi.** Pi (1.6.0 and 1.7.0) marks a window it does not know as 0: its context
+usage shows none, its check before a prompt compacts by no window, and it fits no output limit to a window of 0. One
+check does not: after each answer, `_checkCompaction` compacts when `tokens > window - reserve`, which a window of 0
+always is, so a long session would be compacted after every answer. pi-provimux registers an unknown window as 0, and
+cancels that compaction (reason `threshold`) for its models of an unknown window (Pi shows "Auto-compaction
+cancelled"); a compaction after a context overflow, and `/compact`, go ahead. An output limit of 0 would be worse:
+with an unknown window Pi raises it to 1 and the Codex adapter to 16, so every answer would stop at 16 tokens. An
+unknown output limit is left out of the model, and Pi then sends none.
+
+What stays the server's: which models exist, their ids and names, the request format (Codex or Claude's), and which
+account answered. Pi's own adapter switches for a Claude-format model (its compat flags other than the effort switch,
+and the value Pi sends for each level) come from Pi's catalog, for a model with exactly that id.
 
 The prices are list prices, for what Pi counts; they are never what your server or a subscription bills.
 
@@ -820,7 +834,7 @@ Set `"tps": false` in `~/.pi/agent/provimux.json` to turn off just this helper (
   - an address Pi cannot read → the address is asked again
 - An address Pi cannot read in `PROVIMUX_BASE_URL` or `provimux.json` does not stop the extension: it logs a warning, registers no models, and `/login Provimux` still works.
 - If CPA returns HTTP 200 with zero usable models: login still succeeds; re-run `/login Provimux` later after models become available.
-- If the selected model does not provide a non-empty `service_tiers` array: the request is left unchanged; `/fast` and `/ultrafast` still update the global preference and warn when enabling a mode.
+- If the selected model's providers.dev entry does not offer the mode's tier: the request is left unchanged; `/fast` and `/ultrafast` still update the global preference and warn when enabling a mode.
 - After `/compact`, threshold compaction, or overflow recovery, the provider closes the reused Codex WebSocket for the current session. CLIProxyAPI binds server-side context to the connection, so a reused socket would keep reporting a near-full `cacheRead` and retrigger proactive compaction even though the client context is now small. SSE is unaffected because it bills from the request body.
 
 ## Subscription logins

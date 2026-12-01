@@ -161,8 +161,10 @@ export interface PiProviderModel {
 	reasoning: boolean;
 	input: Array<"text" | "image">;
 	cost: PiProviderCost;
+	/** 0: unknown, which is how Pi itself marks a window it does not know (see `UNKNOWN_WINDOW`). */
 	contextWindow: number;
-	maxTokens: number;
+	/** Absent: unknown. Pi then sends no output limit (see `toPiModel`). */
+	maxTokens?: number;
 	thinkingLevelMap?: ThinkingLevelMap;
 	compat?: PiProviderModelCompat;
 	/** Set to "anthropic-messages" for Claude models sent in Claude's own format; unset = the Codex format. */
@@ -172,12 +174,31 @@ export interface PiProviderModel {
 	staleSince?: number;
 	/**
 	 * A model sent with a service tier when Fast or Ultra Fast is on: its price without a tier, and the price providers.dev
-	 * publishes for a request that names each tier (`applyFastMode`); a tier it publishes none for is 0 (unknown).
+	 * publishes for a request that names each tier it offers (`applyFastMode`); null: the tier is offered and no price is
+	 * published for it (counted 0, and said: "price unknown").
 	 */
 	standardCost?: PiProviderCost;
-	tierCosts?: Partial<Record<FastServiceTier, PiProviderCost>>;
+	tierCosts?: Partial<Record<FastServiceTier, PiProviderCost | null>>;
+	/** The service tiers a request to the model may name: those of its entry's `service_tier` control that Pi sends. */
+	serviceTiers?: FastServiceTier[];
+	/** The effort of a request that names none, as providers.dev publishes it; absent: unknown (Pi's own behaviour). */
+	reasoningDefault?: string;
 	/** The providers.dev entries the model's values were read from; none: every value is unknown. */
 	entries?: string[];
+}
+
+/**
+ * The window Pi registers for a model whose window is unknown: 0, the value Pi itself reads as "not known"
+ * (`getContextUsage` shows no usage, the check before a prompt compacts by no window, and `clampMaxTokensToContext`
+ * leaves the output limit as it is). One check of Pi 1.7.0 misses it: after an answer, `_checkCompaction` compacts when
+ * `tokens > window - reserve`, which a window of 0 always is. index.ts cancels that compaction for this provider's models
+ * of an unknown window (`unknownWindowCompaction`).
+ */
+export const UNKNOWN_WINDOW = 0;
+
+/** Whether a tier's price is published for a model sent with it: false where the tier is offered and has no price. */
+export function tierPricePublished(model: Pick<PiProviderModel, "tierCosts">, tier: FastServiceTier): boolean {
+	return model.tierCosts?.[tier] !== null;
 }
 
 /** The service tier a Fast preference sends: Fast is `priority`, Ultra Fast `ultrafast`, off none. */
@@ -197,7 +218,9 @@ export function applyFastMode<T extends MappedModels>(loaded: T, fastMode: FastP
 		fastMode,
 		models: loaded.models.map((model) => {
 			if (!model.standardCost) return model;
-			const cost = tier && model.tierCosts ? (model.tierCosts[tier] ?? { ...ZERO_COST }) : model.standardCost;
+			// A tier the model's entry does not offer is not sent: the standard price. One offered with no price: 0.
+			const sent = tier && model.serviceTiers?.includes(tier) ? tier : undefined;
+			const cost = sent ? (model.tierCosts?.[sent] ?? { ...ZERO_COST }) : model.standardCost;
 			return { ...model, cost };
 		}),
 	};
@@ -217,6 +240,8 @@ export interface MappedModels {
 	listsCredentials?: boolean;
 	/** The gateway named a providers.dev entry for at least one model: false, every model's values are unknown (D3). */
 	namesEntries?: boolean;
+	/** Reasoning models whose effort switch or default effort is unknown on providers.dev: Pi's own behaviour there. */
+	effortUnknown?: string[];
 	/**
 	 * Where the models' values come from: providers.dev as published, read by its rules. A saved list without it (105.0.12
 	 * or older: the gateway's windows, prices matched by name) is not used.
@@ -225,7 +250,7 @@ export interface MappedModels {
 }
 
 /** What a saved model list records of where its values come from (`MappedModels.values`). */
-export const VALUES_SOURCE = "providers.dev as published";
+export const VALUES_SOURCE = "providers.dev as published, 2";
 
 export interface ModelsCacheFile extends MappedModels {
 	fetchedAt: number;
@@ -737,10 +762,6 @@ export function supportsFastServiceTier(model: CodexClientModel): boolean {
 	return Array.isArray(model.service_tiers) && model.service_tiers.length > 0;
 }
 
-export function supportsReasoningEffortUpdates(model: CodexClientModel): boolean {
-	return model.supports_reasoning_effort_updates === true;
-}
-
 /** Nothing is known of a model: providers.dev's values for a route that names no entry. */
 export const UNKNOWN_VALUES: RegisteredValues = {
 	entries: [],
@@ -753,7 +774,15 @@ export const UNKNOWN_VALUES: RegisteredValues = {
 	reasoning_levels: null,
 	input_kinds: null,
 	from_listing: [],
+	service_tiers: null,
+	effort_updates: null,
+	default_effort: null,
 };
+
+/** The tiers Pi sends (`/fast`, `/ultrafast`) among those a model's entry offers. */
+export function sentTiersOf(values: RegisteredValues): FastServiceTier[] {
+	return (["priority", "ultrafast"] as const).filter((tier) => values.service_tiers?.includes(tier));
+}
 
 /** A price as Pi holds it: providers.dev's, with 0 where it gives none. */
 export function piPrice(price: RegisteredValues["price"]): Omit<PiProviderCost, "tiers"> {
@@ -796,28 +825,42 @@ export function toPiModel(
 		name,
 		input: inputKindsOf(values.input_kinds),
 		cost,
-		// Unknown is 0: Pi then compacts by no window.
-		contextWindow: values.window ?? 0,
-		maxTokens: values.max_output ?? 0,
+		// Unknown: Pi's own "not known" (UNKNOWN_WINDOW).
+		contextWindow: values.window ?? UNKNOWN_WINDOW,
+		// Unknown: left out. With 0 Pi would send max_output_tokens 16 on a model whose window is unknown too
+		// (`clampMaxTokensToContext` makes it at least 1, the Codex adapter at least 16); left out, it sends none.
+		...(values.max_output !== null ? { maxTokens: values.max_output } : {}),
+		...(hasReasoning && values.default_effort !== null ? { reasoningDefault: values.default_effort } : {}),
 		entries: [...values.entries],
+	};
+	// providers.dev's effort_updates for the model's format; unknown: Pi's own behaviour (no switch).
+	const effortSwitch = (compat: PiProviderModelCompat | undefined): PiProviderModelCompat | undefined => {
+		const { supportsMidConvoEffort: _pi, ...rest } = compat ?? {};
+		const next =
+			hasReasoning && values.effort_updates !== null
+				? { ...rest, supportsMidConvoEffort: values.effort_updates }
+				: rest;
+		return Object.keys(next).length > 0 ? next : undefined;
 	};
 
 	if (claudeFormat) {
 		const thinkingLevelMap = hasReasoning ? listedLevelsOf(claudeFormat.thinkingLevelMap, levels) : undefined;
+		const compat = effortSwitch(claudeFormat.compat);
 		return {
 			...common,
 			api: ANTHROPIC_MESSAGES_API,
 			reasoning: hasReasoning,
 			...(thinkingLevelMap ? { thinkingLevelMap } : {}),
-			...(claudeFormat.compat ? { compat: { ...claudeFormat.compat } } : {}),
+			...(compat ? { compat } : {}),
 		};
 	}
 
+	const compat = effortSwitch(undefined);
 	return {
 		...common,
 		reasoning: hasReasoning,
 		thinkingLevelMap: buildThinkingLevelMap(levels),
-		...(hasReasoning && supportsReasoningEffortUpdates(model) ? { compat: { supportsMidConvoEffort: true } } : {}),
+		...(compat ? { compat } : {}),
 	};
 }
 
@@ -1088,7 +1131,8 @@ export async function loadMappedModels(
 			? { meta: null, summaries: [], listings: [], pi_providers: [] }
 			: await (list.dataset ?? ((named: string[]) => fetchDataset(agentDir, named, signal)))(refs);
 	const at = new Date().toISOString();
-	const claudeFormatIds = new Set<string>();
+	/** Reasoning models whose effort switch or default effort providers.dev does not publish: Pi's own behaviour. */
+	const effortUnknown: string[] = [];
 	const models = remoteModels
 		.map((model) => {
 			const id = codexModelId(model);
@@ -1099,36 +1143,37 @@ export async function loadMappedModels(
 				service_tier,
 				at,
 			});
-			const values = registeredValues(data, route, plain(undefined, null));
+			const responses = registeredValues(data, route, plain(undefined, null), "responses");
 			// The Messages format always sends an output limit: only for a model providers.dev gives one for.
 			const claudeFormat =
-				claudeWanted && claudeCatalog && values.max_output !== null
+				claudeWanted && claudeCatalog && responses.max_output !== null
 					? claudeFormatFor(id, sources.owners, claudeCatalog)
 					: undefined;
 			const api = claudeFormat ? ANTHROPIC_MESSAGES_API : undefined;
+			const values = claudeFormat ? registeredValues(data, route, plain(api, null), "messages") : responses;
 			const standardCost = piCostOf(data, route, plain(api, null));
 			const source = sourceLabel(sources.accounts.get(id) ?? []);
 			const mapped = toPiModel(model, values, standardCost, claudeFormat, source);
 			if (!mapped) return null;
-			if (claudeFormat) claudeFormatIds.add(mapped.id);
-			// A tier only where one is sent: Claude-format models go to /v1/messages without one. Each tier its own price.
-			if (claudeFormat || !supportsFastServiceTier(model)) return mapped;
-			const tierCosts: Partial<Record<FastServiceTier, PiProviderCost>> = {
-				priority: piCostOf(data, route, plain(api, "priority")),
-				ultrafast: piCostOf(data, route, plain(api, "ultrafast")),
-			};
-			return { ...mapped, standardCost, tierCosts };
+			if (mapped.reasoning && (values.effort_updates === null || values.default_effort === null))
+				effortUnknown.push(mapped.id);
+			// A tier only where one is sent (Claude-format models go to /v1/messages without one), and only one the entry's
+			// service_tier control offers. Each tier its own published price; offered with none: null, "price unknown".
+			const serviceTiers = claudeFormat ? [] : sentTiersOf(values);
+			if (serviceTiers.length === 0) return mapped;
+			const tierCosts: Partial<Record<FastServiceTier, PiProviderCost | null>> = {};
+			for (const tier of serviceTiers) {
+				const priced = registeredValues(data, route, plain(api, tier)).price;
+				const published = [priced.input, priced.output, priced.cache_read, priced.cache_write].some(
+					(v) => v !== null,
+				);
+				tierCosts[tier] = published ? piCostOf(data, route, plain(api, tier)) : null;
+			}
+			return { ...mapped, standardCost, tierCosts, serviceTiers };
 		})
 		.filter((model): model is PiProviderModel => model !== null);
-	// Fast mode is a Codex-format service tier; Claude-format models don't use it.
-	const fastModelIds = Array.from(
-		new Set(
-			remoteModels
-				.filter(supportsFastServiceTier)
-				.map(codexModelId)
-				.filter((modelId) => modelId.length > 0 && !claudeFormatIds.has(modelId)),
-		),
-	);
+	// The models a Fast or Ultra Fast tier may be sent with: those whose entry offers one.
+	const fastModelIds = models.filter((model) => (model.serviceTiers?.length ?? 0) > 0).map((model) => model.id);
 
 	// Empty catalog is valid: credentials passed (HTTP 200), just no usable models yet.
 	const mappedModels: MappedModels = {
@@ -1141,6 +1186,7 @@ export async function loadMappedModels(
 		// Said only by a list that was read: a failed lookup says nothing either way.
 		...(sources.read ? { listsCredentials: sources.accounts.size > 0 } : {}),
 		namesEntries: refs.length > 0,
+		effortUnknown,
 		values: VALUES_SOURCE,
 	};
 	return applyFastMode(mappedModels, fastMode);

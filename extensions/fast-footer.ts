@@ -171,7 +171,9 @@ export class FastFooterController {
 		tier?: FastServiceTier,
 	): string {
 		const theme = this.activeContext?.ui.theme;
-		const label = tier === "ultrafast" ? "Ultra Fast" : "fast";
+		// A tier providers.dev publishes no price for: said, not counted as 0 silently.
+		const unpriced = tier !== undefined && this.fastMode.isTierPriceUnknown(modelName, tier);
+		const label = `${tier === "ultrafast" ? "Ultra Fast" : "fast"}${unpriced ? " · price unknown" : ""}`;
 		const fastLabel = tier ? (theme?.fg("warning", label) ?? label) : undefined;
 		const pausedLabel = this.isPaused() ? formatOrangeLabel(theme, "paused") : undefined;
 		return formatFastModelStatus(modelName, supportsReasoning, thinkingLevel, fastLabel, pausedLabel);

@@ -49,6 +49,8 @@ export interface RouteCase {
 	model?: { provider: string; id: string } | null;
 	/** What Pi resolves for the model's requests: its key, and a server address of a stored login. */
 	auth?: { ok: boolean; apiKey?: string; baseUrl?: string };
+	/** What the extension says of the model's price where it is not known (index.ts's priceNote). */
+	priceNote?: (modelId: string) => string | undefined;
 }
 
 export async function runRoute(args: string, setup: RouteCase = {}): Promise<RouteRun> {
@@ -90,6 +92,7 @@ export function routeCommand(setup: RouteCase = {}): (args: string) => Promise<R
 		report: (message) => run.reported.push(message),
 		fetch: fetchStandIn,
 		timeZone: "UTC",
+		...(setup.priceNote ? { priceNote: setup.priceNote } : {}),
 	});
 
 	const claude = (setup.format ?? "claude") === "claude";

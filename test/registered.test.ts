@@ -4,7 +4,15 @@ import { mkdtempSync, readdirSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { applyFastMode, loadMappedModels, type PiProviderModel, piCostOf, requestLifetime } from "../extensions/lib.ts";
+import { FastModeController } from "../extensions/fast.ts";
+import {
+	applyFastMode,
+	loadMappedModels,
+	type PiProviderModel,
+	piCostOf,
+	requestLifetime,
+	tierPricePublished,
+} from "../extensions/lib.ts";
 import { gatewayRoute, priceSizes, registeredValues } from "../extensions/registered.ts";
 import { exampleDataset, providersDevAnswer, type WorkedExamples } from "./providers-dev-fixture.ts";
 
@@ -54,13 +62,16 @@ interface Loaded {
 	models: Record<string, PiProviderModel>;
 	asked: string[];
 	namesEntries: boolean | undefined;
+	effortUnknown: string[] | undefined;
 }
 
 async function load(
 	options: {
 		fast?: false | true | "ultrafast";
 		accounts?: Record<string, unknown[]> | null;
-		data?: WorkedExamples["dataset"];
+		data?: WorkedExamples["dataset"] & { full?: Record<string, unknown> };
+		/** providers.dev cannot be reached. */
+		unreachable?: boolean;
 		claude?: "off" | "on";
 		owners?: Record<string, string>;
 		agentDir?: string;
@@ -69,9 +80,10 @@ async function load(
 	const data = options.data ?? exampleDataset();
 	const accounts = options.accounts === undefined ? ACCOUNTS : options.accounts;
 	const asked: string[] = [];
-	vi.stubGlobal("fetch", async (input: unknown) => {
+	vi.stubGlobal("fetch", async (input: unknown, init?: { headers?: unknown }) => {
 		const url = String(input);
-		const answer = providersDevAnswer(data, url, asked);
+		if (options.unreachable && url.startsWith("https://providers.dev/")) throw new TypeError("fetch failed");
+		const answer = providersDevAnswer(data, url, asked, 200, init);
 		if (answer) return answer;
 		if (url.includes("client_version")) return Response.json(CODEX_LIST);
 		if (url.endsWith("/v1/models?include=accounts")) {
@@ -98,6 +110,7 @@ async function load(
 		models: Object.fromEntries(loaded.models.map((model) => [model.id, model])),
 		asked,
 		namesEntries: loaded.namesEntries,
+		effortUnknown: loaded.effortUnknown,
 	};
 }
 
@@ -165,18 +178,19 @@ describe("every value from providers.dev, for the entry the gateway names", () =
 		expect(old.cost).toEqual({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0 });
 		expect(old.contextWindow).toBe(100_000);
 		expect(old.maxTokens).toBe(16_000);
-		// Where neither the entry nor the listing states it: unknown, 0.
+		// Where neither the entry nor the listing states it: unknown, left out (Pi then sends no output limit).
 		const data = exampleDataset();
 		data.listings = data.listings.filter((one) => one.provider !== "acme-plan");
-		expect((await load({ data })).models["acme-old"]!.maxTokens).toBe(0);
+		expect((await load({ data })).models["acme-old"]).not.toHaveProperty("maxTokens");
 	});
 
-	it("a model no answer has named: every value unknown (0), whatever the gateway lists for it", async () => {
+	it("a model no answer has named: every value unknown, whatever the gateway lists for it", async () => {
 		const { models } = await load();
 		const unnamed = models.unnamed!;
 		expect(unnamed.cost).toEqual({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0 });
 		expect(unnamed.contextWindow).toBe(0);
-		expect(unnamed.maxTokens).toBe(0);
+		expect(unnamed).not.toHaveProperty("maxTokens");
+		expect(unnamed).not.toHaveProperty("serviceTiers");
 		expect(unnamed.reasoning).toBe(false);
 		expect(unnamed.thinkingLevelMap).toBeUndefined();
 		expect(unnamed.input).toEqual(["text"]);
@@ -208,7 +222,7 @@ describe("every value from providers.dev, for the entry the gateway names", () =
 		for (const model of Object.values(models)) {
 			expect(model.cost).toEqual({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0 });
 			expect(model.contextWindow).toBe(0);
-			expect(model.maxTokens).toBe(0);
+			expect(model).not.toHaveProperty("maxTokens");
 		}
 	});
 
@@ -222,16 +236,46 @@ describe("every value from providers.dev, for the entry the gateway names", () =
 });
 
 describe("Fast and Ultra Fast: each tier's own published price", () => {
-	it("Fast (priority): the tier's rates as published; Ultra Fast, which acme/acme-fast publishes none for: 0, never Fast's", async () => {
+	it("Fast (priority): the tier's rates as published; Ultra Fast, a tier acme/acme-fast's control does not offer: not sent", async () => {
 		const standard = (await load()).models["acme-fast"]!;
 		const fast = (await load({ fast: true })).models["acme-fast"]!;
 		const ultra = (await load({ fast: "ultrafast" })).models["acme-fast"]!;
+		expect(standard.serviceTiers).toEqual(["priority"]);
 		expect(fast.cost).toEqual({ input: 4, output: 20, cacheRead: 0.4, cacheWrite: 5 });
+		// No ultrafast option in the entry's service_tier control: no tier is sent, so the price is the standard one.
+		expect(ultra.cost).toEqual(standard.cost);
+		// Each saved model holds every tier it offers: a change of mode reprices it without a load.
+		expect(applyFastMode({ ...emptyList(), models: [standard] }, true).models[0]!.cost).toEqual(fast.cost);
+		expect(applyFastMode({ ...emptyList(), models: [fast] }, false).models[0]!.cost).toEqual(standard.cost);
+	});
+
+	it("a tier the entry offers and publishes no price for: offered, counted 0, and marked price unknown", async () => {
+		const data = exampleDataset();
+		const summary = data.summaries.find((one) => one.ref === "acme/acme-fast")!;
+		const control = summary.request_controls.items.find((item: any) => item.id === "service_tier");
+		control.options = [...control.options, { value: "ultrafast", attributes: null, settings: null, when: null }];
+		const ultra = (await load({ fast: "ultrafast", data })).models["acme-fast"]!;
+		expect(ultra.serviceTiers).toEqual(["priority", "ultrafast"]);
+		expect(ultra.tierCosts?.ultrafast).toBeNull();
 		expect(ultra.cost).toEqual({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0 });
-		// Each saved model holds every tier: a change of mode reprices it without a load.
-		expect(applyFastMode({ ...emptyList(), models: [standard] }, "ultrafast").models[0]!.cost).toEqual(ultra.cost);
-		expect(applyFastMode({ ...emptyList(), models: [ultra] }, false).models[0]!.cost).toEqual(standard.cost);
-		expect(applyFastMode({ ...emptyList(), models: [ultra] }, true).models[0]!.cost).toEqual(fast.cost);
+		expect(tierPricePublished(ultra, "ultrafast")).toBe(false);
+		expect(tierPricePublished(ultra, "priority")).toBe(true);
+		const controller = new FastModeController("ultrafast");
+		controller.setServiceTiers([ultra]);
+		expect(controller.getServiceTierFor("acme-fast")).toBe("ultrafast");
+		expect(controller.isTierPriceUnknown("acme-fast", "ultrafast")).toBe(true);
+		expect(controller.isTierPriceUnknown("acme-fast", "priority")).toBe(false);
+	});
+
+	it("the tier a model may be sent with is its entry's, not the gateway's list", async () => {
+		const { models } = await load({ fast: true });
+		// acme-large: the gateway lists no tier and its entry offers none; acme-fast: the gateway lists priority, and so
+		// does its entry. A gateway's service_tiers alone offers nothing.
+		const controller = new FastModeController(true);
+		controller.setServiceTiers(Object.values(models));
+		expect(controller.getServiceTierFor("acme-fast")).toBe("priority");
+		expect(controller.getServiceTierFor("acme-large")).toBeUndefined();
+		expect(controller.getServiceTierFor("unnamed")).toBeUndefined();
 	});
 
 	it("a model sent with no tier keeps its price in every mode", async () => {
@@ -325,37 +369,108 @@ describe("registeredValues, the function providers.dev's check calls", () => {
 	});
 });
 
-describe("providers.dev's answers, kept a day", () => {
-	it("are asked once per provider named, by provider and never by model, and read from disk within a day", async () => {
+describe("providers.dev's answers, kept a day, asked again with If-None-Match", () => {
+	const path = (url: string) => url.replace("https://providers.dev/api/v1", "");
+	const NAMED = ["acme-plan/acme-large", "acme-plan/acme-old", "acme/acme-fast", "acme/acme-large", "acme/acme-small"];
+
+	it("asks by provider, and for each named entry in full; never by a model to look up; from disk within a day", async () => {
 		const agentDir = mkdtempSync(join(tmpdir(), "pi-provimux-data-"));
 		const first = await load({ agentDir });
-		expect(first.asked.map((url) => url.replace("https://providers.dev/api/v1", "")).sort()).toEqual([
-			"/entries?provider=acme,acme-plan&limit=200&offset=0",
-			"/listings/acme",
-			"/listings/acme-plan",
-			"/meta",
-		]);
+		expect(first.asked.map(path).sort()).toEqual(
+			[
+				"/meta",
+				"/entries?provider=acme&limit=200&offset=0",
+				"/entries?provider=acme-plan&limit=200&offset=0",
+				"/listings/acme",
+				"/listings/acme-plan",
+				...NAMED.map((ref) => `/entries/${ref}`),
+			].sort(),
+		);
 		expect(readdirSync(join(agentDir, "tmp"))).toEqual(["providers-dev-data.json"]);
 		const held = JSON.parse(readFileSync(join(agentDir, "tmp", "providers-dev-data.json"), "utf8"));
-		expect(held.meta.dataset_version).toBe("example000000001");
+		expect(held.meta.data.dataset_version).toBe("example000000001");
+		expect(held.meta.etag).toMatch(/^".+"$/);
 		const second = await load({ agentDir });
 		expect(second.asked).toEqual([]);
 		expect(second.models["acme-large"]!.contextWindow).toBe(400_000);
-		// A day later: asked again.
+	});
+
+	it("a day later: every answer asked again with its ETag; a 304 keeps what is held", async () => {
+		const agentDir = mkdtempSync(join(tmpdir(), "pi-provimux-data-"));
+		await load({ agentDir });
 		vi.setSystemTime(new Date("2027-01-11T06:00:01.000Z"));
-		const third = await load({ agentDir });
-		expect(third.asked.length).toBeGreaterThan(0);
+		const later = await load({ agentDir });
+		expect(later.asked.length).toBeGreaterThan(0);
+		expect(later.asked.every((url) => url.endsWith(" (If-None-Match)"))).toBe(true);
+		expect(later.models["acme-large"]!.contextWindow).toBe(400_000);
+		// Read again now: within the next day, nothing is asked.
+		expect((await load({ agentDir })).asked).toEqual([]);
+	});
+
+	it("a changed answer replaces what is held; another dataset asks every answer again", async () => {
+		const agentDir = mkdtempSync(join(tmpdir(), "pi-provimux-data-"));
+		await load({ agentDir });
+		vi.setSystemTime(new Date("2027-01-11T06:00:01.000Z"));
+		const data = exampleDataset();
+		data.meta = { ...(data.meta as object), dataset_version: "example000000002" };
+		data.summaries.find((one) => one.ref === "acme/acme-large")!.safe.input_window.value = 500_000;
+		const changed = await load({ agentDir, data });
+		expect(changed.models["acme-large"]!.contextWindow).toBe(500_000);
+		const held = JSON.parse(readFileSync(join(agentDir, "tmp", "providers-dev-data.json"), "utf8"));
+		expect(held.meta.data.dataset_version).toBe("example000000002");
 	});
 
 	it("providers.dev not answering: the copy on disk, however old; none held: unknown", async () => {
 		const agentDir = mkdtempSync(join(tmpdir(), "pi-provimux-data-"));
 		await load({ agentDir });
 		vi.setSystemTime(new Date("2027-03-01T00:00:00.000Z"));
-		const failing = exampleDataset();
-		failing.meta = null;
-		const { models } = await load({ agentDir, data: failing });
+		const { models } = await load({ agentDir, unreachable: true });
 		expect(models["acme-large"]!.contextWindow).toBe(400_000);
-		const empty = await load({ agentDir: mkdtempSync(join(tmpdir(), "pi-provimux-data-")), data: failing });
+		const empty = await load({ agentDir: mkdtempSync(join(tmpdir(), "pi-provimux-data-")), unreachable: true });
 		expect(empty.models["acme-large"]!.contextWindow).toBe(0);
+	});
+});
+
+describe("the effort switch and the default effort, from the entry in full", () => {
+	/** acme/acme-large in full, as `/api/v1/entries/acme/acme-large` gives it. */
+	const full = (capabilities: Record<string, unknown>, api: Record<string, unknown> = {}) => ({
+		"acme/acme-large": { id: "acme-large", capabilities, api },
+	});
+
+	it("effort_updates and reasoning.default of the entry: Pi's switch and the effort of a request that names none", async () => {
+		const data = {
+			...exampleDataset(),
+			full: full({
+				effort_updates: true,
+				reasoning: { supported: true, default: { type: "effort", value: "high" } },
+			}),
+		};
+		const large = (await load({ data })).models["acme-large"]!;
+		expect(large.compat).toEqual({ supportsMidConvoEffort: true });
+		expect(large.reasoningDefault).toBe("high");
+	});
+
+	it("the format's own capabilities first (api.responses), then the entry's", async () => {
+		const data = {
+			...exampleDataset(),
+			full: full(
+				{ effort_updates: true, reasoning: { default: { type: "effort", value: "high" } } },
+				{ responses: { capabilities: { effort_updates: false, reasoning: { default: { value: "low" } } } } },
+			),
+		};
+		const large = (await load({ data })).models["acme-large"]!;
+		expect(large.compat).toEqual({ supportsMidConvoEffort: false });
+		expect(large.reasoningDefault).toBe("low");
+	});
+
+	it("not published: unknown, Pi's own behaviour (no switch, no default), and the model is named for the log", async () => {
+		const loaded = await load();
+		const large = loaded.models["acme-large"]!;
+		expect(large).not.toHaveProperty("compat");
+		expect(large).not.toHaveProperty("reasoningDefault");
+		expect(loaded.effortUnknown).toContain("acme-large");
+		// A budget, not an effort, is no default effort.
+		const budget = { ...exampleDataset(), full: full({ reasoning: { default: { type: "budget", value: "1024" } } }) };
+		expect((await load({ data: budget })).models["acme-large"]).not.toHaveProperty("reasoningDefault");
 	});
 });

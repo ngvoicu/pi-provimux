@@ -21,7 +21,13 @@ describe("providers.dev's worked examples", () => {
 	for (const example of EXAMPLES.examples.filter((one) => one.route.kind === "provimux")) {
 		it(`${example.id}: what pi-provimux registers is the published values`, () => {
 			const { values } = example;
-			expect(registeredValues(EXAMPLES.dataset, example.route, example.situation)).toEqual({
+			const {
+				service_tiers: _t,
+				effort_updates: _e,
+				default_effort: _d,
+				...read
+			} = registeredValues(EXAMPLES.dataset, example.route, example.situation);
+			expect(read).toEqual({
 				entries: values.entries,
 				access: values.access,
 				billing: values.billing,

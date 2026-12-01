@@ -105,7 +105,7 @@ describe("what /fast and /ultrafast say", () => {
 		const notify = vi.fn();
 		await commands.get("fast")?.handler("", { ui: { notify } } as unknown as ExtensionCommandContext);
 		expect(notify).toHaveBeenLastCalledWith(
-			"Fast mode is on, saved for later starts, but no model is selected. It applies to the Provimux models whose server entry lists a service tier, except those sent in Claude's own format. Type /fast again to turn it off.",
+			"Fast mode is on, saved for later starts, but no model is selected. It applies to the Provimux models whose providers.dev entry offers that service tier, except those sent in Claude's own format. Type /fast again to turn it off.",
 			"warning",
 		);
 	});

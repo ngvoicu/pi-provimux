@@ -26,6 +26,7 @@ import {
 	type ExtensionAPI,
 	SessionManager,
 	SettingsManager,
+	shouldCompact,
 } from "@earendil-works/pi-coding-agent";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { ANSWERED_STATUS_KEY } from "../extensions/answered-footer.ts";
@@ -494,6 +495,8 @@ interface StartOptions {
 	afterSeed?: () => void;
 	/** The footer switch in provimux.json; absent: not set. */
 	answered?: boolean;
+	/** Pi's compaction settings (a small keepRecentTokens makes a short session one Pi can compact). */
+	compaction?: { keepRecentTokens?: number; reserveTokens?: number };
 }
 
 /** A UI for the session: the footer's "answered" status is recorded, everything else does nothing. */
@@ -559,7 +562,10 @@ async function startPi(options: StartOptions = {}): Promise<Harness> {
 	let routesTold = false;
 	let captured: SimpleStreamOptions | undefined;
 	// One provider retry (an HTTP 429 is tried again); no agent-level retry: a failed turn stays failed.
-	const settingsManager = SettingsManager.inMemory({ retry: { provider: { maxRetries: 1 } } });
+	const settingsManager = SettingsManager.inMemory({
+		retry: { provider: { maxRetries: 1 } },
+		...(options.compaction ? { compaction: { enabled: true, ...options.compaction } } : {}),
+	});
 	settingsManager.setRetryEnabled(false);
 	settingsManager.setCacheWarmingMode(options.warm ? "streaming" : "off");
 	if (options.transport) settingsManager.setTransport(options.transport);
@@ -1413,7 +1419,8 @@ describe("the footer only ever shows the route that produced the answer the user
 		};
 		const pi = await startPi({ ask: false, transport: "sse" });
 		try {
-			expect(pi.model(CLAUDE)).toMatchObject({ contextWindow: 0, maxTokens: 0, cost: { input: 0 } });
+			expect(pi.model(CLAUDE)).toMatchObject({ contextWindow: 0, cost: { input: 0 } });
+			expect(pi.model(CLAUDE).maxTokens).toBeUndefined();
 			// The server records the answer: its list now names the entry, and the answer names it.
 			listing = DEFAULT_LISTING;
 			await turn(pi, CLAUDE, "firstanswer", { headers: login("claude") });
@@ -1421,6 +1428,34 @@ describe("the footer only ever shows the route that produced the answer the user
 			await until("the model registered again", () => pi.model(CLAUDE).contextWindow === 400_000);
 			expect(pi.model(CLAUDE)).toMatchObject({ maxTokens: 64_000, cost: { input: 2, output: 10 } });
 		} finally {
+			await pi.dispose();
+		}
+	});
+
+	it("a window that is unknown (0, Pi's own mark) brings no compaction after each answer; a known one is compacted as Pi does", async () => {
+		// Pi 1.6.0 and 1.7.0, _checkCompaction after an answer: shouldCompact(tokens, window, settings), which with a
+		// window of 0 is tokens > -reserve, true after every answer.
+		expect(shouldCompact(4, 0, { enabled: true, reserveTokens: 16_384, keepRecentTokens: 20_000 })).toBe(true);
+		// The accounts name nothing: CLAUDE's window is unknown. A session Pi can compact (keepRecentTokens 1).
+		listing = { claude: [{ provider: "claude", kind: "oauth", priority: 0 }], codex: DEFAULT_LISTING.codex };
+		const pi = await startPi({ ask: false, transport: "sse", compaction: { keepRecentTokens: 1 } });
+		const compactions: Array<{ type: string; reason?: string; aborted?: boolean }> = [];
+		const stop = pi.session.subscribe((event) => {
+			if (event.type === "compaction_start" || event.type === "compaction_end") compactions.push(event as never);
+		});
+		try {
+			expect(pi.model(CLAUDE).contextWindow).toBe(0);
+			for (const marker of ["one", "two", "three"]) await turn(pi, CLAUDE, marker, { headers: {} });
+			// Pi starts a threshold compaction after the answers (window 0), and each is cancelled before any summary is
+			// asked for; none is written.
+			expect(compactions.some((one) => one.type === "compaction_start")).toBe(true);
+			expect(compactions.filter((one) => one.type === "compaction_end").every((one) => one.aborted === true)).toBe(
+				true,
+			);
+			expect(compactions.every((one) => one.reason === undefined || one.reason === "threshold")).toBe(true);
+			expect(pi.session.sessionManager.getBranch().some((entry) => entry.type === "compaction")).toBe(false);
+		} finally {
+			stop();
 			await pi.dispose();
 		}
 	});

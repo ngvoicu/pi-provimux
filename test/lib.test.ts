@@ -28,9 +28,9 @@ import {
 	resolveIdentity,
 	saveConfigFile,
 	supportsFastServiceTier,
-	supportsReasoningEffortUpdates,
 	toPiModel,
 	UNKNOWN_VALUES,
+	UNKNOWN_WINDOW,
 	ZERO_COST,
 } from "../extensions/lib.ts";
 import type { RegisteredValues } from "../extensions/registered.ts";
@@ -187,32 +187,34 @@ describe("model mapping helpers", () => {
 		});
 	});
 
-	it("unknown is 0: no default window or output limit stands in, and the gateway's are not read", () => {
+	it("unknown stays unknown: the window is 0 (Pi's own mark), the output limit is left out; the gateway's are not read", () => {
 		const model = toPiModel({ id: "m1", context_window: 400000, max_tokens: 128000 });
-		expect(model?.contextWindow).toBe(0);
-		expect(model?.maxTokens).toBe(0);
+		expect(model?.contextWindow).toBe(UNKNOWN_WINDOW);
+		expect(UNKNOWN_WINDOW).toBe(0);
+		expect(model).not.toHaveProperty("maxTokens");
 		expect(model?.cost).toEqual({ ...ZERO_COST });
 		expect(model?.reasoning).toBe(false);
 		expect(model?.input).toEqual(["text"]);
 	});
 
-	it("maps supports_reasoning_effort_updates to compat.supportsMidConvoEffort, for a model with levels", () => {
-		expect(supportsReasoningEffortUpdates({ supports_reasoning_effort_updates: true })).toBe(true);
-		expect(supportsReasoningEffortUpdates({ supports_reasoning_effort_updates: false })).toBe(false);
-		expect(supportsReasoningEffortUpdates({})).toBe(false);
-		const levels = values({ reasoning_levels: ["high"] });
+	it("compat.supportsMidConvoEffort is providers.dev's effort_updates; unknown: Pi's own (no switch); the gateway's flag is not read", () => {
+		const levels = (effort_updates: boolean | null) => values({ reasoning_levels: ["high"], effort_updates });
+		expect(toPiModel({ slug: "gpt-6-sol" }, levels(true))?.compat).toEqual({ supportsMidConvoEffort: true });
+		expect(toPiModel({ slug: "gpt-6-sol" }, levels(false))?.compat).toEqual({ supportsMidConvoEffort: false });
+		expect(
+			toPiModel({ slug: "gpt-6-sol", supports_reasoning_effort_updates: true }, levels(null))?.compat,
+		).toBeUndefined();
+		// A model with no levels has no switch.
+		expect(toPiModel({ slug: "plain-model" }, values({ effort_updates: true }))?.compat).toBeUndefined();
+	});
 
-		const capable = toPiModel({ slug: "gpt-6-sol", supports_reasoning_effort_updates: true }, levels);
-		expect(capable?.compat).toEqual({ supportsMidConvoEffort: true });
-
-		const flagged = toPiModel({ slug: "gpt-5.6-sol", supports_reasoning_effort_updates: false }, levels);
-		expect(flagged?.compat).toBeUndefined();
-
-		const unflagged = toPiModel({ slug: "gpt-5.5" }, levels);
-		expect(unflagged?.compat).toBeUndefined();
-
-		const nonReasoning = toPiModel({ slug: "plain-model", supports_reasoning_effort_updates: true });
-		expect(nonReasoning?.compat).toBeUndefined();
+	it("the default effort is providers.dev's, on a model with levels; unknown: left out", () => {
+		expect(
+			toPiModel({ slug: "m" }, values({ reasoning_levels: ["low", "high"], default_effort: "high" }))
+				?.reasoningDefault,
+		).toBe("high");
+		expect(toPiModel({ slug: "m" }, values({ reasoning_levels: ["low"] }))).not.toHaveProperty("reasoningDefault");
+		expect(toPiModel({ slug: "m" }, values({ default_effort: "high" }))).not.toHaveProperty("reasoningDefault");
 	});
 
 	it("skips hide visibility and missing ids", () => {

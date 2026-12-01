@@ -477,12 +477,13 @@ describe("8. Fast pricing offline", () => {
 		await providerExtension(mock.pi);
 		expect(sent).toEqual([]);
 		expect(mock.lastCosts()).toEqual([expected]);
-		// Ultra Fast: the price providers.dev publishes for that tier (none here: 0), never Fast's.
+		// Ultra Fast: openai/gpt-x's service_tier control offers no ultrafast, so no tier is sent: the standard price,
+		// never Fast's.
 		delete process.env.PROVIMUX_FAST;
 		saveConfigFile(agentDir, { fast: "ultrafast" });
 		const ultra = piMock();
 		await providerExtension(ultra.pi);
-		expect(ultra.lastCosts()[0]?.input).toBe(0);
+		expect(ultra.lastCosts()[0]?.input).toBe(2);
 	});
 });
 
