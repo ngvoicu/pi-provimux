@@ -63,6 +63,10 @@ What you will see:
 - **An answer is settled from the data already held, at once.** No providers.dev request is made while an answer
   ends, so an unreachable providers.dev no longer holds an answer for 30 seconds. An answer naming an entry the held
   data does not have is counted 0, and the footer says "price unknown"; it is not recorded again later.
+- **`model-upstreams` tells each model's accounts,** with what the server expects for each (`expected`) and adds
+  to its requests (`adds`, e.g. the 1-hour cache on a Claude login), as Provimux's contract 2 states them. Another
+  extension, such as pi-cache-keeper, can then know the entry before a first answer, and the hour Provimux adds
+  before an answer's cache write.
 - **`/login` loads as the start does.** After a fresh `/login`, an alias's first answer brings its entry's values,
   and a dated price change takes effect at its instant, as after a start with a configured server.
 - **Fast is not sent where an account's support is unknown.** When an account that may answer a model names no

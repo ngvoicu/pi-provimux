@@ -798,13 +798,23 @@ each entry up on providers.dev. [pi-cache-keeper](https://github.com/ngvoicu/pi-
   this adds no request; the model list itself is always loaded that way, for the entries, the names and the Claude Messages
   format. The answer belongs to the session that asked: when it ends (quit, `/reload`, another session) before the
   list arrives, the lookup is aborted and nothing is said.
-- **`model-upstreams`**: `{ provider, models: { [modelId]: { upstreams, fallbacks? } } }`, the answer, again after
+- **`model-upstreams`**: `{ provider, models: { [modelId]: { upstreams, fallbacks?, accounts? } } }`, the answer, again after
   `/provimux-refresh`, and again when a list read brought by an answer names other entries. `upstreams` are the
   entries the accounts the server tries first named (several: it is not known which), `fallbacks` those of the
   accounts that may answer when those fail or cool down. The server uses the highest priority that is free and picks
   among the accounts sharing it (round-robin by default; with no priority set, all share 0), so `upstreams` are those
   of the accounts at the highest priority. An account at the top that named no entry makes `upstreams` empty: not
   known. A server that lists no accounts (plain CLIProxyAPI) gives every model `upstreams: []`.
+  `accounts` is every account the server lists for the model, in the order it lists them, as Provimux's contract 2
+  states each (`/v1/models?include=entries`): `{ account?, subscription, answered, expected, adds }`. `account` is
+  Provimux's marker of the account (absent where the row has none); `subscription` is `true` for a login (`oauth`),
+  `false` for an API key; `answered` the entries its recorded answers named, newest first; `expected` the entry the
+  server expects for the model on that account, `null` where its routing leaves a choice; `adds` what the server adds
+  to a request on that account, by providers.dev control id, such as `{ "cache.retention": "1h" }` on a Claude login
+  (`{}`: nothing). A server that serves contract 1 only gives `expected: null` and `adds: {}`; one that lists no
+  accounts gives no `accounts`. They are told as given, with no value worked out from them: a reader takes the
+  entries an account names (its `answered`, else its `expected`) and reads them on providers.dev, and `adds` gives
+  the cache lifetime a request carries before its first answer.
 - **`model-upstreams:answered-entry`** (Provimux): `{ provider, model, entry, account? }`, told just before an
   answer's `model-upstreams:answered`. `entry` is the entry the answer named (`null` where it named its account but no
   entry); `account` is Provimux's marker of the account that answered.
@@ -827,6 +837,9 @@ each entry up on providers.dev. [pi-cache-keeper](https://github.com/ngvoicu/pi-
 - **An attempt tried again** (a Codex WebSocket replay after the gateway lost the previous response, an HTTP retry):
   `model-upstreams:answered` is told for each attempt that names its route, so the last one told is the attempt that
   answered, as the footer shows.
+
+The events carry no version field. Their shape only grows: keys are added, none is removed or changes meaning
+(`accounts` is the latest addition).
 
 An upstream is `{ provider, model, subscription?, entry }`: `entry` is the providers.dev entry as the server named it
 (`<provider>/<model>`), `provider` and `model` are that entry split at its first slash, and `subscription` is `true`

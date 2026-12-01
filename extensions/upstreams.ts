@@ -11,10 +11,11 @@
  * values for the entries named):
  *
  * - `model-upstreams:request` (sent by an extension that wants them): the gateway is asked, and the answer follows.
- * - `model-upstreams`: `{ provider, models: { [id]: { upstreams, fallbacks? } } }`, after a request and, once one came,
- *   after `/provimux-refresh` and after a list read that names other entries. `upstreams` are the entries the accounts
- *   the gateway tries first named (several: not known which), `fallbacks` those of the accounts that may answer when
- *   those fail. An account that named no entry makes its model's `upstreams` empty: not known.
+ * - `model-upstreams`: `{ provider, models: { [id]: { upstreams, fallbacks?, accounts? } } }`, after a request and, once
+ *   one came, after `/provimux-refresh` and after a list read that names other entries. `upstreams` are the entries the
+ *   accounts the gateway tries first named (several: not known which), `fallbacks` those of the accounts that may answer
+ *   when those fail. An account that named no entry makes its model's `upstreams` empty: not known. `accounts` is every
+ *   account listed, in order, with what contract 2 states for it: `answered`, `expected` (null) and `adds` ({}).
  * - `model-upstreams:answered`: `{ provider, model, upstreams }`, once per answer, while the request is out: the entry
  *   the answer named. Over HTTP and SSE only the response headers count; over the Codex WebSocket, which has no headers
  *   per turn, only the fields the gateway puts on response.created. An answer that names no entry, from a gateway that
@@ -74,9 +75,45 @@ export interface Upstream {
 	entry?: string;
 }
 
+/** One account the gateway lists for a model, as Provimux's contract 2 states it, in the order the gateway lists them. */
+export interface AccountRow {
+	/** Provimux's marker of the account, as an answer's `X-Provimux-Account` names it; absent where none is listed. */
+	account?: string;
+	/** A subscription login (`oauth`): true; an API key: false. */
+	subscription: boolean;
+	/** The providers.dev entries its recorded answers named, newest first. */
+	answered: string[];
+	/** The entry the gateway expects for the model on this account; null where its routing leaves a choice. */
+	expected: string | null;
+	/** What the gateway adds to a request on this account, by providers.dev control id: `{ "cache.retention": "1h" }`. */
+	adds: Record<string, string>;
+}
+
 export interface Route {
 	upstreams: Upstream[];
 	fallbacks?: Upstream[];
+}
+
+/** A model as `model-upstreams` tells it: its route, and every account the gateway lists for it (absent: none listed). */
+export interface ToldModel extends Route {
+	accounts?: AccountRow[];
+}
+
+/** A model's route with its accounts' rows, for the `model-upstreams` event. */
+export function toldModel(modelId: string, listed: ModelAccounts): ToldModel {
+	const accounts = own(listed.accounts, modelId) ?? [];
+	return { ...routeOf(modelId, listed), ...(accounts.length > 0 ? { accounts: accounts.map(accountRow) } : {}) };
+}
+
+/** An account as the event tells it: `expected` and `adds` exactly as the gateway gives them (null and {} if not). */
+export function accountRow(account: Account): AccountRow {
+	return {
+		...(account.account ? { account: account.account } : {}),
+		subscription: account.kind !== "apikey",
+		answered: [...(account.answered ?? [])],
+		expected: account.expected ?? null,
+		adds: { ...(account.adds ?? {}) },
+	};
 }
 
 export interface ModelAccounts {
@@ -617,7 +654,7 @@ export class UpstreamsAnnouncer {
 		this.listed = listed;
 		const ids = new Set([...Object.keys(listed.owners), ...Object.keys(listed.accounts)]);
 		// fromEntries: a model called `__proto__` is an entry, not the object's prototype.
-		const models: Record<string, Route> = Object.fromEntries([...ids].map((id) => [id, routeOf(id, listed)]));
+		const models: Record<string, ToldModel> = Object.fromEntries([...ids].map((id) => [id, toldModel(id, listed)]));
 		const text = JSON.stringify(models);
 		if (text === this.told) return;
 		this.told = text;

@@ -335,7 +335,16 @@ describe("the events", () => {
 		const told = emitted.find(([channel]) => channel === UPSTREAMS_EVENT)?.[1] as Record<string, unknown>;
 		expect(told).toEqual({
 			provider: "provimux",
-			models: { "claude-fable-5-2": { upstreams: [LOGIN], fallbacks: [KEY] } },
+			models: {
+				"claude-fable-5-2": {
+					upstreams: [LOGIN],
+					fallbacks: [KEY],
+					accounts: [
+						{ subscription: true, answered: [LOGIN_ENTRY], expected: null, adds: {} },
+						{ subscription: false, answered: [OPENROUTER], expected: null, adds: {} },
+					],
+				},
+			},
 		});
 	});
 
@@ -422,7 +431,11 @@ describe("the events", () => {
 			fake.emitted
 				.filter(([channel]) => channel === UPSTREAMS_EVENT)
 				.map(([, data]) => (data as { models: Record<string, unknown> }).models["claude-fable-5-2"]);
-		expect(told()).toEqual([{ upstreams: [LOGIN] }]);
+		const rows = (login: string[], key: string[]) => [
+			{ subscription: true, answered: login, expected: null, adds: {} },
+			{ subscription: false, answered: key, expected: null, adds: {} },
+		];
+		expect(told()).toEqual([{ upstreams: [LOGIN], accounts: rows([LOGIN_ENTRY], []) }]);
 		// The API key now first on the gateway, and its entry new.
 		reader.mockResolvedValue(listed(0, [LOGIN_ENTRY], [OPENROUTER]));
 		fake.respond({
@@ -433,7 +446,7 @@ describe("the events", () => {
 			"X-Provimux-Entry": OPENROUTER,
 		});
 		await vi.waitFor(() => expect(told()).toHaveLength(2));
-		expect(told()[1]).toEqual({ upstreams: [KEY], fallbacks: [LOGIN] });
+		expect(told()[1]).toEqual({ upstreams: [KEY], fallbacks: [LOGIN], accounts: rows([LOGIN_ENTRY], [OPENROUTER]) });
 		// A read whose routes are those told says nothing.
 		gateway.forgetReads();
 		await gateway.read("http://gw/v1/models", "k");
