@@ -7,9 +7,9 @@
  * turn's response.created), read by the gateway from the request it really sent. Those entries are how this extension
  * reaches providers.dev's values (registered.ts). Nothing here guesses an entry from a model's name or an account's kind.
  *
- * An answer that names an entry the list held does not name for its model brings one more read of the list, once per
- * entry, so that the model's values are read for it (index.ts registers the models again when a read names new
- * entries). A read that failed is tried again by the next such answer.
+ * An answer that names an entry the list held does not name for its model and account brings one more read of the list,
+ * once per model, account and entry, so that the model's values are read for it (index.ts registers the models again
+ * when a read names other entries for a model). A read that failed is tried again by the next such answer.
  */
 import type { Account } from "./sources.ts";
 
@@ -57,6 +57,30 @@ export type SourcesReader = (
 	timeoutMs: number,
 	signal: AbortSignal | undefined,
 ) => Promise<ListedSources>;
+
+/**
+ * What a list names, by model and account: `<model>\n<account marker>\n<entry>` for each entry an account's answers
+ * named or the gateway expects for it. A model's first answer as an entry another model already named is a change here.
+ */
+export function namedByModel(sources: ListedSources | undefined): Set<string> {
+	const named = new Set<string>();
+	for (const [model, accounts] of sources?.accounts ?? []) {
+		for (const account of accounts) {
+			for (const entry of [...(account.answered ?? []), ...(account.expected ? [account.expected] : [])])
+				named.add(`${model}\n${account.account ?? ""}\n${entry}`);
+		}
+	}
+	return named;
+}
+
+/** Whether the list names this entry for this model, on the account of this marker where one is given. */
+function namesFor(sources: ListedSources | undefined, entry: string, model: string, account?: string): boolean {
+	return (sources?.accounts.get(model) ?? []).some(
+		(row) =>
+			(account === undefined || row.account === undefined || row.account === account) &&
+			((row.answered ?? []).includes(entry) || row.expected === entry),
+	);
+}
 
 /** Every entry a list names, for any model and account. */
 export function entriesNamed(sources: ListedSources | undefined): Set<string> {
@@ -142,20 +166,22 @@ export class GatewayList {
 	}
 
 	/**
-	 * An answer named this entry: where the list last read names it for no account, the list is read once more, once per
-	 * entry. A read that failed counts as not done: the next such answer reads again.
+	 * An answer to `model` named this entry, from the account of this marker: where the list last read does not name it
+	 * for that model and account, the list is read once more, once per model, account and entry. Another model's naming
+	 * the same entry counts for nothing here. A read that failed counts as not done: the next such answer reads again.
 	 */
-	noteAnswer(entry: string): void {
+	noteAnswer(entry: string, model: string, account?: string): void {
 		this.namesEntries = true;
-		if (entriesNamed(this.latest).has(entry)) return;
-		if (this.readFor.has(entry)) return;
-		this.readFor.add(entry);
+		if (namesFor(this.latest, entry, model, account)) return;
+		const key = `${model}\n${account ?? ""}\n${entry}`;
+		if (this.readFor.has(key)) return;
+		this.readFor.add(key);
 		const connection = this.connection();
 		if (!connection) {
-			this.readFor.delete(entry);
+			this.readFor.delete(key);
 			return;
 		}
-		const failed = () => this.readFor.delete(entry);
+		const failed = () => this.readFor.delete(key);
 		void this.read(connection.plainModelsUrl, connection.apiKey).then((sources) => {
 			if (!sources.read) failed();
 		}, failed);

@@ -1,13 +1,14 @@
 /**
  * The credentials that serve a CLIProxyAPI model, and how to say them in a few words.
  *
- * Through CLIProxyAPI pi sees one provider, so a model list says nothing about where a model comes from. A CLIProxyAPI
- * that lists its credentials (`/v1/models?include=accounts`) names, per model, each credential's provider, its kind
- * (a subscription login or an API key), its priority and, for an API key, the host it is sent to. Everything here is
- * read from that list: nothing is guessed from a model's id or owner.
+ * Through CLIProxyAPI pi sees one provider, so a model list says nothing about where a model comes from. A gateway that
+ * lists its credentials names, per model, each credential's provider, its kind (a subscription login or an API key), its
+ * priority and, for an API key, the host it is sent to: Provimux in its contract 2 (`/v1/models?include=entries`), with
+ * each account's marker, the entries its answers named, the entry it expects and what it adds; a CLIProxyAPI that knows
+ * `include=accounts` without those. Everything here is read from that list: nothing is guessed from a model's id or owner.
  */
 
-/** A credential that serves a model, as `/v1/models?include=accounts` lists it. */
+/** A credential that serves a model, as the gateway's list gives it. */
 export interface Account {
 	/** CLIProxyAPI's provider: claude, codex, meta, devin, antigravity, gemini, openai-compatible-<name> … */
 	provider: string;
@@ -16,6 +17,8 @@ export interface Account {
 	priority: number;
 	/** The host of an API key's base URL. */
 	host?: string;
+	/** Provimux's marker of the account (`account`), as an answer's `X-Provimux-Account` names it. */
+	account?: string;
 	/** The providers.dev entries this account's recorded answers named (Provimux's `answered`), newest first, each once. */
 	answered?: string[];
 	/** The entry the gateway states it expects for the model on this account, where its routing leaves no doubt. */
@@ -59,6 +62,7 @@ export function parseAccounts(value: unknown): Account[] {
 			kind: account.kind,
 			priority: typeof account.priority === "number" ? account.priority : 0,
 			...(typeof account.host === "string" && account.host ? { host: account.host.toLowerCase() } : {}),
+			...(typeof account.account === "string" && account.account ? { account: account.account } : {}),
 			...(answered.length > 0 ? { answered } : {}),
 			...(typeof account.expected === "string" && account.expected ? { expected: account.expected } : {}),
 			...(adds ? { adds } : {}),
@@ -165,4 +169,62 @@ export function sourceLabel(accounts: Account[]): string | undefined {
 	};
 	const label = first.map(say).join(" or ");
 	return fallbacks.length > 0 ? `${label}, fallback ${fallbacks.map(say).join(", ")}` : label;
+}
+
+/** The gateway's list with its accounts, as read: its rows, and whether it is Provimux's contract 2. */
+export interface ListedRows {
+	/** HTTP 200 with a list. */
+	read: boolean;
+	rows: unknown[];
+	/** 2: Provimux's contract 2 (`include=entries`): `expected` and `adds` on every account with a marker. */
+	contract?: 2;
+	/** The HTTP status of a list that was not read; absent where it answered 200 without a list. */
+	status?: number;
+}
+
+/**
+ * `GET /v1/models?include=entries`, Provimux's contract 2: per model and account, the entries its answers named, the entry
+ * it expects and what it adds. A gateway whose answer is not contract 2 (an older Provimux, a CLIProxyAPI) is asked
+ * `include=accounts`, which it may know; one that knows neither answers its plain list.
+ */
+export async function fetchListedRows(
+	plainModelsUrl: string,
+	apiKey: string,
+	timeoutMs: number,
+	signal?: AbortSignal,
+): Promise<ListedRows> {
+	let last: ListedRows = { read: false, rows: [] };
+	for (const include of ["entries", "accounts"] as const) {
+		const timeout = AbortSignal.timeout(timeoutMs);
+		let response: Response;
+		try {
+			response = await fetch(`${plainModelsUrl}?include=${include}`, {
+				headers: { Authorization: `Bearer ${apiKey}`, Accept: "application/json" },
+				signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+			});
+		} catch (error) {
+			// The second ask failed: the plain list the first answer gave, where it gave one.
+			if (include === "accounts" && last.read) return last;
+			throw error;
+		}
+		if (!response.ok) {
+			if (include === "accounts" && last.read) return last;
+			last = { read: false, rows: [], status: response.status };
+			continue;
+		}
+		const body: unknown = await response.json().catch(() => undefined);
+		const rows = isRecord(body) && Array.isArray(body.data) ? body.data : undefined;
+		if (!rows) {
+			if (include === "accounts" && last.read) return last;
+			// An answer with no list: not a status to report.
+			last = { read: false, rows: [] };
+			continue;
+		}
+		if (include === "entries" && (body as { contract?: unknown }).contract !== 2) {
+			last = { read: true, rows };
+			continue;
+		}
+		return { read: true, rows, ...(include === "entries" ? { contract: 2 as const } : {}) };
+	}
+	return last;
 }

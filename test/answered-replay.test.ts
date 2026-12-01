@@ -199,7 +199,16 @@ function serveHttp(req: IncomingMessage, res: ServerResponse) {
 	req.on("data", (chunk: Buffer) => chunks.push(chunk));
 	req.on("end", () => {
 		const url = new URL(req.url ?? "/", "http://fixture");
-		if (req.method === "GET" && url.pathname === "/v1/models" && url.searchParams.get("include") === "accounts") {
+		const include = url.searchParams.get("include");
+		// Plain CLIProxyAPI knows no contract 2: it answers include=entries with its plain list, and is asked accounts next.
+		if (req.method === "GET" && url.pathname === "/v1/models" && include === "entries" && listing === "plain") {
+			res.writeHead(200, { "content-type": "application/json" });
+			res.end(
+				JSON.stringify({ object: "list", data: [CLAUDE, GPT, GPT_HELPER].map((id) => ({ id, object: "model" })) }),
+			);
+			return;
+		}
+		if (req.method === "GET" && url.pathname === "/v1/models" && (include === "entries" || include === "accounts")) {
 			// The credential lookup, as the test lets it: held, or failing with a status.
 			void (async () => {
 				_listHits++;
@@ -216,6 +225,8 @@ function serveHttp(req: IncomingMessage, res: ServerResponse) {
 				res.end(
 					JSON.stringify({
 						object: "list",
+						// Provimux's contract 2 (include=entries).
+						...(include === "entries" ? { contract: 2 } : {}),
 						data: [
 							{ id: CLAUDE, object: "model", owned_by: "anthropic", ...accounts(claude) },
 							{ id: GPT, object: "model", owned_by: "openai", ...accounts(codex) },

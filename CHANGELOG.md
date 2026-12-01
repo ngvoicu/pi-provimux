@@ -48,6 +48,32 @@ What you will see:
   of 0 sent `max_output_tokens: 16`. An unknown window is still 0, which is how Pi marks one it doesn't know. The
   compaction that one check of Pi starts for it is cancelled ("Auto-compaction cancelled"). An unknown output limit is
   left out, and Pi then sends none.
+- **Fast is counted once.** Pi's Codex adapter multiplied the cost of a priority answer by its own ×2 on top of the
+  tier's published price. A Fast answer of 12 input and 3 output tokens on `gpt-6.1-sol` showed $0.000216 instead
+  of $0.000108. In the adapter copy pi-provimux loads for its models, Pi's multiplier now applies none. Ultra Fast,
+  which Pi left at ×1, was right already.
+- **Each answer is counted at the entry that answered.** Once an answer names its providers.dev entry, its cost is
+  settled at that entry's price, and its cache writes at the lifetime the answer reports (Anthropic's 5 minutes and
+  1 hour). Pi's estimate before the answer stays only for answers that name no entry. A login with a cheaper key behind
+  it no longer counts the key's answers at the login's price. Fable 5.2's 1,000 five-minute writes cost $0.010, not
+  the $0.016 of the hour that was registered. Pi records the settled cost, as it lets an extension replace an answer at
+  `message_end` before it is stored.
+- **Contract 2.** The gateway is asked `/v1/models?include=entries`, which is how Provimux serves the entry it expects
+  for an account and what it adds to a request. A model no answer has named yet then has its values, and a Claude
+  login's write is priced for the hour the gateway adds. A gateway whose answer is not contract 2 is asked
+  `include=accounts` next.
+- **An alias's first answer brings its values,** also when another model already named the same entry. The list is
+  read again per model and account, not per entry.
+- **A name with an account that names no entry has no values.** A named login with an API key that may answer and
+  names nothing no longer shows the login's window and price: nothing is known of what the key would answer with
+  (R8, as providers.dev now states it).
+- **Claude-format models offer only providers.dev's levels.** Fable 5.2 no longer offers `minimal`. No price is taken
+  from Pi's catalog, including the $5/$25 of Pi's fallback model.
+- **A dated price change takes effect at its instant.** Ultra Fast on `gpt-6.2-sol` goes from 3 to 6 times the base
+  price on 2027-03-01. That happens at the change's instant, in an open session (the models are registered again
+  then) and in a saved list read later, offline too.
+- **No two providers.dev datasets are mixed.** When a later dataset can be read only in part, the last complete set is
+  used, and Pi's log names its dataset and date.
 - **The first start after updating loads the model list from the server again.** A list saved by 105.0.12 or older
   is not used. Offline with only such a list, no models load until Pi is online once.
 
@@ -60,18 +86,22 @@ The details:
   extensions. Routes worked out from credentials, hosts, owners and Pi's catalog are gone too, and so is the match of
   Claude models to Pi's catalog by a normalised name: the id must be exact.
 - **Added:** `extensions/reading.ts`, providers.dev's reference reader (R1 to R8) with its shapes, and
-  `extensions/providers-dev.ts`. That reads `/api/v1/entries?provider=…`, `/api/v1/listings/{provider}` and
-  `/api/v1/meta` for the providers of the named entries only, and `/api/v1/entries/{provider}/{model}` for each named
-  entry in full. Each answer is kept a day at `~/.pi/agent/tmp/providers-dev-data.json` with its `ETag`. After a day
-  it is asked again with `If-None-Match`, and a 304 keeps it. Another dataset version asks every answer again. The
-  copy on disk is used when providers.dev cannot be reached.
+  `extensions/providers-dev.ts`. That reads providers.dev by provider only: `/api/v1/providers/{provider}?view=full`
+  (the summaries, and the entries in full for `effort_updates` and the default effort), `/api/v1/listings/{provider}`
+  and `/api/v1/meta`, never a model. Each answer is kept a day at `~/.pi/agent/tmp/providers-dev-data.json` (0600)
+  with its `ETag` and its dataset. After a day it is asked again with `If-None-Match`, and a 304 keeps it. Another
+  dataset version asks every answer again, and the answer of the dataset before is kept until the new one is whole.
+  The copy on disk is used when providers.dev cannot be reached.
+- **`extensions/settle.ts`:** settles each named answer's cost at `message_end`, from the entry that answered and the
+  write split it reports.
 - **`registeredValues(data, route, situation)`** (`extensions/registered.ts`) gives what pi-provimux registers for a
   route, with no side effect. The model load uses it, and providers.dev's consistency check (`npm run check:clients`)
   calls it.
-- **Which entry:** for each account the server lists for a model, in its order, the entries its answers named
-  (`answered`). Where an account has none, the entry the server says it expects (`expected`) counts, and what the
-  server says it adds to a request (`adds`) counts for the lifetime asked for. With several entries: the smallest
-  window and output limit, and the dearest entry's whole price.
+- **Which entry:** for each account the server lists for a model in contract 2 (`include=entries`), in its order, the
+  entries its answers named (`answered`). Where an account has none, the entry the server says it expects
+  (`expected`) counts, and what the server says it adds to a request (`adds`) counts for the lifetime asked for.
+  With several entries: the smallest window and output limit, and the dearest entry's whole price. An account that
+  names no entry makes every value unknown.
 - **Events for other extensions** carry entries only. In `model-upstreams` and `model-upstreams:answered`, an
   upstream is `{ provider, model, subscription?, entry }`, the entry split at its first slash. An answer with no
   entry is `upstreams: []`, whatever credential it names. `model-upstreams` no longer carries `figures`. It is told
@@ -81,12 +111,18 @@ The details:
   longer read. Pi's compat flags other than the effort switch, and the value Pi sends for each level of a
   Claude-format model, still come from Pi's catalog, for a model with that exact id.
 - **The models' fields:** `serviceTiers` (the tiers the entry offers), `tierCosts` with `null` for an offered tier with
-  no published price, `reasoningDefault` (the published default effort), and `maxTokens` left out where it is unknown.
-- **Tests:** providers.dev's 25 worked examples (`test/fixtures/reading-examples.json`) run through the reader and
+  no published price, `reasoningDefault` (the published default effort), `maxTokens` left out where it is unknown,
+  and `route` (the accounts as read), so that a saved list is priced at the instant it is used.
+- **The unknown-window guard's limit:** Pi asks extensions in the order they were loaded. Another extension's own
+  threshold compaction may start before pi-provimux cancels it (README).
+- **Tests:** providers.dev's 26 worked examples (`test/fixtures/reading-examples.json`) run through the reader and
   through `registeredValues`. Every test that loads models now reads providers.dev's answers from a fixture, with
   ETags and 304s. In a real Pi session, a model of window 0 starts threshold compactions that are all cancelled (and
   without the guard Pi compacts). Over the wire, window 0 with output limit 0 sends `max_output_tokens: 16`, while
-  the registered form sends none.
+  the registered form sends none. The review's cases each have a test: Fast's $0.000108, the login-plus-key answer's
+  $0.000006, Fable's $0.010 write, the alias replay, the unnamed fallback, Fable's levels and fallback price, the
+  Feb 28 to Mar 1 Ultra Fast change offline and in a session, the partial outage, and the data file's 0600 under
+  umask 022.
 
 ## 105.0.12
 

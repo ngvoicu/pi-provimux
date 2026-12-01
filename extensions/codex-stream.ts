@@ -149,6 +149,14 @@ export function wrapStreamForServiceTier(
 	};
 }
 
+/** Pi's tier multiplier, made a no-op: the registered price is already the tier's published one. */
+const SERVICE_TIER_PRICING_PATCH = `function applyServiceTierPricing(usage, serviceTier, model) {
+    // pi-provimux: the model's cost is providers.dev's price for the tier sent; nothing is multiplied.
+    void usage;
+    void serviceTier;
+    void model;
+}`;
+
 const EXTRACT_ACCOUNT_ID_PATCH = `function extractAccountId(token) {
     // CLIProxyAPI accepts plain API keys as well as ChatGPT JWTs.
     // Never throw: missing account id simply means no chatgpt-account-id header.
@@ -629,6 +637,20 @@ export function patchCodexSource(source: string, providerIds: string[]): string 
 	src = src.replace(
 		/const CODEX_TOOL_CALL_PROVIDERS = new Set\(\[([^\]]*)\]\);/,
 		`const CODEX_TOOL_CALL_PROVIDERS = new Set([${existing}${extras ? `, ${extras}` : ""}]);`,
+	);
+
+	// The price of a request that names a service tier is registered as providers.dev publishes it for that tier
+	// (lib.ts, tierCosts). Pi's own adapter then multiplies the cost again by its table (priority x2, x2.5 on gpt-5.5;
+	// flex x0.5; ultrafast x1), whenever the reply or the request names the tier: Fast would count twice. In this copy,
+	// which only this provider's models use, Pi's multiplier applies none.
+	if (!/function applyServiceTierPricing\(usage, serviceTier, model\) \{[\s\S]*?\n\}/.test(src)) {
+		throw new Error(
+			"openai-codex-responses source no longer defines applyServiceTierPricing(usage, serviceTier, model)",
+		);
+	}
+	src = src.replace(
+		/function applyServiceTierPricing\(usage, serviceTier, model\) \{[\s\S]*?\n\}/,
+		SERVICE_TIER_PRICING_PATCH,
 	);
 
 	// Keep assistant message api metadata aligned with the registered custom api id.

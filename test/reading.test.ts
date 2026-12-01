@@ -6,9 +6,10 @@ import { registeredValues } from "../extensions/registered.ts";
 import { EXAMPLES } from "./providers-dev-fixture.ts";
 
 describe("providers.dev's worked examples", () => {
-	it("are the copy this extension is tested against (version 1, 25 examples)", () => {
+	it("are the copy this extension is tested against (version 1, 26 examples, with an account that names none)", () => {
 		expect(EXAMPLES.version).toBe(1);
-		expect(EXAMPLES.examples.length).toBeGreaterThanOrEqual(25);
+		expect(EXAMPLES.examples.length).toBeGreaterThanOrEqual(26);
+		expect(EXAMPLES.examples.some((one) => one.id === "r8-an-account-that-names-none")).toBe(true);
 	});
 
 	for (const example of EXAMPLES.examples) {

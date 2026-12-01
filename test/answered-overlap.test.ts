@@ -247,7 +247,16 @@ function serveHttp(req: IncomingMessage, res: ServerResponse) {
 	req.on("data", (chunk: Buffer) => chunks.push(chunk));
 	req.on("end", () => {
 		const url = new URL(req.url ?? "/", "http://fixture");
-		if (req.method === "GET" && url.pathname === "/v1/models" && url.searchParams.get("include") === "accounts") {
+		const include = url.searchParams.get("include");
+		// Plain CLIProxyAPI knows no contract 2: it answers include=entries with its plain list, and is asked accounts next.
+		if (req.method === "GET" && url.pathname === "/v1/models" && include === "entries" && listing === "plain") {
+			res.writeHead(200, { "content-type": "application/json" });
+			res.end(
+				JSON.stringify({ object: "list", data: [CLAUDE, GPT, GPT_HELPER].map((id) => ({ id, object: "model" })) }),
+			);
+			return;
+		}
+		if (req.method === "GET" && url.pathname === "/v1/models" && (include === "entries" || include === "accounts")) {
 			// The credential lookup, as the test lets it: held, or failing with a status.
 			void (async () => {
 				listHits++;
@@ -264,6 +273,8 @@ function serveHttp(req: IncomingMessage, res: ServerResponse) {
 				res.end(
 					JSON.stringify({
 						object: "list",
+						// Provimux's contract 2 (include=entries).
+						...(include === "entries" ? { contract: 2 } : {}),
 						data: [
 							{ id: CLAUDE, object: "model", owned_by: "anthropic", ...accounts(claude) },
 							{ id: GPT, object: "model", owned_by: "openai", ...accounts(codex) },
@@ -1456,6 +1467,71 @@ describe("the footer only ever shows the route that produced the answer the user
 			expect(pi.session.sessionManager.getBranch().some((entry) => entry.type === "compaction")).toBe(false);
 		} finally {
 			stop();
+			await pi.dispose();
+		}
+	});
+
+	// The review's case (R8): GPT's login and key take turns, so Pi registers the dearer entry's price
+	// (openai-codex/gpt-6.1-sol, $2 in, $10 out); the key answers, as openai/gpt-6.1-sol at $1 in, $3 out. Its 3 input
+	// and 1 output tokens cost $0.000006, not the $0.000016 Pi counted before the answer.
+	it("an answer is counted at the price of the entry that answered, not the dearest candidate's", async () => {
+		const cheaper = PROVIDERS_DEV.summaries.find((one) => one.ref === "openai/gpt-6.1-sol")!;
+		const saved = structuredClone(cheaper.price_at_publication);
+		for (const rate of cheaper.price_at_publication.rates) {
+			if (rate.meter === "text.input") rate.amount = 1;
+			if (rate.meter === "text.output") rate.amount = 3;
+		}
+		try {
+			const pi = await startPi({ ask: false, transport: "sse" });
+			try {
+				expect(pi.model(GPT).cost).toMatchObject({ input: 2, output: 10 });
+				await turn(pi, GPT, "cheap", { headers: apiKey("codex") });
+				const answer = pi.session.messages.at(-1) as {
+					usage: { input: number; output: number; cost: { total: number } };
+				};
+				expect(answer.usage).toMatchObject({ input: 3, output: 1 });
+				expect(answer.usage.cost.total).toBeCloseTo((3 * 1 + 1 * 3) / 1e6, 12);
+				// What the session stored is the settled answer.
+				const stored = pi.session.sessionManager
+					.getBranch()
+					.filter(
+						(entry) =>
+							entry.type === "message" && (entry as { message: { role: string } }).message.role === "assistant",
+					)
+					.at(-1) as unknown as { message: { usage: { cost: { total: number } } } };
+				expect(stored.message.usage.cost.total).toBeCloseTo(6e-6, 12);
+				// The login's answer: its own entry's price.
+				await turn(pi, GPT, "dear", { headers: login("codex") });
+				const dear = pi.session.messages.at(-1) as { usage: { cost: { total: number } } };
+				expect(dear.usage.cost.total).toBeCloseTo((3 * 2 + 1 * 10) / 1e6, 12);
+			} finally {
+				await pi.dispose();
+			}
+		} finally {
+			cheaper.price_at_publication = saved;
+		}
+	});
+
+	// The review's replay: an alias no answer named yet first answers as an entry another model (GPT) already named.
+	// The list is read once more for it, and it is registered again with that entry's values.
+	it("an alias whose first answer names an entry another model already named gets that entry's values", async () => {
+		listing = { claude: [{ provider: "codex", kind: "oauth", priority: 0 }], codex: DEFAULT_LISTING.codex };
+		const pi = await startPi({ ask: false, transport: "sse" });
+		try {
+			expect(pi.model(CLAUDE).contextWindow).toBe(0);
+			listing = {
+				...listing,
+				claude: [{ provider: "codex", kind: "oauth", priority: 0, ...named("openai-codex/gpt-6.1-sol") }],
+			};
+			const before = listHits;
+			await turn(pi, CLAUDE, "alias", { headers: login("codex") });
+			// Its first answer: at the named entry's price already ($2 in, $10 out: 3 and 1 tokens).
+			const first = pi.session.messages.at(-1) as { usage: { cost: { total: number } } };
+			expect(first.usage.cost.total).toBeCloseTo((3 * 2 + 1 * 10) / 1e6, 12);
+			await until("the model registered again", () => pi.model(CLAUDE).contextWindow === 400_000);
+			expect(listHits - before).toBeGreaterThanOrEqual(1);
+			expect(pi.model(CLAUDE).cost).toMatchObject({ input: 2, output: 10 });
+		} finally {
 			await pi.dispose();
 		}
 	});

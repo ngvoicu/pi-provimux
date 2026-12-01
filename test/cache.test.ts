@@ -96,9 +96,12 @@ function writeConfig(
 /** An account whose answers named this providers.dev entry. */
 const named = (entry: string) => [{ provider: "claude", kind: "apikey", answered: [{ entry, on: "2026-12-01" }] }];
 
-/** Requests beside the model catalog: providers.dev's answers and the list of accounts that serve each model. */
+/**
+ * Requests beside the model catalog: providers.dev's answers and the list of accounts that serve each model. A gateway
+ * whose answer is not Provimux's contract 2 (these fixtures' plain one) is asked include=entries, then include=accounts.
+ */
 function isSideRequest(input: unknown): boolean {
-	return /providers\.dev|include=accounts/.test(String(input));
+	return /providers\.dev|include=(entries|accounts)/.test(String(input));
 }
 
 async function waitForAsyncRefresh(): Promise<void> {
@@ -226,7 +229,7 @@ describe("models request timeout wiring", () => {
 			await loadMappedModels("http://127.0.0.1:8317", "key");
 			expect(MODELS_REQUEST_TIMEOUT_MS).toBe(60_000);
 			expect(timeoutSpy).toHaveBeenCalledWith(MODELS_REQUEST_TIMEOUT_MS);
-			expect(timeoutSpy).toHaveBeenCalledTimes(2);
+			expect(timeoutSpy).toHaveBeenCalledTimes(3);
 			const requestInit = fetchMock.mock.calls[0]?.[1];
 			expect(requestInit).toBeDefined();
 			expect(requestInit).toHaveProperty("signal");
@@ -312,7 +315,7 @@ describe("resolveMappedModels cache behavior", () => {
 
 		try {
 			const result = await resolveMappedModels(agentDir, "http://127.0.0.1:8317", "key");
-			expect(fetchMock).toHaveBeenCalledTimes(2);
+			expect(fetchMock).toHaveBeenCalledTimes(3);
 			expect(result.fromCache).toBe(false);
 			expect(result.loaded.models.map((model) => model.id)).toEqual(["remote"]);
 			const diskCache = loadModelsCache(agentDir, "http://127.0.0.1:8317");
@@ -335,7 +338,7 @@ describe("resolveMappedModels cache behavior", () => {
 			const result = await resolveMappedModels(agentDir, "http://127.0.0.1:8317", "key", {
 				forceRefresh: true,
 			});
-			expect(fetchMock).toHaveBeenCalledTimes(2);
+			expect(fetchMock).toHaveBeenCalledTimes(3);
 			expect(result.fromCache).toBe(false);
 			expect(result.loaded.models[0].id).toBe("forced");
 		} finally {
@@ -677,7 +680,7 @@ describe("provider startup cache behavior", () => {
 
 			try {
 				await expect(providerExtension(pi)).resolves.toBeUndefined();
-				expect(fetchMock).toHaveBeenCalledTimes(2);
+				expect(fetchMock).toHaveBeenCalledTimes(3);
 				expect(commands.has("provimux-refresh")).toBe(true);
 
 				const initialCallsWithModels = (
@@ -1402,7 +1405,7 @@ describe("/provimux-refresh command", () => {
 
 				await refresh.handler("", ctx);
 
-				expect(fetchMock).toHaveBeenCalledTimes(4);
+				expect(fetchMock).toHaveBeenCalledTimes(6);
 				expect(notify).toHaveBeenCalledWith(expect.stringContaining("Reloaded 1 Provimux models"), "info");
 
 				const diskCache = loadModelsCache(agentDir, "http://127.0.0.1:8317");

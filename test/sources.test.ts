@@ -179,7 +179,11 @@ describe("fetchModelSources", () => {
 			),
 		);
 		const sources = await fetchModelSources("http://cpa/v1/models", "key");
-		expect(String(fetchMock.mock.calls[0]?.[0])).toBe("http://cpa/v1/models?include=accounts");
+		// Contract 2 first; this answer is not contract 2, so the accounts are asked next.
+		expect(fetchMock.mock.calls.map((call) => String(call[0]))).toEqual([
+			"http://cpa/v1/models?include=entries",
+			"http://cpa/v1/models?include=accounts",
+		]);
 		expect(sources.owners.get("model-a")).toBe("anthropic");
 		expect(sources.owners.get("model-b")).toBe("openai");
 		expect(sources.accounts.get("model-a")).toEqual([{ provider: "claude", kind: "oauth", priority: 5 }]);

@@ -97,10 +97,11 @@ describe("a model's route", () => {
 describe("CLIProxyAPI's credential list", () => {
 	it("is asked with the proxy's key, next to the base path, and read leniently", async () => {
 		const fetchMock = vi.fn(async (url: string, init: { headers: Record<string, string> }) => {
-			expect(url).toBe("http://127.0.0.1:8317/v1/models?include=accounts");
+			expect(url).toBe("http://127.0.0.1:8317/v1/models?include=entries");
 			expect(init.headers.Authorization).toBe("Bearer k");
 			return new Response(
 				JSON.stringify({
+					contract: 2,
 					data: [
 						{
 							id: "claude-opus-5-5",

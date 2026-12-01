@@ -55,7 +55,7 @@ const row = (answered?: unknown, extra: Record<string, unknown> = {}) => ({
 });
 
 describe("the model list", () => {
-	it("is asked once, with its accounts only: every account's named entries, newest first, each once", async () => {
+	it("is asked once, as contract 2 (include=entries): every account's marker, named entries, expected entry and adds", async () => {
 		const urls: string[] = [];
 		vi.stubGlobal(
 			"fetch",
@@ -64,6 +64,8 @@ describe("the model list", () => {
 				const answered = [{ entry: LOGIN_ENTRY }, { entry: null }, { entry: LOGIN_ENTRY }, { entry: OPENROUTER }];
 				return new Response(
 					JSON.stringify({
+						object: "list",
+						contract: 2,
 						data: [
 							{
 								id: "claude-fable-5-2",
@@ -79,14 +81,46 @@ describe("the model list", () => {
 			}),
 		);
 		const sources = await fetchModelSources("http://gw/v1/models", "k");
-		expect(urls).toEqual(["http://gw/v1/models?include=accounts"]);
+		expect(urls).toEqual(["http://gw/v1/models?include=entries"]);
 		expect(sources.answers).toBe(true);
+		expect(sources.contract).toBe(2);
 		expect(sources.accounts.get("claude-fable-5-2")).toEqual([
-			{ provider: "claude", kind: "oauth", priority: 5, answered: [LOGIN_ENTRY, OPENROUTER] },
+			{
+				provider: "claude",
+				kind: "oauth",
+				priority: 5,
+				account: "a.aaaaaaaaaaaaaaaaaaaa",
+				answered: [LOGIN_ENTRY, OPENROUTER],
+			},
 			// What the gateway states it expects and adds, where it states it (D2).
-			{ provider: "claude", kind: "apikey", priority: 5, expected: OPENROUTER, adds: { "cache.retention": "1h" } },
+			{
+				provider: "claude",
+				kind: "apikey",
+				priority: 5,
+				account: "a.aaaaaaaaaaaaaaaaaaaa",
+				expected: OPENROUTER,
+				adds: { "cache.retention": "1h" },
+			},
 		]);
 		expect([...entriesNamed(sources)].sort()).toEqual([LOGIN_ENTRY, OPENROUTER]);
+	});
+
+	it("a gateway whose answer is not contract 2 (an older Provimux, a CLIProxyAPI) is asked include=accounts next", async () => {
+		const urls: string[] = [];
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(async (url: string) => {
+				urls.push(url);
+				// An older Provimux knows no include=entries: its plain list; include=accounts: its accounts.
+				const accounts = url.endsWith("include=accounts") ? [row([{ entry: LOGIN_ENTRY }])] : undefined;
+				return Response.json({ data: [{ id: "claude-fable-5-2", ...(accounts ? { accounts } : {}) }] });
+			}),
+		);
+		const sources = await fetchModelSources("http://gw/v1/models", "k");
+		expect(urls).toEqual(["http://gw/v1/models?include=entries", "http://gw/v1/models?include=accounts"]);
+		expect(sources.contract).toBeUndefined();
+		expect(sources.accounts.get("claude-fable-5-2")?.[0]?.answered).toEqual([LOGIN_ENTRY]);
+		expect([...entriesNamed(sources)]).toEqual([LOGIN_ENTRY]);
 	});
 
 	it("a list whose accounts record nothing (plain CLIProxyAPI) names no entry", async () => {
@@ -157,14 +191,14 @@ describe("the read an answer brings", () => {
 		expect(gateway.namesEntries).toBe(true);
 		reader.mockClear();
 		reader.mockResolvedValue(sources([OPENROUTER]));
-		gateway.noteAnswer(OPENROUTER);
-		gateway.noteAnswer(OPENROUTER);
+		gateway.noteAnswer(OPENROUTER, "claude-fable-5-2");
+		gateway.noteAnswer(OPENROUTER, "claude-fable-5-2");
 		await vi.waitFor(() => expect(reader).toHaveBeenCalledTimes(1));
 		await settle();
 		// Named by the list: nothing to read.
 		reader.mockClear();
 		gateway.forgetReads();
-		gateway.noteAnswer(OPENROUTER);
+		gateway.noteAnswer(OPENROUTER, "claude-fable-5-2");
 		await settle();
 		expect(reader).not.toHaveBeenCalled();
 	});
@@ -175,20 +209,20 @@ describe("the read an answer brings", () => {
 		await gateway.read("http://gw/v1/models", "k");
 		reader.mockClear();
 		reader.mockResolvedValueOnce(failedRead());
-		gateway.noteAnswer("openrouter/x");
+		gateway.noteAnswer("openrouter/x", "claude-fable-5-2");
 		await settle();
 		reader.mockResolvedValue(sources(["openrouter/x"]));
 		for (let i = 0; i < 4; i++) {
-			gateway.noteAnswer("openrouter/x");
+			gateway.noteAnswer("openrouter/x", "claude-fable-5-2");
 			await settle();
 		}
 		expect(reader).toHaveBeenCalledTimes(2);
 		// A read that threw counts as failed too.
 		reader.mockClear();
 		reader.mockRejectedValueOnce(new Error("down"));
-		gateway.noteAnswer("openrouter/y");
+		gateway.noteAnswer("openrouter/y", "claude-fable-5-2");
 		await settle();
-		gateway.noteAnswer("openrouter/y");
+		gateway.noteAnswer("openrouter/y", "claude-fable-5-2");
 		await settle();
 		expect(reader).toHaveBeenCalledTimes(2);
 	});
@@ -200,7 +234,7 @@ describe("the read an answer brings", () => {
 		gateway.onChange((listed) => heard.push([...entriesNamed(listed)]));
 		await gateway.read("http://gw/v1/models", "k");
 		reader.mockResolvedValue(sources([LOGIN_ENTRY]));
-		gateway.noteAnswer(LOGIN_ENTRY);
+		gateway.noteAnswer(LOGIN_ENTRY, "claude-fable-5-2");
 		await vi.waitFor(() => expect(heard).toEqual([[], [LOGIN_ENTRY]]));
 	});
 

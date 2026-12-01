@@ -1074,6 +1074,63 @@ describe("GPT Responses prompt caching", () => {
 		expect(known.max_output_tokens).toBe(64_000);
 	});
 
+	// The review's case: openai-codex/gpt-6.1-sol, registered at providers.dev's priority price ($4 in, $20 out per
+	// million), a reply that echoes the tier, 12 input and 3 output tokens: $0.000108. Pi's own adapter multiplied it by
+	// its table once more ($0.000216). Ultra Fast ($12/$60, which Pi's table leaves at x1) and a reply that echoes
+	// nothing count the registered price too.
+	it.each([
+		{
+			tier: "priority",
+			echo: "priority",
+			price: { input: 4, output: 20, cacheRead: 0.2, cacheWrite: 5 },
+			total: (12 * 4 + 3 * 20) / 1e6,
+		},
+		{
+			tier: "priority",
+			echo: undefined,
+			price: { input: 4, output: 20, cacheRead: 0.2, cacheWrite: 5 },
+			total: (12 * 4 + 3 * 20) / 1e6,
+		},
+		{
+			tier: "ultrafast",
+			echo: "ultrafast",
+			price: { input: 12, output: 60, cacheRead: 0.6, cacheWrite: 15 },
+			total: (12 * 12 + 3 * 60) / 1e6,
+		},
+	] as const)("a $tier answer (echoed: $echo) costs the tier's published price, counted once", async ({
+		tier,
+		echo,
+		price,
+		total,
+	}) => {
+		const streams = await loadProvimuxCodexStreams(["provimux"], { resolveServiceTier: () => tier });
+		const captured: CapturedRequest[] = [];
+		const result = await streams
+			.streamSimple(
+				{ ...midConvoModel(false), id: "gpt-6.1-sol", baseUrl: "https://fixture.invalid", cost: price },
+				{ messages: [userMessage("q")] },
+				{
+					apiKey: "sk-test",
+					transport: "sse",
+					fetch: async (...args: Parameters<typeof fetch>) => {
+						const reply = await cannedSseFetch(captured)(...args);
+						const text = await reply.text();
+						const echoed = echo
+							? text.replace(
+									'"response":{"id":"resp_turn_',
+									`"response":{"service_tier":"${echo}","id":"resp_turn_`,
+								)
+							: text;
+						return new Response(echoed, { headers: reply.headers });
+					},
+				},
+			)
+			.result();
+		expect(captured[0]?.body.service_tier).toBe(tier);
+		expect(result.usage).toMatchObject({ input: 12, output: 3 });
+		expect(result.usage.cost.total).toBeCloseTo(total, 12);
+	});
+
 	it.each(["priority", "ultrafast"] as const)("applies %s before the caller's SSE payload hook", async (tier) => {
 		const streams = await loadProvimuxCodexStreams(["provimux"], { resolveServiceTier: () => tier });
 		const captured: CapturedRequest[] = [];

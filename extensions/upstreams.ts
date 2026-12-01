@@ -35,7 +35,7 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { decodeWireValue, type GatewayList, type ListedSources } from "./gateway-list.ts";
 import { resolveEndpoints } from "./lib.ts";
-import { type Account, likelyAccounts, own, parseAccounts } from "./sources.ts";
+import { type Account, fetchListedRows, likelyAccounts, own, parseAccounts } from "./sources.ts";
 
 export { type Account, likelyAccounts } from "./sources.ts";
 
@@ -143,24 +143,23 @@ export function routeOf(modelId: string, listed: ModelAccounts): Route {
 const isRecord = (value: unknown): value is Record<string, unknown> =>
 	typeof value === "object" && value !== null && !Array.isArray(value);
 
-/** `/v1/models?include=accounts`. A CLIProxyAPI that does not know the parameter answers the plain list. */
+/**
+ * `/v1/models?include=entries` (Provimux's contract 2), else `?include=accounts`. A CLIProxyAPI that knows neither
+ * answers the plain list.
+ */
 export async function fetchModelAccounts(
 	baseUrlInput: string,
 	apiKey: string,
 	signal?: AbortSignal,
 ): Promise<ModelAccounts> {
-	const url = `${resolveEndpoints(baseUrlInput).plainModelsUrl}?include=accounts`;
-	const timeout = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
-	const response = await fetch(url, {
-		headers: { Authorization: `Bearer ${apiKey}`, Accept: "application/json" },
-		signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
-	});
-	if (!response.ok) throw new Error(`${url} answered ${response.status}`);
-	const body: unknown = await response.json();
-	if (!isRecord(body) || !Array.isArray(body.data)) throw new Error(`${url} answered without a list`);
+	const url = `${resolveEndpoints(baseUrlInput).plainModelsUrl}`;
+	const read = await fetchListedRows(url, apiKey, REQUEST_TIMEOUT_MS, signal);
+	if (!read.read) {
+		throw new Error(read.status ? `${url} answered ${read.status}` : `${url} answered without a list`);
+	}
 	// Without a prototype: a model called `__proto__` or `constructor` is an entry like any other.
 	const listed: ModelAccounts = { owners: Object.create(null), accounts: Object.create(null) };
-	for (const model of body.data) {
+	for (const model of read.rows) {
 		if (!isRecord(model) || typeof model.id !== "string") continue;
 		if (typeof model.owned_by === "string") listed.owners[model.id] = model.owned_by.trim().toLowerCase();
 		const accounts = parseAccounts(model.accounts);
@@ -516,7 +515,7 @@ export class UpstreamsAnnouncer {
 	private answered(modelId: string, stated: Statement): void {
 		const text = (value: unknown) => (typeof value === "string" && value.trim() ? value.trim() : undefined);
 		const kind = text(stated.kind)?.toLowerCase();
-		const named = this.namedEntry(stated);
+		const named = this.namedEntry(stated, modelId);
 		if (kind === "oauth" || kind === "apikey" || named) this.namedBefore = true;
 		// From plain CLIProxyAPI, or before an extension asked: nothing, as ever.
 		if (!this.wanted || !this.namesAnswers()) return;
@@ -532,11 +531,11 @@ export class UpstreamsAnnouncer {
 	 * gateway known to name entries (an answer there that names its account and no entry has none: `entry: null`).
 	 * Nothing from any other. An entry new to the list held brings one more read of the list.
 	 */
-	private namedEntry(stated: Statement): { entry: string | null; account?: string } | undefined {
+	private namedEntry(stated: Statement, modelId: string): { entry: string | null; account?: string } | undefined {
 		const account = typeof stated.account === "string" && stated.account.trim() ? stated.account.trim() : undefined;
 		const entry = statedEntry(stated);
 		if (entry === undefined && !(account && this.gateway?.namesEntries === true)) return undefined;
-		if (entry) this.gateway?.noteAnswer(entry);
+		if (entry) this.gateway?.noteAnswer(entry, modelId, account);
 		return { entry: entry ?? null, ...(account ? { account } : {}) };
 	}
 

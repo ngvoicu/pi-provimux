@@ -99,51 +99,49 @@ export function withServiceTiers(data: WorkedExamples["dataset"], ref: string): 
 const API = "https://providers.dev/api/v1";
 
 /**
- * Answers a request to providers.dev's API from `data`, as the API does (`/meta`, `/entries?provider=…` paged,
- * `/listings/{provider}`, `/entries/{provider}/{model}` from `data.full`), each with an `ETag` of its body and 304 to
- * a request whose `If-None-Match` names it; undefined for any other address. `asked` collects the URLs asked, with
- * ` (If-None-Match)` after those asked with one.
+ * Answers a request to providers.dev's API from `data`, as the API does: `/meta`, `/providers/{provider}?view=full`
+ * (its summaries as `entries`, its entries in full as `models`, from `data.full` by ref), `/listings/{provider}`.
+ * Every answer's envelope says its dataset (`meta.dataset_version`, `generated_at`), with an `ETag` of its body and a
+ * 304 to a request whose `If-None-Match` names it; undefined for any other address. `asked` collects the URLs asked,
+ * with ` (If-None-Match)` after those asked with one.
  */
 export function providersDevAnswer(
 	data: WorkedExamples["dataset"] & { full?: Record<string, unknown> },
 	url: string,
 	asked?: string[],
-	pageSize = 200,
+	_pageSize = 200,
 	init?: { headers?: unknown },
 ): Response | undefined {
 	if (!url.startsWith(API)) return undefined;
 	const ifNoneMatch = new Headers(init?.headers as ConstructorParameters<typeof Headers>[0]).get("if-none-match");
 	asked?.push(ifNoneMatch ? `${url} (If-None-Match)` : url);
-	const answer = (body: unknown, status = 200) => {
-		const etag = `"${createHash("sha256").update(JSON.stringify(body)).digest("hex").slice(0, 16)}"`;
+	const stated = (data.meta ?? {}) as { dataset_version?: string; generated_at?: string };
+	const envelope = { dataset_version: stated.dataset_version ?? null, generated_at: stated.generated_at ?? null };
+	const answer = (body: Record<string, unknown>, status = 200) => {
+		const whole = { meta: envelope, ...body };
+		const etag = `"${createHash("sha256").update(JSON.stringify(whole)).digest("hex").slice(0, 16)}"`;
 		if (ifNoneMatch === etag) return new Response(null, { status: 304, headers: { ETag: etag } });
-		return Response.json(body, { status, headers: { ETag: etag } });
+		return Response.json(whole, { status, headers: { ETag: etag } });
 	};
 	const { pathname, searchParams } = new URL(url);
 	const path = pathname.slice("/api/v1".length);
-	if (path === "/meta") return answer({ meta: {}, data: data.meta });
-	if (path === "/entries") {
-		const providers = (searchParams.get("provider") ?? "").split(",");
-		const all = data.summaries.filter((one) => providers.includes(one.provider));
-		const limit = Math.min(Number(searchParams.get("limit") ?? 50), pageSize);
-		const offset = Number(searchParams.get("offset") ?? 0);
-		const page = all.slice(offset, offset + limit);
-		const next = offset + limit < all.length ? offset + limit : null;
-		return answer({ meta: {}, total: all.length, limit, offset, next_offset: next, data: page });
-	}
-	const full = path.match(/^\/entries\/([^/]+)\/(.+)$/);
-	if (full) {
-		const ref = `${decodeURIComponent(full[1]!)}/${full[2]!.split("/").map(decodeURIComponent).join("/")}`;
-		const entry = data.full?.[ref];
-		const summary = data.summaries.find((one) => one.ref === ref);
-		return entry && summary
-			? answer({ meta: {}, data: { provider: {}, summary, entry } })
-			: answer({ error: "not_found" }, 404);
+	if (path === "/meta") return answer({ data: data.meta });
+	const provider = path.match(/^\/providers\/([^/]+)$/);
+	if (provider && searchParams.get("view") === "full") {
+		const id = decodeURIComponent(provider[1]!);
+		const entries = data.summaries.filter((one) => one.provider === id);
+		if (entries.length === 0) return answer({ error: "not_found" }, 404);
+		const models = Object.fromEntries(
+			Object.entries(data.full ?? {})
+				.filter(([ref]) => ref.startsWith(`${id}/`))
+				.map(([ref, entry]) => [ref.slice(id.length + 1), entry]),
+		);
+		return answer({ data: { provider: { id }, entries, models } });
 	}
 	const listing = path.match(/^\/listings\/(.+)$/);
 	if (listing) {
 		const found = data.listings.find((one) => one.provider === decodeURIComponent(listing[1]!));
-		return found ? answer({ meta: {}, data: found }) : answer({ error: "not_found" }, 404);
+		return found ? answer({ data: found }) : answer({ error: "not_found" }, 404);
 	}
 	return answer({ error: "not_found" }, 404);
 }

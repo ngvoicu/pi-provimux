@@ -23,8 +23,8 @@ import {
 	saveModelsCache,
 	VALUES_SOURCE,
 } from "../extensions/lib.ts";
-import { fetchDataset } from "../extensions/providers-dev.ts";
-import { exampleDataset, providersDevAnswer, withEntry } from "./providers-dev-fixture.ts";
+import { dataCachePath, fetchDataset } from "../extensions/providers-dev.ts";
+import { exampleDataset, providersDevAnswer, withEntry, withServiceTiers } from "./providers-dev-fixture.ts";
 
 const ENV_NAMES = [
 	"PI_CODING_AGENT_DIR",
@@ -121,7 +121,7 @@ function recordFetch(
 		const own = first?.(url);
 		if (own) return own;
 		if (/providers\.dev/.test(url)) return new Response("{}", { status: 503 });
-		if (/include=accounts/.test(url)) return new Response(JSON.stringify({ object: "list", data: [] }));
+		if (/include=(entries|accounts)/.test(url)) return new Response(JSON.stringify({ object: "list", data: [] }));
 		return answer(url, key);
 	});
 	return { sent, spy };
@@ -454,7 +454,8 @@ describe("8. Fast pricing offline", () => {
 		recordFetch(
 			() => new Response(JSON.stringify({ models: [tiered] })),
 			(url) =>
-				providersDevAnswer(data, url) ?? (url.includes("include=accounts") ? Response.json(listed) : undefined),
+				providersDevAnswer(data, url) ??
+				(url.includes("include=entries") ? Response.json({ contract: 2, ...listed }) : undefined),
 		);
 		const online = await resolveMappedModels(agentDir, A, "sk-a", {
 			forceRefresh: true,
@@ -513,5 +514,96 @@ describe("9. the startup retry replaces the saved list", () => {
 		} finally {
 			vi.useRealTimers();
 		}
+	});
+});
+
+describe("10. prices at their published instant (R4), and providers.dev's copy owner-only", () => {
+	/** USD per million tokens, as price_at_publication gives a rate. */
+	const rates = (input: number, output: number) =>
+		(
+			[
+				["text.input", input],
+				["text.output", output],
+			] as const
+		).map(([meter, amount]) => ({
+			meter,
+			lifetime_s: null,
+			lifetime_value: null,
+			amount,
+			currency: "USD",
+			unit: { name: "token", quantity: 1_000_000 },
+		}));
+	/** openai-codex/gpt-6.2-sol as published: Ultra Fast at 3 times the base price ($6 in) until 2027-03-01, 6 times from then ($12). */
+	function dated() {
+		const data = withServiceTiers(exampleDataset(), "openai-codex/gpt-6.2-sol");
+		const summary = data.summaries.find((one) => one.ref === "openai-codex/gpt-6.2-sol")!;
+		const ultra = summary.price_at_publication.service_tiers.find(
+			(one: { value: string }) => one.value === "ultrafast",
+		);
+		ultra.rates = rates(6, 30);
+		ultra.next_change = { at: "2027-03-01T00:00:00.000Z", rates: rates(12, 60), tiers: [] };
+		return data;
+	}
+	const sol = { ...codexModel("gpt-6.2-sol"), service_tiers: [{ id: "priority" }] };
+	const listed = {
+		contract: 2,
+		data: [
+			{
+				id: "gpt-6.2-sol",
+				accounts: [{ provider: "codex", kind: "oauth", answered: [{ entry: "openai-codex/gpt-6.2-sol" }] }],
+			},
+		],
+	};
+	const serve = (data: ReturnType<typeof dated>) =>
+		recordFetch(
+			() => new Response(JSON.stringify({ models: [sol] })),
+			(url) =>
+				providersDevAnswer(data, url) ?? (url.includes("include=entries") ? Response.json(listed) : undefined),
+		);
+
+	it("the review's case: registered on Feb 28 at $6, the saved list read offline on Mar 1 counts $12", async () => {
+		vi.useFakeTimers({ toFake: ["Date"] });
+		try {
+			vi.setSystemTime(new Date("2027-02-28T15:00:00.000Z"));
+			serve(dated());
+			const before = await resolveMappedModels(agentDir, A, "sk-a", { forceRefresh: true, fastMode: "ultrafast" });
+			expect(before.loaded.models[0]?.cost.input).toBe(6);
+			expect(before.loaded.nextPriceChange).toBe("2027-03-01T00:00:00.000Z");
+			vi.restoreAllMocks();
+			vi.setSystemTime(new Date("2027-03-01T02:00:00.000Z"));
+			const { sent } = recordFetch(() => new Response("{}"));
+			const after = await resolveMappedModels(agentDir, A, "sk-a", { offline: true, fastMode: "ultrafast" });
+			expect(sent).toEqual([]);
+			expect(after.loaded.models[0]?.cost.input).toBe(12);
+			expect(after.loaded.nextPriceChange).toBeUndefined();
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it("in an open session: registered again at the change's instant, with no request", async () => {
+		vi.useFakeTimers();
+		try {
+			vi.setSystemTime(new Date("2027-02-28T23:59:00.000Z"));
+			saveConfigFile(agentDir, { baseUrl: A, apiKey: "sk-a", apiKeyFor: A, fast: "ultrafast" });
+			serve(dated());
+			const mock = piMock();
+			await providerExtension(mock.pi);
+			await vi.advanceTimersByTimeAsync(100);
+			expect(mock.lastCosts()[0]?.input).toBe(6);
+			vi.restoreAllMocks();
+			const { sent } = recordFetch(() => new Response("{}"));
+			await vi.advanceTimersByTimeAsync(2 * 60_000);
+			expect(mock.lastCosts()[0]?.input).toBe(12);
+			expect(sent).toEqual([]);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it("providers.dev's copy is written 0600 under umask 022, like the key file and the saved list", async () => {
+		serve(dated());
+		await resolveMappedModels(agentDir, A, "sk-a", { forceRefresh: true });
+		expect(mode(dataCachePath(agentDir))).toBe(0o600);
 	});
 });

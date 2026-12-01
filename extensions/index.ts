@@ -38,7 +38,7 @@ import {
 } from "./codex-stream.ts";
 import { FastModeController, type FastPreference } from "./fast.ts";
 import { FastFooterController } from "./fast-footer.ts";
-import { entriesNamed, GatewayList, type ListedSources, type SourcesReader } from "./gateway-list.ts";
+import { GatewayList, type ListedSources, namedByModel, type SourcesReader } from "./gateway-list.ts";
 import {
 	ANTHROPIC_MESSAGES_API,
 	CONFIG_FILE_NAME,
@@ -58,6 +58,7 @@ import {
 	type MappedModels,
 	OfflineNoCacheError,
 	type PiProviderModel,
+	requestLifetime,
 	resolveAnsweredDefault,
 	resolveClaudeMessagesDefault,
 	resolveConnection,
@@ -76,8 +77,10 @@ import {
 import type { PauseController } from "./pause.ts";
 import { pauseController, readPauseSetting, waitForPauseToEnd } from "./pause.ts";
 import { registerPauseFooter } from "./pause-footer.ts";
+import { fetchDataset, readHeldDataset } from "./providers-dev.ts";
 import { registerTransientNetworkErrorRetry } from "./retry.ts";
 import { registerRouteCommand } from "./route.ts";
+import { registerAnswerSettlement } from "./settle.ts";
 import { registerThinkingLevelGuard } from "./thinking-levels.ts";
 import registerTpsStatus from "./tps.ts";
 import {
@@ -527,6 +530,9 @@ function createOAuthHandlers(options: {
 	};
 }
 
+/** The models last registered, by provider id: an answer's settlement reads its model's format from here. */
+const registeredModels = new Map<string, Map<string, PiProviderModel>>();
+
 function registerProvider(
 	pi: ExtensionAPI,
 	options: {
@@ -558,6 +564,7 @@ function registerProvider(
 	const refreshCoordinator = options.refreshCoordinator ?? new ModelRefreshCoordinator();
 
 	const endpoints = resolveEndpoints(baseUrlInput);
+	if (models) registeredModels.set(providerId, new Map(models.map((model) => [model.id, model])));
 	const oauth = createOAuthHandlers({
 		pi,
 		agentDir,
@@ -1072,6 +1079,30 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 	let saidNoEntry = false;
 	/** Said once per run: models whose effort switch or default effort providers.dev does not publish. */
 	let saidEffortUnknown = false;
+	/** The dataset last said to be held instead of a later one that could not be read whole. */
+	let saidHeld: string | undefined;
+	/**
+	 * A price that changes on a date changes at its instant (R4): the models are registered again then, from the saved
+	 * list priced at that instant from providers.dev's answers held, with no request.
+	 */
+	let priceTimer: ReturnType<typeof setTimeout> | undefined;
+	const schedulePriceChange = (loaded: MappedModels): void => {
+		if (priceTimer) clearTimeout(priceTimer);
+		priceTimer = undefined;
+		const at = loaded.nextPriceChange ? Date.parse(loaded.nextPriceChange) : Number.NaN;
+		if (!Number.isFinite(at)) return;
+		// setTimeout holds at most about 24.8 days: a later change is scheduled again when that one fires.
+		const delay = Math.min(Math.max(at - Date.now(), 0) + 1000, 2_147_000_000);
+		priceTimer = setTimeout(() => {
+			priceTimer = undefined;
+			const current = resolveConnection(agentDir, identity.providerId);
+			if (!current) return;
+			void registerConfiguredProvider(current, { offline: true }).catch(() => {
+				// Suppressed: logging this into the TUI corrupts the display. The next load prices it.
+			});
+		}, delay);
+		priceTimer.unref?.();
+	};
 	const handleRefreshOutcome = (loaded: MappedModels): void => {
 		// Only a credential lookup that answered (or the cache it was saved to) changes what is known.
 		if (typeof loaded.listsCredentials === "boolean") listsCredentials = loaded.listsCredentials;
@@ -1079,6 +1110,13 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 			saidNoEntry = true;
 			logWarn(
 				`the ${identity.providerName} server names no providers.dev entry for its models (plain CLIProxyAPI, or no answer recorded yet): their prices, windows and output limits are unknown (0) until an answer names its entry.`,
+			);
+		}
+		const held = loaded.providersDev;
+		if (held && !held.latest && held.dataset && saidHeld !== held.dataset) {
+			saidHeld = held.dataset;
+			logWarn(
+				`providers.dev: the values are of dataset ${held.dataset} of ${held.generatedAt ?? "an unknown date"}: a later one is published and could not be read whole, so nothing of it is mixed in. It is read again at the next load.`,
 			);
 		}
 		if (loaded.effortUnknown && loaded.effortUnknown.length > 0 && !saidEffortUnknown) {
@@ -1120,6 +1158,24 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 	registerThinkingLevelGuard(pi, identity.providerId);
 	// A model whose window is unknown is compacted by no window, as Pi means it to be.
 	registerUnknownWindowGuard(pi, identity.providerId);
+	// Each answer that names its entry is counted at that entry's price, its cache writes at the lifetime written.
+	registerAnswerSettlement(pi, {
+		providerId: identity.providerId,
+		dataset: (entry) =>
+			offline ? Promise.resolve(readHeldDataset(agentDir, [entry])) : fetchDataset(agentDir, [entry]),
+		facts: (modelId, account) => {
+			const model = registeredModels.get(identity.providerId)?.get(modelId);
+			const row = gateway
+				.sources()
+				?.accounts.get(modelId)
+				?.find((one) => account !== undefined && one.account === account);
+			return {
+				serviceTier: fastMode.getServiceTierFor(modelId) ?? null,
+				lifetime: requestLifetime(model?.api),
+				adds: { ...(row?.adds ?? {}) },
+			};
+		},
+	});
 	// Which providers.dev entries each model is, for other extensions: read when they are told (at the start, on
 	// /provimux-refresh), and told again when a list read names other entries.
 	const gateway = new GatewayList(fetchModelSources, () => {
@@ -1209,6 +1265,8 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 		latestStaleModelIds = [];
 		notifiedStaleModelId = undefined;
 		modelRefreshCoordinator.stop();
+		if (priceTimer) clearTimeout(priceTimer);
+		priceTimer = undefined;
 	});
 
 	const connectionStatus = resolveConnectionStatus(agentDir, identity.providerId);
@@ -1216,7 +1274,8 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 	// The model loads read the list through the shared reader: what they read is also what the routes told use. The
 	// entries a load's list named are those its models' values were read for.
 	let namedAtLoad: string | undefined;
-	const namedKey = (sources: ListedSources) => JSON.stringify([...entriesNamed(sources)].sort());
+	// By model and account: a model's first answer as an entry another model already named is a change.
+	const namedKey = (sources: ListedSources) => JSON.stringify([...namedByModel(sources)].sort());
 	let loadReads = 0;
 	const readSources: SourcesReader = async (url, apiKey, timeoutMs, signal) => {
 		// A load's own read registers the models it reads: it brings no second registration.
@@ -1271,6 +1330,7 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 			if (!modelRefreshCoordinator.isCurrent(refresh.generation)) return undefined;
 
 			fastMode.setServiceTiers(loaded.models);
+			schedulePriceChange(loaded);
 
 			// Prefer OAuth-only registration when /login already stored credentials so
 			// `/login <provider>` jumps straight into the multi-field flow. Fall back to

@@ -1,6 +1,7 @@
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { getSupportedThinkingLevels } from "@earendil-works/pi-ai";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
 	ANTHROPIC_MESSAGES_API,
@@ -157,7 +158,8 @@ describe("fetchModelSources owners", () => {
 			.mockResolvedValueOnce(
 				new Response(JSON.stringify({ data: [{ id: "claude-opus-5-5", owned_by: "Anthropic" }, { id: "x" }] })),
 			)
-			.mockRejectedValueOnce(new Error("offline"));
+			// The plain list answers include=entries; every later ask fails (the include=accounts one, then the second read).
+			.mockRejectedValue(new Error("offline"));
 		const { owners } = await fetchModelSources("http://cpa/v1/models", "key");
 		expect(owners.get("claude-opus-5-5")).toBe("anthropic");
 		expect(owners.has("x")).toBe(false);
@@ -197,12 +199,13 @@ describe("loadMappedModels with claudeMessages", () => {
 					}),
 				);
 			}
-			if (url.endsWith("/v1/models?include=accounts")) {
+			if (url.endsWith("/v1/models?include=entries")) {
 				const account = (entry: string) => [
 					{ provider: "x", kind: "apikey", answered: [{ entry, on: "2027-01-09" }] },
 				];
 				return new Response(
 					JSON.stringify({
+						contract: 2,
 						data: [
 							{ id: "claude-opus-5-5", owned_by: "anthropic", accounts: account("anthropic/claude-opus-5-5") },
 							{ id: "gpt-6.1-sol", owned_by: "openai", accounts: account("openai/gpt-6.1-sol") },
@@ -250,8 +253,33 @@ describe("loadMappedModels with claudeMessages", () => {
 		const fetchMock = mockCpa();
 		const loaded = await loadMappedModels("http://cpa.invalid", "key", false, agentDir());
 		expect(loaded.models.every((m) => m.api === undefined)).toBe(true);
-		expect(fetchMock.mock.calls.filter(([input]) => String(input).includes("include=accounts"))).toHaveLength(1);
+		expect(fetchMock.mock.calls.filter(([input]) => String(input).includes("include=entries"))).toHaveLength(1);
 		expect(loaded).not.toHaveProperty("claudeMessages");
+	});
+});
+
+describe("Claude Fable 5.2 with Pi's own catalog (the review's case)", () => {
+	it("offers only the levels providers.dev lists (low to max), never minimal; copies no price of Pi's", async () => {
+		const catalog = await loadBuiltinClaudeFormatCatalog();
+		const entry = claudeFormatFor("claude-fable-5-2", new Map([["claude-fable-5-2", "anthropic"]]), catalog);
+		expect(entry).toBeDefined();
+		// The live listing of claude-subscription/claude-fable-5-2 on 2026-12-01.
+		const values: RegisteredValues = {
+			...UNKNOWN_VALUES,
+			entries: ["claude-subscription/claude-fable-5-2"],
+			window: 1_000_000,
+			max_output: 128_000,
+			reasoning_levels: ["low", "medium", "high", "xhigh", "max"],
+		};
+		const model = toPiModel({ slug: "claude-fable-5-2" }, values, undefined, entry)!;
+		expect(getSupportedThinkingLevels(model as never)).toEqual(["low", "medium", "high", "xhigh", "max"]);
+		expect(model.thinkingLevelMap?.minimal).toBeNull();
+		// Pi's server-side fallback stays (it shapes Pi's request); its price, $5/$25 in Pi's catalog, does not.
+		const fallbacks = (model.compat as { allowedFallbackModels?: Array<Record<string, unknown>> })
+			.allowedFallbackModels;
+		expect(fallbacks?.length).toBeGreaterThan(0);
+		for (const fallback of fallbacks ?? []) expect(fallback).not.toHaveProperty("cost");
+		expect(JSON.stringify(model.compat)).not.toContain('"cost"');
 	});
 });
 

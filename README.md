@@ -484,7 +484,7 @@ The modes are mutually exclusive. Run the active command again to turn it off, o
 
 Each mode applies only to models whose providers.dev entry offers its tier: the `service_tier` control of the entry (`request_controls`) lists `priority` (Fast) or `ultrafast` (Ultra Fast), for every request. With several entries behind a name, a tier they all offer. The server's `service_tiers` and `additional_speed_tiers` are not read. When a mode is effective, Pi appends its yellow label to the bottom-right model status, and the command says what it turned on or off. On unsupported models, the commands still update the global preference and warn when enabling a mode, but the request and model status remain unchanged.
 
-Both modes are independent of Pi's reasoning level. A model sent with the tier is registered with the price providers.dev publishes for a request that names that tier (`price_at_publication.service_tiers`): Fast at the `priority` tier's price, Ultra Fast at the `ultrafast` tier's, each as published (Ultra Fast on GPT-6.1 Sol is 6 times the base price, not Fast's 2). Where providers.dev publishes no price for the tier sent, the price is unknown and Pi counts 0, never the standard price or the other tier's; the plugin does not guess prices from `-pro` or `-fast` model IDs. A saved model list holds each model's price without a tier and with each tier, so switching modes reprices it at once.
+Both modes are independent of Pi's reasoning level. A model sent with the tier is registered with the price providers.dev publishes for a request that names that tier (`price_at_publication.service_tiers`): Fast at the `priority` tier's price, Ultra Fast at the `ultrafast` tier's, each as published (Ultra Fast on GPT-6.1 Sol is 6 times the base price, not Fast's 2). Where providers.dev publishes no price for the tier sent, the price is unknown and Pi counts 0, never the standard price or the other tier's; the plugin does not guess prices from `-pro` or `-fast` model IDs. A saved model list holds each model's price without a tier and with each tier, so switching modes reprices it at once. The price is counted once: Pi's own Codex adapter multiplies a reply's cost by a table of its own when the reply or the request names a tier (`priority` ×2, ×2.5 on `gpt-5.5`; `flex` ×0.5; `ultrafast` and any other ×1), which on top of the tier's published price would count Fast twice. In the adapter copy pi-provimux loads for its own models, that multiplier applies none; Pi's own providers are untouched.
 
 ## Pausing provider requests
 
@@ -575,7 +575,10 @@ instead of the Codex Responses format every other model uses. This happens autom
 
 - **Which models:** those the server lists with `owned_by: "anthropic"` (from its plain `/v1/models`) that Pi's
   built-in catalog has by exactly that id, **and** for which providers.dev gives an output limit. Their compat flags,
-  and the value Pi sends for each thinking level, come from Pi's catalog; which levels they have is providers.dev's.
+  and the value Pi sends for each thinking level, come from Pi's catalog; which levels they have is providers.dev's:
+  every level Pi knows is set, the listed ones with Pi's value and every other one unsupported, so Pi offers no level
+  providers.dev does not list (`minimal` on Claude Fable 5.2). No price is copied from Pi's catalog: Pi's
+  `allowedFallbackModels` (Anthropic's server-side fallback) is kept without its `cost`.
   Every other model, Claude models Pi doesn't have by that id, and Claude models with no output limit on providers.dev
   stay on the Codex format.
 - **Setting:** `claudeMessages` in `provimux.json` (or `PROVIMUX_CLAUDE_MESSAGES`) is `"auto"` by default.
@@ -605,7 +608,8 @@ instead of the Codex Responses format every other model uses. This happens autom
 Through CLIProxyAPI Pi sees one provider, so its model list does not say which of your API keys (or logins) serves a
 model, nor whose. [Provimux](https://github.com/ngvoicu/provimux), or a CLIProxyAPI that lists its credentials
 ([router-for-me/CLIProxyAPI#7634](https://github.com/router-for-me/CLIProxyAPI/pull/7634)), is asked for them with the
-plain model list (`GET /v1/models?include=accounts`, one request per model list refresh), and each model's name then
+plain model list (`GET /v1/models?include=entries`, Provimux's contract 2; a gateway whose answer is not contract 2
+is asked `include=accounts` next), and each model's name then
 ends with where it comes from:
 
 ```
@@ -674,9 +678,11 @@ entry, fills a blank, or matches a name. Where providers.dev has no value, the v
 needs a number). providers.dev's own worked examples ([reading-examples.json](https://providers.dev/reading-examples.json))
 are part of this package's tests.
 
-**Which entry.** Your server says which providers.dev entry each model is: for each account behind the model, in the
-order the server tries them, the entries its recorded answers named (Provimux's `answered`), else the entry the server
-states it expects for that account, where it states one. Nothing else names an entry: not the model's name, not its
+**Which entry.** Your server says which providers.dev entry each model is, in Provimux's contract 2
+(`GET /v1/models?include=entries`): for each account behind the model, in the order the server tries them, the
+entries its recorded answers named (`answered`), else the entry the server states it expects for that account
+(`expected`, where its routing leaves no doubt), and what it adds to a request there (`adds`: the 1-hour cache on a
+Claude login). Those two come only with `include=entries`. Nothing else names an entry: not the model's name, not its
 owner, not the account's credential or host.
 
 - **One entry:** that entry's values.
@@ -684,15 +690,17 @@ owner, not the account's credential or host.
   answered as two models): the smallest window and output limit, unknown where one of them has none, and the whole
   price of the dearest entry (the highest input price, then the highest output price, then the first ref in character
   order). Parts of two entries are never mixed. Levels and kinds of input are what they all state, unknown where two
-  differ.
+  differ. An account that may answer and names no entry (neither `answered` nor `expected`) is one of them, of which
+  nothing is known: every value of the name is then unknown.
 - **No entry named** (plain CLIProxyAPI, or a model no answer has named yet): every value is unknown: price 0, window
   unknown, output limit unknown, no thinking levels, text input only, no service tier. Pi's log says so once. When
-  an answer names an entry the list did not name, pi-provimux reads the list once more and registers the models again
-  with that entry's values.
+  an answer names an entry the list did not name for that model and account, pi-provimux reads the list once more and
+  registers the models again with that entry's values (an alias whose first answer names an entry another model already
+  named too).
 
 | Value | providers.dev field | Unknown |
 | ----- | ------------------- | ------- |
-| Input, output, cache read | the entry's `price_at_publication.rates`, in USD per million tokens; from `next_change.at` on, `next_change.rates` | 0 |
+| Input, output, cache read | the entry's `price_at_publication.rates`, in USD per million tokens; from `next_change.at` on, `next_change.rates`, at that instant (the models are registered again then, and a saved list is priced at the instant it is read, offline too) | 0 |
 | Cache write | the rate keyed by the lifetime the request carries: the one the server states it adds, else Pi's (`1h` with `PI_CACHE_RETENTION=long` on a Claude-format model), else the entry's default; a rate keyed by no lifetime is the price of every lifetime | 0 |
 | Prices above a prompt size | `price_at_publication.tiers`, Pi's `inputTokensAbove` | the base price at every size |
 | Fast (`priority`) and Ultra Fast (`ultrafast`) | `price_at_publication.service_tiers`, the item of the tier the request sends, with its own tiers | 0, said as "price unknown"; never the base price or the other tier's |
@@ -705,21 +713,34 @@ owner, not the account's credential or host.
 | Thinking levels | the listing's `reasoning.levels` (`none` is Pi's off); a level Pi has no slot for is not offered | none: thinking off only |
 | Kinds of input | the listing's `input_modalities` (text, image) | text only |
 
-pi-provimux asks providers.dev only for the providers of the entries your server names
-(`/api/v1/entries?provider=…`, `/api/v1/listings/{provider}`, `/api/v1/meta`) and for each named entry in full
-(`/api/v1/entries/{provider}/{model}`), and keeps each answer for a day at
-`~/.pi/agent/tmp/providers-dev-data.json`, with the `ETag` it came with and the dataset's version and date. After a
-day it asks again with `If-None-Match`, and a 304 keeps what is held; when the dataset's version changed, every answer
-is asked again. When providers.dev cannot be reached it uses that copy, however old; with none, every value is unknown.
-With Pi offline it uses the copy only. Models whose effort switch or default effort is not published are named once in
-Pi's log.
+**Each answer, at the entry that answered.** Before an answer Pi counts with the registered price: for a name several
+entries may answer, the dearest one's, and cache writes at the lifetime the request was expected to carry. Once the
+answer names its entry, that entry alone counts for it (R8), and the cache writes it reports are priced by the lifetime
+they were written with (R5: Anthropic's 5-minute and 1-hour split). Pi lets an extension replace an assistant message
+at `message_end`, before the session stores it, so pi-provimux settles each named answer's cost there: what Pi records
+and sums is the answering entry's price. An answer that names no entry keeps Pi's estimate.
+
+pi-provimux asks providers.dev only by provider: for each provider of the entries your server names,
+`/api/v1/providers/{provider}?view=full` (its summaries, and its entries in full, which carry `effort_updates` and
+the default effort) and `/api/v1/listings/{provider}`, with `/api/v1/meta`. No request names a model. Each answer is
+kept for a day at `~/.pi/agent/tmp/providers-dev-data.json` (owner-only, 0600), with the `ETag` it came with and
+the dataset it is of. After a day it asks again with `If-None-Match`, and a 304 keeps what is held; when the
+dataset's version changed, every answer is asked again. Two datasets are never mixed: the values come from answers
+of one dataset, and when a later dataset could be read only in part, the last complete set is used and Pi's log says
+which dataset and date it is. When providers.dev cannot be reached it uses that copy, however old; with none, every
+value is unknown. With Pi offline it uses the copy only. Models whose effort switch or default effort is not
+published are named once in Pi's log.
 
 **An unknown window and output limit, in Pi.** Pi (1.6.0 and 1.7.0) marks a window it does not know as 0: its context
 usage shows none, its check before a prompt compacts by no window, and it fits no output limit to a window of 0. One
 check does not: after each answer, `_checkCompaction` compacts when `tokens > window - reserve`, which a window of 0
 always is, so a long session would be compacted after every answer. pi-provimux registers an unknown window as 0, and
 cancels that compaction (reason `threshold`) for its models of an unknown window (Pi shows "Auto-compaction
-cancelled"); a compaction after a context overflow, and `/compact`, go ahead. An output limit of 0 would be worse:
+cancelled"); a compaction after a context overflow, and `/compact`, go ahead. **Its limit:** Pi asks every extension
+in the order they were loaded, and pi-provimux cannot run first. Another extension whose own handler of that
+compaction runs before pi-provimux's (one that writes its own summary) may already have started it, and paid for it,
+when pi-provimux cancels. pi-cache-keeper's next release skips its own compaction where the window is unknown, and a
+one-line guard in Pi itself is being proposed. An output limit of 0 would be worse:
 with an unknown window Pi raises it to 1 and the Codex adapter to 16, so every answer would stop at 16 tokens. An
 unknown output limit is left out of the model, and Pi then sends none.
 
@@ -773,8 +794,8 @@ provider, and they can differ in window, prompt-cache lifetime and price. This p
 each entry up on providers.dev. [pi-cache-keeper](https://github.com/ngvoicu/pi-cache-keeper) uses it.
 
 - **`model-upstreams:request`**: an extension that wants the routes sends this (any payload). This package then asks
-  the server `GET /v1/models?include=accounts` again and answers. Without such an extension this adds no request;
-  the model list itself is always loaded with `?include=accounts`, for the entries, the names and the Claude Messages
+  the server `GET /v1/models?include=entries` (else `?include=accounts`) again and answers. Without such an extension
+  this adds no request; the model list itself is always loaded that way, for the entries, the names and the Claude Messages
   format. The answer belongs to the session that asked: when it ends (quit, `/reload`, another session) before the
   list arrives, the lookup is aborted and nothing is said.
 - **`model-upstreams`**: `{ provider, models: { [modelId]: { upstreams, fallbacks? } } }`, the answer, again after

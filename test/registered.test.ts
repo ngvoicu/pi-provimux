@@ -1,6 +1,6 @@
 // What pi-provimux registers in Pi for each of the gateway's models: every value from providers.dev, read by its rules,
 // for the entries the gateway names, and nothing else. providers.dev answers with its worked examples' dataset.
-import { mkdtempSync, readdirSync, readFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -13,6 +13,7 @@ import {
 	requestLifetime,
 	tierPricePublished,
 } from "../extensions/lib.ts";
+import { fetchDataset } from "../extensions/providers-dev.ts";
 import { gatewayRoute, priceSizes, registeredValues } from "../extensions/registered.ts";
 import { exampleDataset, providersDevAnswer, type WorkedExamples } from "./providers-dev-fixture.ts";
 
@@ -86,13 +87,24 @@ async function load(
 		const answer = providersDevAnswer(data, url, asked, 200, init);
 		if (answer) return answer;
 		if (url.includes("client_version")) return Response.json(CODEX_LIST);
-		if (url.endsWith("/v1/models?include=accounts")) {
+		const include = url.match(/\/v1\/models\?include=(entries|accounts)$/)?.[1];
+		if (include) {
+			// Plain CLIProxyAPI: its plain list, whatever is asked.
 			if (accounts === null) return Response.json({ data: CODEX_LIST.models.map((model) => ({ id: model.slug })) });
+			// Provimux, as it serves contract 2 (include=entries): expected and adds on a row with a marker, on
+			// include=entries only; include=accounts without them.
+			const rows = (list: unknown[]) =>
+				list.map((row, index) => {
+					const { expected, adds, ...rest } = row as Record<string, unknown>;
+					const marked = { account: `a.row${index}`, ...rest };
+					return include === "entries" ? { ...marked, expected: expected ?? null, adds: adds ?? {} } : marked;
+				});
 			return Response.json({
+				...(include === "entries" ? { contract: 2 } : {}),
 				data: CODEX_LIST.models.map((model) => ({
 					id: model.slug,
 					owned_by: options.owners?.[model.slug] ?? "acme",
-					accounts: accounts[model.slug] ?? [],
+					accounts: rows(accounts[model.slug] ?? []),
 				})),
 			});
 		}
@@ -170,6 +182,20 @@ describe("every value from providers.dev, for the entry the gateway names", () =
 		expect(pair.contextWindow).toBe(120_000);
 		expect(pair.maxTokens).toBe(32_000);
 		expect(pair.entries).toEqual(["acme-plan/acme-large", "acme/acme-small"]);
+	});
+
+	// The review's case (R8): a named login and an eligible API account with neither answered nor expected. The key may
+	// answer, as something of which nothing is known: no smallest limit and no dearest price can be told.
+	it("a named account and one that names nothing: every value unknown, not the named account's", async () => {
+		const { models } = await load({
+			accounts: { ...ACCOUNTS, "acme-large": [account("oauth", ["acme/acme-large"]), account("apikey", [])] },
+		});
+		const large = models["acme-large"]!;
+		expect(large.contextWindow).toBe(0);
+		expect(large).not.toHaveProperty("maxTokens");
+		expect(large.cost).toEqual({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0 });
+		expect(large.reasoning).toBe(false);
+		expect(large.entries).toEqual(["acme/acme-large"]);
 	});
 
 	it("a subscription with no price to count it at (not_applicable): price 0; its output limit from the listing (R7)", async () => {
@@ -315,7 +341,16 @@ describe("the Claude Messages format", () => {
 			expect(large.api).toBe("anthropic-messages");
 			expect(large.maxTokens).toBe(64_000);
 			// Pi's value for each level, for the levels providers.dev lists only (not max).
-			expect(large.thinkingLevelMap).toEqual({ off: null, low: "l", medium: "m", high: "h", max: null });
+			// Every level Pi knows, explicitly: the listed ones with Pi's value, every other one unsupported.
+			expect(large.thinkingLevelMap).toEqual({
+				off: null,
+				minimal: null,
+				low: "l",
+				medium: "m",
+				high: "h",
+				xhigh: null,
+				max: null,
+			});
 			expect(large.compat).toEqual({ x: 1 });
 			// acme-plan/acme-old has no output limit: it stays on the Codex format.
 			expect(models["acme-old"]!.api).toBeUndefined();
@@ -371,22 +406,21 @@ describe("registeredValues, the function providers.dev's check calls", () => {
 
 describe("providers.dev's answers, kept a day, asked again with If-None-Match", () => {
 	const path = (url: string) => url.replace("https://providers.dev/api/v1", "");
-	const NAMED = ["acme-plan/acme-large", "acme-plan/acme-old", "acme/acme-fast", "acme/acme-large", "acme/acme-small"];
-
-	it("asks by provider, and for each named entry in full; never by a model to look up; from disk within a day", async () => {
+	it("asks by provider only (the provider in full, its listing) and never by model; from disk within a day; owner-only", async () => {
 		const agentDir = mkdtempSync(join(tmpdir(), "pi-provimux-data-"));
 		const first = await load({ agentDir });
 		expect(first.asked.map(path).sort()).toEqual(
 			[
 				"/meta",
-				"/entries?provider=acme&limit=200&offset=0",
-				"/entries?provider=acme-plan&limit=200&offset=0",
+				"/providers/acme?view=full",
+				"/providers/acme-plan?view=full",
 				"/listings/acme",
 				"/listings/acme-plan",
-				...NAMED.map((ref) => `/entries/${ref}`),
 			].sort(),
 		);
 		expect(readdirSync(join(agentDir, "tmp"))).toEqual(["providers-dev-data.json"]);
+		// Written 0600, like the key file and the saved model list, whatever the umask.
+		expect(statSync(join(agentDir, "tmp", "providers-dev-data.json")).mode & 0o777).toBe(0o600);
 		const held = JSON.parse(readFileSync(join(agentDir, "tmp", "providers-dev-data.json"), "utf8"));
 		expect(held.meta.data.dataset_version).toBe("example000000001");
 		expect(held.meta.etag).toMatch(/^".+"$/);
@@ -418,6 +452,40 @@ describe("providers.dev's answers, kept a day, asked again with If-None-Match", 
 		expect(changed.models["acme-large"]!.contextWindow).toBe(500_000);
 		const held = JSON.parse(readFileSync(join(agentDir, "tmp", "providers-dev-data.json"), "utf8"));
 		expect(held.meta.data.dataset_version).toBe("example000000002");
+	});
+
+	// The review's replay: /meta moved from dataset A to B, and the provider's answer could not be read (the listing could).
+	it("a partial outage mixes no datasets: the last complete set is used, and its dataset is said", async () => {
+		const agentDir = mkdtempSync(join(tmpdir(), "pi-provimux-outage-"));
+		const a = exampleDataset();
+		a.meta = { ...(a.meta as object), dataset_version: "A", generated_at: "2027-03-01T00:00:00.000Z" };
+		const refs = ["acme/acme-small", "acme/acme-large"];
+		const serve = (data: typeof a, failing: RegExp | null) =>
+			vi.stubGlobal("fetch", async (input: unknown, init?: { headers?: unknown }) => {
+				const url = String(input);
+				if (failing?.test(url)) throw new TypeError("fetch failed");
+				return providersDevAnswer(data, url, [], 200, init)!;
+			});
+		serve(a, null);
+		const before = await fetchDataset(agentDir, refs);
+		expect(before.held).toEqual({ dataset: "A", generatedAt: "2027-03-01T00:00:00.000Z", latest: true });
+		vi.setSystemTime(new Date("2027-03-04T00:00:00.000Z"));
+		const b = exampleDataset();
+		b.meta = { ...(b.meta as object), dataset_version: "B", generated_at: "2027-03-04T00:00:00.000Z" };
+		b.summaries.find((one) => one.ref === "acme/acme-large")!.safe.input_window.value = 500_000;
+		b.listings.find((one) => one.provider === "acme")!.models[0].max_output = 1;
+		serve(b, /\/providers\//);
+		const after = await fetchDataset(agentDir, refs);
+		// Dataset A whole: its summaries and its listing, not B's listing beside A's summaries; and said as not the latest.
+		expect(after.held).toEqual({ dataset: "A", generatedAt: "2027-03-01T00:00:00.000Z", latest: false });
+		expect((after.meta as { dataset_version: string }).dataset_version).toBe("A");
+		expect(after.summaries).toHaveLength(a.summaries.filter((one) => one.provider === "acme").length);
+		expect(after.listings).toEqual(a.listings.filter((one) => one.provider === "acme"));
+		// The read that brings B whole: B.
+		serve(b, null);
+		vi.setSystemTime(new Date("2027-03-05T00:00:00.000Z"));
+		const whole = await fetchDataset(agentDir, refs);
+		expect(whole.held).toEqual({ dataset: "B", generatedAt: "2027-03-04T00:00:00.000Z", latest: true });
 	});
 
 	it("providers.dev not answering: the copy on disk, however old; none held: unknown", async () => {

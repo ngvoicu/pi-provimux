@@ -351,8 +351,9 @@ describe("Fast catalog mapping", () => {
 		const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
 			const answer = providersDevAnswer(data, String(input));
 			if (answer) return answer;
-			if (String(input).endsWith("include=accounts")) {
+			if (String(input).endsWith("include=entries")) {
 				return Response.json({
+					contract: 2,
 					data: [
 						{ id: "gpt-5.4", accounts: named("openai/gpt-5.4") },
 						{ id: "gpt-5.5", accounts: named("openai/gpt-5.5") },
@@ -400,9 +401,10 @@ describe("Fast pricing mapping", () => {
 		const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
 			const answer = providersDevAnswer(data, String(input));
 			if (answer) return answer;
-			if (String(input).endsWith("include=accounts")) {
+			if (String(input).endsWith("include=entries")) {
 				const answered = [{ entry: "openai/gpt-5.6-sol", on: "2026-12-01" }];
 				return Response.json({
+					contract: 2,
 					data: [{ id: "gpt-5.6-sol", accounts: [{ provider: "codex", kind: "apikey", answered }] }],
 				});
 			}

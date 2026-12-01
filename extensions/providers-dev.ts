@@ -1,17 +1,23 @@
 /**
- * providers.dev's answers this extension reads its values from, and nothing else: for every provider an entry the
- * gateway names is at, the summaries of its entries (`/api/v1/entries?provider=…`) and its listing
- * (`/api/v1/listings/{provider}`); for each named entry, the entry in full (`/api/v1/entries/{provider}/{model}`, for the
- * capabilities a summary does not carry); and `/api/v1/meta` for the dataset's version and date. A request names
- * providers, or one named entry, never a model to look up.
+ * providers.dev's answers this extension reads its values from, and nothing else. For every provider an entry the
+ * gateway names is at, two requests, both naming the provider only:
+ * - `/api/v1/providers/{provider}?view=full`: the summaries of its entries (`entries`, the same as
+ *   `/api/v1/entries?provider=…`, whole, not paged) and its entries in full (`models`, by model id), which carry the
+ *   capabilities a summary does not (`effort_updates`, `capabilities.reasoning.default`);
+ * - `/api/v1/listings/{provider}`: what its models accept, and a limit an entry lacks.
+ * And `/api/v1/meta` for the dataset's version and date. No request names a model.
  *
- * They are kept on disk (`<agentDir>/tmp/providers-dev-data.json`) as received, each with when it was read and the
- * `ETag` it came with. An answer read within the last day is not asked again; an older one is asked again with
- * `If-None-Match`, and a 304 keeps it as held. When the dataset's version changed, every answer held is asked again
- * (with its `ETag`), so that no two datasets are mixed. A read that fails keeps what is held, however old. Pi offline
- * (PI_OFFLINE): the copy on disk only. Nothing held: every value is unknown.
+ * Each answer is kept on disk (`<agentDir>/tmp/providers-dev-data.json`, owner-only) as received, with when it was read,
+ * the `ETag` it came with, and the dataset it is of (its `meta.dataset_version` and `generated_at`). An answer read
+ * within the last day is not asked again; an older one is asked again with `If-None-Match`, and a 304 keeps it. When the
+ * dataset's version changed, every answer held is asked again.
+ *
+ * No two datasets are mixed. The answers used are all of one dataset: the newest dataset every held answer of these
+ * providers has (the one before is kept beside each answer that moved on). When a read failed part way (`/meta` moved
+ * on and a provider's answer did not), the last complete set is used, and the dataset it is of is said (`held`). Pi
+ * offline (PI_OFFLINE): the copy on disk only. Nothing held: every value is unknown.
  */
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { isPiOffline } from "./offline.ts";
@@ -20,33 +26,46 @@ import type { Dataset } from "./reading.ts";
 export const PROVIDERS_DEV_API = "https://providers.dev/api/v1";
 /** An answer is asked again once a day. */
 export const DATA_TTL_MS = 24 * 60 * 60 * 1000;
-export const DATA_REQUEST_TIMEOUT_MS = 15_000;
+export const DATA_REQUEST_TIMEOUT_MS = 30_000;
 /** The version of the disk copy's structure: a change makes an older copy unread, and the next start fetches again. */
-export const DATA_CACHE_SCHEMA = 2;
-/** The largest page /api/v1/entries gives. */
-const PAGE = 200;
+export const DATA_CACHE_SCHEMA = 3;
 
-/** One answer as held: its body (`data` of the API's envelope, or a page's list), when it was read, its ETag. */
-interface Held {
+/** One answer as held. */
+export interface Held {
 	fetchedAt: number;
 	etag?: string;
 	/** The answer's `data`; null: providers.dev has no such resource (404). */
 	data: unknown;
-	/** A page of a list: the offset of the next page; null on the last. */
-	next?: number | null;
+	/** The dataset the answer is of: its `meta.dataset_version` (else the X-Dataset-Version header). */
+	dataset?: string;
+	/** That dataset's `generated_at`. */
+	generatedAt?: string;
 }
 
 interface DataFile {
 	schema: number;
-	/** /api/v1/meta, as held. */
+	/** /api/v1/meta, as last read. */
 	meta?: Held;
-	/** Every other answer, by its URL. */
+	/** Every other answer, by its URL, as last read. */
 	answers: Record<string, Held>;
+	/** The answer of the dataset before, where a later read brought another dataset: the last complete set's part. */
+	previous: Record<string, Held>;
+	/** /api/v1/meta's `data` of each dataset an answer held is of. */
+	metas: Record<string, unknown>;
 }
 
-/** The dataset the reader takes, with the entries in full of the named refs (ref → the entry, as `/entries/{ref}` gives it). */
+/** Which dataset the values are of, and whether it is the newest providers.dev was seen to publish. */
+export interface HeldInfo {
+	dataset: string | null;
+	generatedAt: string | null;
+	/** false: a later dataset is published and could not be read whole; the values are of `dataset`. */
+	latest: boolean;
+}
+
+/** The dataset the reader takes, with the entries in full (ref → the entry) and which dataset it is. */
 export interface HeldDataset extends Dataset {
 	full: Record<string, unknown>;
+	held: HeldInfo;
 }
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
@@ -60,21 +79,35 @@ export function dataCachePath(agentDir?: string): string {
 function readDataFile(path: string): DataFile {
 	try {
 		const parsed: unknown = JSON.parse(readFileSync(path, "utf8"));
-		if (isRecord(parsed) && parsed.schema === DATA_CACHE_SCHEMA && isRecord(parsed.answers))
-			return parsed as unknown as DataFile;
+		if (isRecord(parsed) && parsed.schema === DATA_CACHE_SCHEMA && isRecord(parsed.answers)) {
+			return {
+				schema: DATA_CACHE_SCHEMA,
+				answers: parsed.answers as Record<string, Held>,
+				previous: (isRecord(parsed.previous) ? parsed.previous : {}) as Record<string, Held>,
+				metas: isRecord(parsed.metas) ? parsed.metas : {},
+				...(isRecord(parsed.meta) ? { meta: parsed.meta as unknown as Held } : {}),
+			};
+		}
 	} catch {
 		// None held, or of another structure: read again.
 	}
-	return { schema: DATA_CACHE_SCHEMA, answers: {} };
+	return { schema: DATA_CACHE_SCHEMA, answers: {}, previous: {}, metas: {} };
 }
 
+/** Written owner-only (0600), whole, through a temporary file: it names the providers the gateway's entries are at. */
 function writeDataFile(path: string, file: DataFile): void {
+	const temporary = `${path}.${process.pid}.${Date.now()}.tmp`;
 	try {
-		mkdirSync(dirname(path), { recursive: true });
-		const temporary = `${path}.${process.pid}.tmp`;
-		writeFileSync(temporary, JSON.stringify(file), "utf8");
+		mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+		writeFileSync(temporary, JSON.stringify(file), { encoding: "utf8", mode: 0o600, flag: "wx" });
+		chmodSync(temporary, 0o600);
 		renameSync(temporary, path);
 	} catch {
+		try {
+			unlinkSync(temporary);
+		} catch {
+			// Never created, or already renamed.
+		}
 		// A disk that cannot be written: the next start fetches again.
 	}
 }
@@ -97,37 +130,102 @@ export function providersOf(refs: Iterable<string>): string[] {
 	return [...providers].sort();
 }
 
-/** The addresses read: a page of a provider's summaries, its listing, a named entry in full, the dataset's meta. */
-export const entriesUrl = (provider: string, offset: number) =>
-	`${PROVIDERS_DEV_API}/entries?provider=${encodeURIComponent(provider)}&limit=${PAGE}&offset=${offset}`;
+/** The addresses read: a provider in full (its summaries and entries), its listing, the dataset's meta. */
+export const providerUrl = (provider: string) =>
+	`${PROVIDERS_DEV_API}/providers/${encodeURIComponent(provider)}?view=full`;
 export const listingUrl = (provider: string) => `${PROVIDERS_DEV_API}/listings/${encodeURIComponent(provider)}`;
-export const fullUrl = (ref: string) => {
-	const split = splitRef(ref)!;
-	return `${PROVIDERS_DEV_API}/entries/${encodeURIComponent(split.provider)}/${split.model.split("/").map(encodeURIComponent).join("/")}`;
-};
 export const META_URL = `${PROVIDERS_DEV_API}/meta`;
 
-/** The answers held for these refs, as the reader takes them. Pi's providers are not read here: no Pi route. */
+const urlsOf = (providers: readonly string[]) =>
+	providers.flatMap((provider) => [providerUrl(provider), listingUrl(provider)]);
+
+/**
+ * The answer of `url` in dataset `dataset`, last read or the one before; an answer of no stated dataset fits any.
+ * No dataset (none stated by any answer held): the answer last read.
+ */
+function answerOf(file: DataFile, url: string, dataset: string | undefined): Held | undefined {
+	if (dataset === undefined) return file.answers[url];
+	for (const held of [file.answers[url], file.previous[url]]) {
+		if (held && (held.dataset === undefined || held.dataset === dataset)) return held;
+	}
+	return undefined;
+}
+
+/** The datasets the answers of these URLs are of, newest first: the one /meta last named, then by publication. */
+function datasetsOf(
+	file: DataFile,
+	urls: readonly string[],
+	newest?: string,
+): Array<{ dataset: string; generatedAt: string }> {
+	const seen = new Map<string, string>();
+	for (const url of urls) {
+		for (const held of [file.answers[url], file.previous[url]]) {
+			if (held?.dataset) seen.set(held.dataset, held.generatedAt ?? "");
+		}
+	}
+	const rank = (one: { dataset: string; generatedAt: string }) =>
+		[one.dataset === newest ? 1 : 0, one.generatedAt] as const;
+	return [...seen]
+		.map(([dataset, generatedAt]) => ({ dataset, generatedAt }))
+		.sort((a, b) => {
+			const [x, y] = [rank(a), rank(b)];
+			return y[0] - x[0] || (x[1] < y[1] ? 1 : x[1] > y[1] ? -1 : 0);
+		});
+}
+
+/**
+ * The answers held for these refs as the reader takes them, all of one dataset: the newest dataset every held answer
+ * of their providers has; where none has them all, the newest one, with the providers it lacks left out (unknown).
+ */
 function datasetOf(file: DataFile, refs: readonly string[]): HeldDataset {
+	const providers = providersOf(refs);
+	const held = urlsOf(providers).filter((url) => file.answers[url] || file.previous[url]);
+	const newest =
+		isRecord(file.meta?.data) && typeof file.meta.data.dataset_version === "string"
+			? file.meta.data.dataset_version
+			: undefined;
+	const candidates = datasetsOf(file, held, newest);
+	const chosen = candidates.find(({ dataset }) => held.every((url) => answerOf(file, url, dataset))) ?? candidates[0];
+	const info: HeldInfo = {
+		dataset: chosen?.dataset ?? null,
+		generatedAt: chosen?.generatedAt || null,
+		latest: chosen === undefined || newest === undefined || chosen.dataset === newest,
+	};
 	const summaries: unknown[] = [];
 	const listings: unknown[] = [];
-	for (const provider of providersOf(refs)) {
-		let offset: number | null = 0;
-		while (offset !== null) {
-			const page: Held | undefined = file.answers[entriesUrl(provider, offset)];
-			if (!page || !Array.isArray(page.data)) break;
-			summaries.push(...page.data);
-			offset = typeof page.next === "number" && page.next > offset ? page.next : null;
-		}
-		const listing = file.answers[listingUrl(provider)];
-		if (listing && isRecord(listing.data)) listings.push(listing.data);
-	}
 	const full: Record<string, unknown> = {};
-	for (const ref of refs) {
-		const held = splitRef(ref) ? file.answers[fullUrl(ref)] : undefined;
-		if (held && isRecord(held.data) && isRecord(held.data.entry)) full[ref] = held.data.entry;
+	if (chosen || held.length > 0) {
+		for (const provider of providers) {
+			const whole = answerOf(file, providerUrl(provider), chosen?.dataset)?.data;
+			if (isRecord(whole)) {
+				if (Array.isArray(whole.entries)) summaries.push(...whole.entries);
+				if (isRecord(whole.models)) {
+					for (const ref of refs) {
+						const split = splitRef(ref);
+						if (split?.provider === provider && Object.hasOwn(whole.models, split.model))
+							full[ref] = whole.models[split.model];
+					}
+				}
+			}
+			const listing = answerOf(file, listingUrl(provider), chosen?.dataset)?.data;
+			if (isRecord(listing)) listings.push(listing);
+		}
 	}
-	return { meta: file.meta?.data ?? null, summaries, listings, pi_providers: [], full };
+	const meta = chosen
+		? (file.metas[chosen.dataset] ?? { dataset_version: chosen.dataset, generated_at: chosen.generatedAt || null })
+		: isRecord(file.meta?.data)
+			? file.meta.data
+			: null;
+	return { meta, summaries, listings, pi_providers: [], full, held: info };
+}
+
+/** The dataset an answer is of: its envelope's `meta`, else the response's headers. */
+function datasetTag(body: unknown, headers: Headers): Pick<Held, "dataset" | "generatedAt"> {
+	const meta = isRecord(body) && isRecord(body.meta) ? body.meta : {};
+	const dataset = typeof meta.dataset_version === "string" ? meta.dataset_version : headers.get("x-dataset-version");
+	const generatedAt =
+		typeof meta.generated_at === "string" ? meta.generated_at : headers.get("x-dataset-generated-at");
+	return { ...(dataset ? { dataset } : {}), ...(generatedAt ? { generatedAt } : {}) };
 }
 
 /**
@@ -140,23 +238,31 @@ async function ask(url: string, held: Held | undefined, signal: AbortSignal, now
 	const response = await fetch(url, { headers, signal });
 	const etag = response.headers.get("etag") ?? undefined;
 	if (response.status === 304 && held) return { ...held, fetchedAt: now, ...(etag ? { etag } : {}) };
-	if (response.status === 404) return { fetchedAt: now, ...(etag ? { etag } : {}), data: null };
+	if (response.status === 404)
+		return { fetchedAt: now, ...(etag ? { etag } : {}), data: null, ...datasetTag(undefined, response.headers) };
 	if (!response.ok) return undefined;
 	const body: unknown = await response.json();
 	if (!isRecord(body)) return undefined;
-	const next = body.next_offset;
-	return {
-		fetchedAt: now,
-		...(etag ? { etag } : {}),
-		data: body.data ?? null,
-		...(Array.isArray(body.data) ? { next: typeof next === "number" ? next : null } : {}),
-	};
+	return { fetchedAt: now, ...(etag ? { etag } : {}), data: body.data ?? null, ...datasetTag(body, response.headers) };
+}
+
+/** Keeps an answer; one of another dataset than the held one moves that one to `previous`. */
+function keep(file: DataFile, url: string, answer: Held): void {
+	const before = file.answers[url];
+	if (before && before.dataset !== undefined && answer.dataset !== undefined && before.dataset !== answer.dataset)
+		file.previous[url] = before;
+	file.answers[url] = answer;
+}
+
+/** What is held on disk for these refs, with no request: the offline read, and the reprice of a saved list. */
+export function readHeldDataset(agentDir: string | undefined, refs: Iterable<string>): HeldDataset {
+	return datasetOf(readDataFile(dataCachePath(agentDir)), [...new Set(refs)].sort());
 }
 
 /**
  * providers.dev's answers for these refs: what is held where it is less than a day old, else asked again (with its
- * ETag). An answer whose read fails keeps what is held, however old; one never read is not in the dataset (its values
- * are unknown).
+ * ETag). An answer whose read fails keeps what is held, however old; a provider never read is not in the dataset (its
+ * values are unknown). The answers used are always of one dataset (`held`).
  */
 export async function fetchDataset(
 	agentDir: string | undefined,
@@ -168,58 +274,48 @@ export async function fetchDataset(
 	const path = dataCachePath(agentDir);
 	const file = readDataFile(path);
 	const fresh = (held: Held | undefined) => !!held && held.fetchedAt <= now && now - held.fetchedAt < DATA_TTL_MS;
-	if (isPiOffline()) return datasetOf(file, named);
+	const urls = urlsOf(providersOf(named));
+	if (isPiOffline() || (urls.every((url) => fresh(file.answers[url])) && fresh(file.meta)))
+		return datasetOf(file, named);
 	const timeout = AbortSignal.timeout(DATA_REQUEST_TIMEOUT_MS);
 	const requestSignal = signal ? AbortSignal.any([signal, timeout]) : timeout;
 	let changed = false;
-	/** Asks for one answer where it is not fresh (or `force`), keeping it where the read fails. */
-	const refresh = async (url: string, force: boolean) => {
-		const held = file.answers[url];
-		if (!force && fresh(held)) return held;
+	const read = async (url: string, held: Held | undefined) => {
 		try {
-			const answer = await ask(url, held, requestSignal, now);
-			if (!answer) return held;
-			file.answers[url] = answer;
-			changed = true;
-			return answer;
+			return await ask(url, held, requestSignal, now);
 		} catch {
-			return held;
+			return undefined;
 		}
 	};
-	const providers = providersOf(named);
-	const urlsHeld = () => [
-		...providers.flatMap((provider) => [entriesUrl(provider, 0), listingUrl(provider)]),
-		...named.map(fullUrl),
-	];
-	if (urlsHeld().every((url) => fresh(file.answers[url])) && fresh(file.meta)) return datasetOf(file, named);
 	try {
 		// The dataset's version first: another version than the one held asks every answer again.
 		const before = isRecord(file.meta?.data) ? file.meta.data.dataset_version : undefined;
-		const meta = await (async () => {
-			try {
-				return await ask(META_URL, file.meta, requestSignal, now);
-			} catch {
-				return undefined;
-			}
-		})();
+		const meta = await read(META_URL, file.meta);
 		if (meta) {
 			file.meta = meta;
 			changed = true;
+			if (isRecord(meta.data) && typeof meta.data.dataset_version === "string")
+				file.metas[meta.data.dataset_version] = meta.data;
 		}
 		const after = isRecord(file.meta?.data) ? file.meta.data.dataset_version : undefined;
 		const force = after !== undefined && before !== undefined && after !== before;
-		await Promise.all([
-			...providers.map(async (provider) => {
-				let offset: number | null = 0;
-				while (offset !== null) {
-					const page: Held | undefined = await refresh(entriesUrl(provider, offset), force);
-					if (!page || !Array.isArray(page.data)) break;
-					offset = typeof page.next === "number" && page.next > offset ? page.next : null;
-				}
+		await Promise.all(
+			urls.map(async (url) => {
+				const held = file.answers[url];
+				if (!force && fresh(held)) return;
+				const answer = await read(url, held);
+				if (!answer) return;
+				keep(file, url, answer);
+				changed = true;
 			}),
-			...providers.map((provider) => refresh(listingUrl(provider), force)),
-			...named.map((ref) => refresh(fullUrl(ref), force)),
-		]);
+		);
+		// Only the metas of a dataset an answer is held of are kept.
+		const inUse = new Set(
+			[...Object.values(file.answers), ...Object.values(file.previous), ...(file.meta ? [file.meta] : [])]
+				.map((held) => held.dataset ?? (isRecord(held.data) ? held.data.dataset_version : undefined))
+				.filter((one): one is string => typeof one === "string"),
+		);
+		for (const dataset of Object.keys(file.metas)) if (!inUse.has(dataset)) delete file.metas[dataset];
 	} finally {
 		if (changed) writeDataFile(path, file);
 	}

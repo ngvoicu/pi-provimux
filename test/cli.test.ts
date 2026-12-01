@@ -21,7 +21,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { gunzipSync, zstdDecompressSync } from "node:zlib";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { DATA_CACHE_SCHEMA, dataCachePath, entriesUrl, fullUrl, listingUrl } from "../extensions/providers-dev.ts";
+import { DATA_CACHE_SCHEMA, dataCachePath, listingUrl, providerUrl } from "../extensions/providers-dev.ts";
 import { FellBack as FELL_BACK } from "./session-route-contract.ts";
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
@@ -522,22 +522,29 @@ function writeProvidersDev(): void {
 	};
 	mkdirSync(join(agentDir, "tmp"), { recursive: true });
 	const fetchedAt = Date.now();
-	const held = (data: unknown, next?: number | null) => ({ fetchedAt, data, ...(next !== undefined ? { next } : {}) });
+	const meta = { dataset_version: "fixture", generated_at: "2026-12-01T00:00:00.000Z" };
+	const held = (data: unknown) => ({ fetchedAt, data, dataset: meta.dataset_version, generatedAt: meta.generated_at });
 	writeFileSync(
 		dataCachePath(agentDir),
 		JSON.stringify({
 			schema: DATA_CACHE_SCHEMA,
-			meta: held({ dataset_version: "fixture", generated_at: "2026-12-01T00:00:00.000Z" }),
+			meta: held(meta),
+			metas: { fixture: meta },
+			previous: {},
 			answers: {
-				[entriesUrl("fixture", 0)]: held(models.map(summary), null),
+				// The provider in full: its summaries, and each entry with effort_updates where the fixture says so
+				// (published), else none (unknown).
+				[providerUrl("fixture")]: held({
+					provider: { id: "fixture" },
+					entries: models.map(summary),
+					models: Object.fromEntries(
+						models.map((m) => [
+							m.slug,
+							{ id: m.slug, capabilities: m.effortUpdates ? { effort_updates: true } : {} },
+						]),
+					),
+				}),
 				[listingUrl("fixture")]: held(listing),
-				// Each entry in full: effort_updates where the fixture says so (published), else not published (unknown).
-				...Object.fromEntries(
-					models.map((m) => [
-						fullUrl(`fixture/${m.slug}`),
-						held({ entry: { id: m.slug, capabilities: m.effortUpdates ? { effort_updates: true } : {} } }),
-					]),
-				),
 			},
 		}),
 	);
