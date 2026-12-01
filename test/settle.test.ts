@@ -1,8 +1,13 @@
 // Each answer's cost, settled from the entry that answered and the cache writes it reported (R8, R5): the review's
 // cases. The answer of a login-plus-key name is in test/answered-overlap.test.ts, through a real Pi session.
-import { describe, expect, it } from "vitest";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { describe, expect, it, vi } from "vitest";
+import { nextChangeOf } from "../extensions/lib.ts";
+import { fetchDataset, readHeldDataset } from "../extensions/providers-dev.ts";
 import { settledCost } from "../extensions/settle.ts";
-import { exampleDataset, withEntry } from "./providers-dev-fixture.ts";
+import { exampleDataset, providersDevAnswer, withEntry } from "./providers-dev-fixture.ts";
 
 /** USD per million tokens, as price_at_publication gives a rate. */
 const rate = (meter: string, amount: number, lifetime_s: number | null = null) => ({
@@ -88,5 +93,55 @@ describe("an answer at the price of the entry that answered (R8)", () => {
 				{ ...facts, serviceTier: "ultrafast" },
 			)?.total,
 		).toBe(0);
+	});
+});
+
+describe("an introductory price (R4): Gemini 3.8 Flash, $0.75/$3.75 before list_from, the list price from it", () => {
+	const ref = "google/gemini-3.8-flash";
+	/** The worked examples' dataset, read as providers.dev answers it and held on disk, then read back with no request. */
+	async function held() {
+		const dir = mkdtempSync(join(tmpdir(), "provimux-introductory-"));
+		const data = exampleDataset();
+		vi.stubGlobal("fetch", async (input: unknown, init?: { headers?: unknown }) =>
+			providersDevAnswer(data, String(input), [], 200, init),
+		);
+		try {
+			await fetchDataset(dir, [ref], undefined, Date.UTC(2026, 11, 1, 12));
+		} finally {
+			vi.unstubAllGlobals();
+		}
+		return readHeldDataset(dir, [ref]);
+	}
+	const answer = { input: 1000, output: 1000, cacheRead: 1000, cacheWrite: 0 };
+	const facts = (at: string) => ({ at, serviceTier: null, lifetime: null, adds: {} });
+
+	it("the held copy keeps pricing.introductory", async () => {
+		const summary = (await held()).summaries.find((one: any) => one.ref === ref) as any;
+		expect(summary.pricing.introductory).toEqual({
+			list_from: "2027-01-01",
+			until: "2026-12-31",
+			price_in: 0.75,
+			price_out: 3.75,
+		});
+	});
+
+	it("an answer settled on 2026-12-01: $0.75 in, $3.75 out, its cache reads unknown (0); on 2027-01-01, $1.50/$7.50", async () => {
+		const data = await held();
+		const december = settledCost(data, ref, answer, facts("2026-12-01T12:00:00.000Z"))!;
+		expect(december.input).toBeCloseTo((1000 * 0.75) / 1e6, 12);
+		expect(december.output).toBeCloseTo((1000 * 3.75) / 1e6, 12);
+		expect(december.cacheRead).toBe(0);
+		expect(december.total).toBeCloseTo(0.0045, 12);
+		const january = settledCost(data, ref, answer, facts("2027-01-01T00:00:00.000Z"))!;
+		expect(january.input).toBeCloseTo((1000 * 1.5) / 1e6, 12);
+		expect(january.output).toBeCloseTo((1000 * 7.5) / 1e6, 12);
+		expect(january.cacheRead).toBeCloseTo((1000 * 0.15) / 1e6, 12);
+	});
+
+	it("the registered price changes at list_from, as at a dated change", async () => {
+		expect(nextChangeOf(await held(), [ref], "2026-12-01T12:00:00.000Z")).toEqual({
+			nextPriceChange: "2027-01-01T00:00:00Z",
+		});
+		expect(nextChangeOf(await held(), [ref], "2027-01-01T00:00:00.000Z")).toEqual({});
 	});
 });

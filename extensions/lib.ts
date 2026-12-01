@@ -1243,7 +1243,10 @@ export function pricesAt(
 	return { standardCost: piCostOf(data, route, plain(null)), tierCosts };
 }
 
-/** The first instant after `at` at which a price of these entries changes (R4): the base price's, or a tier's. */
+/**
+ * The first instant after `at` at which a price of these entries changes (R4): the base price's, a tier's, or the end
+ * of an introductory price (its `list_from`).
+ */
 export function nextChangeOf(data: Dataset, refs: readonly string[], at: string): { nextPriceChange?: string } {
 	const wanted = new Set(refs);
 	const now = Date.parse(at);
@@ -1258,6 +1261,9 @@ export function nextChangeOf(data: Dataset, refs: readonly string[], at: string)
 		const pap = summary.price_at_publication;
 		consider(pap?.next_change);
 		for (const tier of pap?.service_tiers ?? []) consider(tier?.next_change);
+		// An introductory price ends at list_from: the list price applies from then (R4).
+		const listFrom = summary.pricing?.introductory?.list_from;
+		if (typeof listFrom === "string") consider({ at: `${listFrom}T00:00:00Z` });
 	}
 	return next ? { nextPriceChange: next } : {};
 }

@@ -87,6 +87,11 @@ What you will see:
 - **A dated price change takes effect at its instant.** Ultra Fast on `gpt-6.2-sol` goes from 3 to 6 times the base
   price on 2027-03-01. That happens at the change's instant, in an open session (the models are registered again
   then) and in a saved list read later, offline too.
+- **An introductory price applies until its list price starts.** Before an entry's `pricing.introductory.list_from`,
+  its price is the introductory one: Gemini 3.8 Flash on 2026-12-01 is $0.75 in and $3.75 out, not January's $1.50
+  and $7.50. The introductory price states no cache price, so cache reads and writes count 0 (unknown) until then. An
+  open session is registered again at `list_from`, as at a dated change, and each answer is settled at the price of
+  its own instant.
 - **No two providers.dev datasets are mixed.** When a later dataset can be read only in part, the last complete set is
   used, and Pi's log names its dataset and date. That set is kept until a newer one is complete, however many partial
   ones arrive in between.

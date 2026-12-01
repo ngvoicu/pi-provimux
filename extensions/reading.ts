@@ -157,13 +157,21 @@ interface SafePrice {
 	source: string | null;
 	sources: Statement[];
 }
+/** pricing.introductory (1.21.0): the rates are the list price from list_from; before it the introductory text price applies (R4). */
+interface Introductory {
+	list_from: string;
+	until: string;
+	price_in: number | null;
+	price_out: number | null;
+}
 interface Summary {
 	ref: string;
 	provider: string;
 	model: string;
 	access: string;
 	price_from: string | null;
-	pricing: { billing: Values["billing"] };
+	/** introductory is absent from a copy older than 1.21.0: read as null. */
+	pricing: { billing: Values["billing"]; introductory?: Introductory | null };
 	price_at_publication: PriceAtPublication;
 	safe: {
 		input_window: { value: number | null };
@@ -385,11 +393,29 @@ function tiered(price: PriceValues, tiers: Tier[], situation: Situation, asked: 
 }
 
 /**
+ * R4, before an introductory price's list_from: pricing.introductory states the text input and output price only, so
+ * those are its price_in and price_out, and the cache-read and cache-write prices are unknown (the published ones are
+ * the list price's). A request above a tier's size, or that names a service tier, has no introductory price stated:
+ * its whole price is unknown. Null where the situation is on or after list_from, or there is no introductory price.
+ */
+function introductoryOf(summary: Summary, situation: Situation): PriceValues | null {
+	const intro = summary.pricing.introductory ?? null;
+	if (!intro || !(Date.parse(situation.at) < Date.parse(`${intro.list_from}T00:00:00Z`))) return null;
+	if (situation.service_tier !== null) return NO_PRICE;
+	const tiers = tiersOf(summary, summary.price_at_publication.tiers).tiers;
+	if (tiers.some((tier) => situation.input_tokens > tier.input_tokens_above)) return NO_PRICE;
+	return { input: intro.price_in, output: intro.price_out, cache_read: null, cache_write: null };
+}
+
+/**
  * R3, R4, R5 and rows 9 and 10: the price of one entry for the situation, from its own price fields. On a subscription
  * entry with billing reference they hold the API list price of price_from (row 10); billing not_applicable: no price.
  */
 function priceOf(summary: Summary, situation: Situation, asked: Asked): PriceValues {
 	if (summary.pricing.billing === "not_applicable") return NO_PRICE;
+	// R4: before list_from the introductory price applies, not the list price the fields hold.
+	const introductory = introductoryOf(summary, situation);
+	if (introductory) return introductory;
 	const pap = summary.price_at_publication;
 	let rates: Rate[];
 	let tierList: Tier[] | undefined;
