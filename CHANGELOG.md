@@ -82,6 +82,9 @@ What you will see:
 - **A name with an account that names no entry has no values.** A named login with an API key that may answer and
   names nothing no longer shows the login's window and price: nothing is known of what the key would answer with
   (R8, as providers.dev now states it).
+- **One entry on two accounts counts on each.** When two accounts name the same entry and the gateway adds something
+  on one of them (the 1-hour cache on a Claude login), the model gets the smallest cache lifetime and the dearer
+  write price of the two, until an answer names its account (R8).
 - **Claude-format models offer only providers.dev's levels.** Fable 5.2 no longer offers `minimal`. No price is taken
   from Pi's catalog, including the $5/$25 of Pi's fallback model.
 - **A dated price change takes effect at its instant.** Ultra Fast on `gpt-6.2-sol` goes from 3 to 6 times the base

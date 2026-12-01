@@ -6,14 +6,16 @@ import { registeredValues } from "../extensions/registered.ts";
 import { EXAMPLES } from "./providers-dev-fixture.ts";
 
 describe("providers.dev's worked examples", () => {
-	it("are the copy this extension is tested against (version 1, 29 examples, with an account that names none and an introductory price)", () => {
+	it("are the copy this extension is tested against (version 1, 31 examples, with an account that names none, an introductory price and one entry on two accounts)", () => {
 		expect(EXAMPLES.version).toBe(1);
-		expect(EXAMPLES.examples.length).toBeGreaterThanOrEqual(29);
+		expect(EXAMPLES.examples.length).toBeGreaterThanOrEqual(31);
 		expect(EXAMPLES.examples.some((one) => one.id === "r8-an-account-that-names-none")).toBe(true);
 		for (const id of [
 			"r4-introductory-before-list-from",
 			"r4-introductory-from-list-from",
 			"r4-introductory-service-tier-before-list-from",
+			"r8-one-entry-on-two-accounts",
+			"r8-one-entry-on-two-accounts-after-an-answer",
 		])
 			expect(EXAMPLES.examples.some((one) => one.id === id)).toBe(true);
 	});

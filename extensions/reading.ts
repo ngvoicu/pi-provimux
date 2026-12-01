@@ -278,7 +278,9 @@ function piMembers(ix: Index, route: Extract<Route, { kind: "pi_key" | "pi_login
  * R2: the entries of a model behind a gateway, exactly as the gateway names them: for each account it may try, the
  * entries its answers named, else the entry it expects (D2). A gateway that names none: no entry (D3). An account that
  * names none, beside one that names an entry, is a candidate of which nothing is known: R8 then knows no smallest limit
- * and no dearest price, so every value is unknown (it may be the account that answers).
+ * and no dearest price, so every value is unknown (it may be the account that answers). One member per account and
+ * entry: an entry two accounts name is a candidate on each, with that account's adds, since what the gateway adds
+ * there changes the lifetime asked and its write price (R5), and R8 combines over every account.
  */
 function gatewayMembers(ix: Index, route: Extract<Route, { kind: "provimux" }>): Member[] {
 	const members: Member[] = [];
@@ -288,8 +290,7 @@ function gatewayMembers(ix: Index, route: Extract<Route, { kind: "provimux" }>):
 			members.push({ ref: "", summary: null, row: null, adds: account.adds });
 			continue;
 		}
-		for (const ref of named) {
-			if (members.some((one) => one.ref === ref)) continue;
+		for (const ref of new Set(named)) {
 			const summary = ix.byRef.get(ref) ?? null;
 			const split = splitRef(ref);
 			const row = split ? listingRow(ix, split.provider, split.model) : null;
@@ -534,7 +535,8 @@ function agreed<T>(values: T[]): T | null {
 /**
  * R8: several entries, and it is not known which serves. A limit or a lifetime is the smallest any states, unknown
  * where one states none. The price is the whole price of the one entry with the highest input price in effect (then
- * the highest output price, then the first ref in character order), unknown where one has none; its billing and
+ * the highest output price, then the first ref in character order, then, for one entry two accounts name, the highest
+ * cache-write price: what one account adds may ask a dearer lifetime), unknown where one has none; its billing and
  * price_from go with it. Anything else is what they all state, unknown where two differ.
  */
 function combine(all: Values[]): Values {
@@ -544,11 +546,13 @@ function combine(all: Values[]): Values {
 				(a, b) =>
 					(b.price.input as number) - (a.price.input as number) ||
 					(b.price.output ?? -1) - (a.price.output ?? -1) ||
-					byRef(a.entries[0] ?? "", b.entries[0] ?? ""),
+					byRef(a.entries[0] ?? "", b.entries[0] ?? "") ||
+					(b.price.cache_write ?? -1) - (a.price.cache_write ?? -1),
 			)[0]
 		: undefined;
 	return {
-		entries: all.flatMap((one) => one.entries),
+		// An entry two accounts name is listed once.
+		entries: [...new Set(all.flatMap((one) => one.entries))],
 		access: agreed(all.map((one) => one.access)),
 		billing: dearest ? dearest.billing : null,
 		price_from: dearest ? dearest.price_from : null,
@@ -584,7 +588,7 @@ export function entriesOf(data: Dataset, route: Route): string[] {
 	const ix = indexOf(data);
 	return (route.kind === "provimux" ? gatewayMembers(ix, route) : piMembers(ix, route))
 		.map((one) => one.ref)
-		.filter((ref) => ref !== "");
+		.filter((ref, at, refs) => ref !== "" && refs.indexOf(ref) === at);
 }
 
 /** The values of section 1 for one route in one situation, by R1 to R8. */
