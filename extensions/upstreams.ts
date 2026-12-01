@@ -184,6 +184,40 @@ export interface Statement {
 	/** Provimux's marker of the account, and the answer's providers.dev entry, as written on the wire. */
 	account?: unknown;
 	entry?: unknown;
+	/** What the request that answered sent, read from its final payload; undefined: no payload was seen. */
+	sent?: SentFacts;
+}
+
+/** What a request's final payload asked for: the service tier it named and the cache ttl it stated (null: none). */
+export interface SentFacts {
+	serviceTier: string | null;
+	ttl: string | null;
+}
+
+/** The first `cache_control.ttl` a payload states, anywhere in it (Claude's Messages format). */
+function statedTtl(value: unknown, depth = 0): string | null {
+	if (depth > 8 || typeof value !== "object" || value === null) return null;
+	if (Array.isArray(value)) {
+		for (const one of value) {
+			const found = statedTtl(one, depth + 1);
+			if (found) return found;
+		}
+		return null;
+	}
+	const record = value as Record<string, unknown>;
+	const control = record.cache_control;
+	if (isRecord(control) && typeof control.ttl === "string" && control.ttl) return control.ttl;
+	for (const inner of Object.values(record)) {
+		const found = statedTtl(inner, depth + 1);
+		if (found) return found;
+	}
+	return null;
+}
+
+/** The facts of a payload as it is sent. */
+export function sentFactsOf(payload: unknown): SentFacts {
+	const tier = isRecord(payload) ? payload.service_tier : undefined;
+	return { serviceTier: typeof tier === "string" && tier ? tier : null, ttl: statedTtl(payload) };
 }
 
 /** The entry an answer names, decoded; null where it is written in a form that cannot be read; undefined: none. */
@@ -279,6 +313,10 @@ function keptOptions<T extends AnswerCallbacks<never> | undefined>(
 	// Nobody hears the stream's events: there is nobody to tell.
 	if (!options || !onEvent) return { options, said: () => undefined };
 	const onResponse = options.onResponse;
+	// The payload hook (pi's own, and other extensions'): whatever it returns is what is sent.
+	const onPayload = (options as { onPayload?: (payload: unknown, model: never) => unknown }).onPayload;
+	/** The last payload's facts, after every hook: what was sent. */
+	let sent: SentFacts | undefined;
 	let headers: Record<string, string> | undefined;
 	/** Whether the current attempt was told: each attempt is told once, so the last told is the attempt that answered. */
 	let told = false;
@@ -290,6 +328,11 @@ function keptOptions<T extends AnswerCallbacks<never> | undefined>(
 		headers && Object.entries(headers).find(([name]) => name.toLowerCase() === wanted)?.[1];
 	const wrapped = {
 		...options,
+		onPayload: async (payload: unknown, model: never) => {
+			const next = await onPayload?.(payload, model);
+			sent = sentFactsOf(next === undefined ? payload : next);
+			return next;
+		},
 		onResponse: (response: { status: number; headers: Record<string, string> }, model: never) => {
 			// A retried request: the last response is the one whose body is read.
 			headers = response.headers ?? {};
@@ -336,12 +379,16 @@ function keptOptions<T extends AnswerCallbacks<never> | undefined>(
 			return onEvent(data, model);
 		},
 	} as T;
-	const saidOfMessage = (message: Record<string, unknown>): Statement | undefined => {
+	const statementOf = (message: Record<string, unknown>): Statement | undefined => {
 		if (headers) return said;
 		if (!heard) return undefined;
 		// The message is another response's than the one the held statement was said of: its attempt said nothing.
 		if (saidOf && typeof message.responseId === "string" && message.responseId !== saidOf) return UNNAMED;
 		return said ?? UNNAMED;
+	};
+	const saidOfMessage = (message: Record<string, unknown>): Statement | undefined => {
+		const statement = statementOf(message);
+		return statement && sent ? { ...statement, sent } : statement;
 	};
 	return { options: wrapped, said: saidOfMessage };
 }

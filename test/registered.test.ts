@@ -541,3 +541,69 @@ describe("the effort switch and the default effort, from the entry in full", () 
 		expect((await load({ data: budget })).models["acme-large"]).not.toHaveProperty("reasoningDefault");
 	});
 });
+
+describe("Fast with an account whose support is unknown", () => {
+	it("an unnamed fallback beside the entry that offers priority: no tier is sent, and the model says why", async () => {
+		const { models } = await load({
+			fast: true,
+			accounts: { ...ACCOUNTS, "acme-fast": [account("oauth", ["acme/acme-fast"]), account("apikey", [])] },
+		});
+		const fast = models["acme-fast"]!;
+		expect(fast.serviceTiers).toBeUndefined();
+		expect(fast.serviceTiersUnknown).toBe(true);
+		const controller = new FastModeController(true);
+		controller.setServiceTiers(Object.values(models));
+		expect(controller.getServiceTierFor("acme-fast")).toBeUndefined();
+		expect(controller.isTierSupportUnknown("acme-fast")).toBe(true);
+		// Every account named: the tier is sent, nothing unknown.
+		const named = (await load({ fast: true })).models["acme-fast"]!;
+		expect(named.serviceTiers).toEqual(["priority"]);
+		expect(named.serviceTiersUnknown).toBeUndefined();
+	});
+});
+
+describe("Claude's off, only where providers.dev lists none", () => {
+	it("Pi offers off for the model, providers.dev lists no none: off is unsupported; listed: Pi's own off", async () => {
+		const owners = { "acme-large": "anthropic" };
+		vi.doMock("@earendil-works/pi-ai/providers/all", () => ({
+			getBuiltinModels: () => [
+				{ id: "acme-large", thinkingLevelMap: { off: "o", low: "l", medium: "m", high: "h" } },
+			],
+		}));
+		try {
+			const unlisted = (await load({ claude: "on", owners })).models["acme-large"]!;
+			expect(unlisted.api).toBe("anthropic-messages");
+			expect(unlisted.thinkingLevelMap?.off).toBeNull();
+			const data = exampleDataset();
+			for (const listing of data.listings)
+				for (const row of listing.models) if (row.reasoning?.levels) row.reasoning.levels.unshift("none");
+			const listed = (await load({ claude: "on", owners, data })).models["acme-large"]!;
+			expect(listed.thinkingLevelMap?.off).toBe("o");
+		} finally {
+			vi.doUnmock("@earendil-works/pi-ai/providers/all");
+		}
+	});
+});
+
+describe("the last complete dataset is kept until a newer one is complete", () => {
+	it("A complete, then B partial, then C partial: the values are still A's", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "provimux-partials-"));
+		const refs = ["acme/acme-large"];
+		const held = [];
+		for (const [i, tag] of ["A", "B", "C"].entries()) {
+			const data = exampleDataset();
+			data.meta = { dataset_version: tag, generated_at: `2027-03-0${1 + i}T00:00:00Z` } as never;
+			// After A, the provider's answer cannot be read; its listing and /meta can.
+			vi.stubGlobal("fetch", async (input: unknown, init?: { headers?: unknown }) => {
+				const url = String(input);
+				if (i > 0 && url.includes("/providers/")) throw new TypeError("fetch failed");
+				return providersDevAnswer(data, url, [], 200, init)!;
+			});
+			const read = await fetchDataset(dir, refs, undefined, Date.UTC(2027, 2, 1) + i * 90_000_000);
+			held.push([read.held, read.summaries.length]);
+		}
+		expect(held[0]).toEqual([{ dataset: "A", generatedAt: "2027-03-01T00:00:00Z", latest: true }, 4]);
+		expect(held[1]).toEqual([{ dataset: "A", generatedAt: "2027-03-01T00:00:00Z", latest: false }, 4]);
+		expect(held[2]).toEqual([{ dataset: "A", generatedAt: "2027-03-01T00:00:00Z", latest: false }, 4]);
+	});
+});

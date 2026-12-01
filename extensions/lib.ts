@@ -9,7 +9,7 @@ import { readStoredCredential } from "@earendil-works/pi-coding-agent";
 import type { FastPreference, FastServiceTier } from "./fast.ts";
 import type { SourcesReader } from "./gateway-list.ts";
 import { isPiOffline } from "./offline.ts";
-import { fetchDataset, type HeldDataset, type HeldInfo, readHeldDataset } from "./providers-dev.ts";
+import { dataCachePath, fetchDataset, type HeldDataset, type HeldInfo, readHeldDataset } from "./providers-dev.ts";
 import type { Dataset, Route, Situation } from "./reading.ts";
 import {
 	gatewayRoute,
@@ -181,6 +181,8 @@ export interface PiProviderModel {
 	tierCosts?: Partial<Record<FastServiceTier, PiProviderCost | null>>;
 	/** The service tiers a request to the model may name: those of its entry's `service_tier` control that Pi sends. */
 	serviceTiers?: FastServiceTier[];
+	/** No tier is sent: an account that may answer the model has unknown support for it (`/fast` says so). */
+	serviceTiersUnknown?: true;
 	/** The effort of a request that names none, as providers.dev publishes it; absent: unknown (Pi's own behaviour). */
 	reasoningDefault?: string;
 	/** The providers.dev entries the model's values were read from; none: every value is unknown. */
@@ -312,6 +314,7 @@ export function tightenFileMode(path: string): void {
 export function tightenSavedFiles(agentDir: string): void {
 	tightenFileMode(join(agentDir, CONFIG_FILE_NAME));
 	tightenFileMode(join(agentDir, MODELS_CACHE_FILE_NAME));
+	tightenFileMode(dataCachePath(agentDir));
 }
 
 export interface OAuthRefreshMeta {
@@ -749,6 +752,8 @@ function listedLevelsOf(map: ThinkingLevelMap | undefined, levels: readonly stri
 	// Off as Pi's catalog has it; every level Pi knows set explicitly: Pi offers a level whose key is missing (minimal
 	// to high), so a level providers.dev does not list is null, not left out.
 	const kept: ThinkingLevelMap = map && Object.hasOwn(map, "off") ? { off: map.off ?? null } : {};
+	// Off only where providers.dev lists `none` for the entry: otherwise explicitly unsupported.
+	if (!listed.has(OFF_LEVEL)) kept.off = null;
 	for (const level of PI_LEVELS) {
 		if (!listed.has(level)) kept[level] = null;
 		// Listed: Pi's own value for it, where its catalog has one (xhigh and max are offered only with one).
@@ -1179,7 +1184,13 @@ export async function loadMappedModels(
 			if (mapped.reasoning && (values.effort_updates === null || values.default_effort === null))
 				effortUnknown.push(mapped.id);
 			// The route is kept with the model: a saved list is priced again at the instant it is used (R4).
-			const kept: PiProviderModel = { ...mapped, route };
+			const kept: PiProviderModel = {
+				...mapped,
+				route,
+				...(!claudeFormat && values.entries.length > 0 && values.service_tiers === null
+					? { serviceTiersUnknown: true as const }
+					: {}),
+			};
 			if (serviceTiers.length === 0) return kept;
 			return { ...kept, standardCost: priced.standardCost, tierCosts: priced.tierCosts, serviceTiers };
 		})

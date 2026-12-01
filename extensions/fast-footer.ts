@@ -95,7 +95,7 @@ function installFooterPatch(controller: FastFooterController): void {
 				const originalReasoning = model.reasoning;
 				const originalContextWindow = model.contextWindow;
 				const tier = activeController.getServiceTierFor(model);
-				if (tier || activeController.isPaused()) {
+				if (tier || activeController.isPaused() || activeController.isAnswerPriceUnknown(model)) {
 					model.id = activeController.formatModelStatus(
 						originalId,
 						originalReasoning,
@@ -171,10 +171,17 @@ export class FastFooterController {
 		tier?: FastServiceTier,
 	): string {
 		const theme = this.activeContext?.ui.theme;
-		// A tier providers.dev publishes no price for: said, not counted as 0 silently.
-		const unpriced = tier !== undefined && this.fastMode.isTierPriceUnknown(modelName, tier);
-		const label = `${tier === "ultrafast" ? "Ultra Fast" : "fast"}${unpriced ? " · price unknown" : ""}`;
-		const fastLabel = tier ? (theme?.fg("warning", label) ?? label) : undefined;
+		// A tier providers.dev publishes no price for, or a last answer whose entry is not in the data held: said, not
+		// counted as 0 silently.
+		const unpriced =
+			(tier !== undefined && this.fastMode.isTierPriceUnknown(modelName, tier)) ||
+			this.fastMode.isAnswerPriceUnknown(modelName);
+		const label = tier
+			? `${tier === "ultrafast" ? "Ultra Fast" : "fast"}${unpriced ? " · price unknown" : ""}`
+			: unpriced
+				? "price unknown"
+				: undefined;
+		const fastLabel = label ? (theme?.fg("warning", label) ?? label) : undefined;
 		const pausedLabel = this.isPaused() ? formatOrangeLabel(theme, "paused") : undefined;
 		return formatFastModelStatus(modelName, supportsReasoning, thinkingLevel, fastLabel, pausedLabel);
 	}
@@ -185,6 +192,10 @@ export class FastFooterController {
 
 	getServiceTierFor(model: MutableModel): FastServiceTier | undefined {
 		return this.isProviderModel(model) ? this.fastMode.getServiceTierFor(model.id) : undefined;
+	}
+
+	isAnswerPriceUnknown(model: MutableModel): boolean {
+		return this.isProviderModel(model) && this.fastMode.isAnswerPriceUnknown(model.id);
 	}
 
 	isPaused(): boolean {

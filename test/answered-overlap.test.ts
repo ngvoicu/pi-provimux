@@ -32,10 +32,11 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { ANSWERED_STATUS_KEY } from "../extensions/answered-footer.ts";
 import providerExtension from "../extensions/index.ts";
 import { MODELS_CACHE_FILE_NAME, resolveMappedModels } from "../extensions/lib.ts";
+import { dataCachePath } from "../extensions/providers-dev.ts";
 import type { Account } from "../extensions/sources.ts";
 import { ANSWERED_EVENT, REQUEST_EVENT, UPSTREAMS_EVENT } from "../extensions/upstreams.ts";
 import { exampleDataset, providersDevAnswer, withEntry as withExampleEntry } from "./providers-dev-fixture.ts";
-import { served } from "./provimux-fixture.ts";
+import { marker as accountMarker, served } from "./provimux-fixture.ts";
 import { acceptWebSocket } from "./websocket-fixture.ts";
 
 const PROVIDER = "provimux";
@@ -62,6 +63,8 @@ interface Plan {
 	created?: Record<string, string>;
 	/** Codex WebSocket: the answer (or a replay's answer) comes without response.created, as a relayed upstream may send it. */
 	noCreated?: boolean;
+	/** Claude: the cache writes the answer reports (`cache_creation_input_tokens`), with no 5-minute/1-hour split. */
+	cacheWrite?: number;
 }
 
 /** A request the proxy holds: the test sends its headers, then its body, when it chooses. */
@@ -162,7 +165,7 @@ const PROVIDERS_DEV = [
 ].reduce((data, ref) => withExampleEntry(data, ref), exampleDataset());
 let listing: Listing = DEFAULT_LISTING;
 
-function claudeFrames(id: string) {
+function claudeFrames(id: string, cacheWrite?: number) {
 	return [
 		{
 			type: "message_start",
@@ -173,7 +176,11 @@ function claudeFrames(id: string) {
 				model: CLAUDE,
 				content: [],
 				stop_reason: null,
-				usage: { input_tokens: 3, output_tokens: 0 },
+				usage: {
+					input_tokens: 3,
+					output_tokens: 0,
+					...(cacheWrite !== undefined ? { cache_creation_input_tokens: cacheWrite } : {}),
+				},
 			},
 		},
 		{ type: "content_block_start", index: 0, content_block: { type: "text", text: "" } },
@@ -356,7 +363,7 @@ function serveHttp(req: IncomingMessage, res: ServerResponse) {
 					? // Completed, named, with nothing in it.
 						[claudeFrames(id)[0], claudeFrames(id).at(-2), claudeFrames(id).at(-1)]
 					: claude
-						? claudeFrames(id)
+						? claudeFrames(id, plan.cacheWrite)
 						: codexFrames(id, INNER_GATEWAY);
 		hold({
 			id,
@@ -512,6 +519,10 @@ interface StartOptions {
 	answered?: boolean;
 	/** Pi's compaction settings (a small keepRecentTokens makes a short session one Pi can compact). */
 	compaction?: { keepRecentTokens?: number; reserveTokens?: number };
+	/** Another extension, loaded after this one, sets this service tier on every request's payload. */
+	sentTier?: string;
+	/** provimux.json names no connection: Pi starts unconfigured and the connection comes from a fresh /login. */
+	freshLogin?: boolean;
 }
 
 /** A UI for the session: the footer's "answered" status is recorded, everything else does nothing. */
@@ -542,9 +553,7 @@ async function startPi(options: StartOptions = {}): Promise<Harness> {
 	writeFileSync(
 		join(agentDir, "provimux.json"),
 		JSON.stringify({
-			baseUrl,
-			apiKey: "sk-fixture",
-			apiKeyFor: baseUrl,
+			...(options.freshLogin ? {} : { baseUrl, apiKey: "sk-fixture", apiKeyFor: baseUrl }),
 			claudeMessages: true,
 			...(options.answered === undefined ? {} : { answered: options.answered }),
 		}),
@@ -585,6 +594,11 @@ async function startPi(options: StartOptions = {}): Promise<Harness> {
 	settingsManager.setCacheWarmingMode(options.warm ? "streaming" : "off");
 	if (options.transport) settingsManager.setTransport(options.transport);
 	const testExtension = (pi: ExtensionAPI) => {
+		if (options.sentTier)
+			pi.on("before_provider_request", (event) => ({
+				...(event.payload as Record<string, unknown>),
+				service_tier: options.sentTier,
+			}));
 		// pi-cache-keeper's part: it asks for the routes and hears what answered.
 		pi.on("session_start", () => {
 			if (ask) pi.events.emit(REQUEST_EVENT, {});
@@ -692,6 +706,12 @@ async function startPi(options: StartOptions = {}): Promise<Harness> {
 		uiContext: recordingUi(statuses),
 		onError: (error) => console.error(error),
 	});
+	if (options.freshLogin)
+		await session.modelRuntime.login(PROVIDER, "oauth", {
+			signal: AbortSignal.timeout(10_000),
+			notify: () => {},
+			prompt: async ({ message }: { message: string }) => (message.includes("URL") ? baseUrl : "sk-fixture"),
+		} as never);
 	if (ask) await until("the routes", () => routesTold);
 	else await until("the models", () => !!session.modelRuntime.getModel(PROVIDER, CLAUDE));
 	const model = (id: string) => {
@@ -1654,5 +1674,131 @@ describe("the Claude Messages wrap, as sessions load, reload and quit", { timeou
 		await pi.dispose();
 		expect(current.streamSimple).not.toBe(wrapper);
 		expect(current.stream).not.toBe(wrapper);
+	});
+});
+
+describe("each answer settled from what its request sent and the data held", { timeout: 20_000 }, () => {
+	const summary = (ref: string) => PROVIDERS_DEV.summaries.find((one) => one.ref === ref)!;
+	const usd = (meter: string, amount: number, lifetime_s: number | null = null) => ({
+		meter,
+		lifetime_s,
+		lifetime_value: null,
+		amount,
+		currency: "USD",
+		unit: { name: "token", quantity: 1_000_000 },
+	});
+
+	it("the tier the request sent (priority, set by another extension, Fast off) is the tier it is settled at: $0.000032", async () => {
+		const entry = summary("openai-codex/gpt-6.1-sol");
+		const saved = entry.price_at_publication;
+		// acme/acme-fast: priority at $4 in, $20 out.
+		entry.price_at_publication = structuredClone(summary("acme/acme-fast").price_at_publication);
+		const pi = await startPi({ ask: false, transport: "sse", sentTier: "priority" });
+		try {
+			await turn(pi, GPT, "sentpriority", { headers: login("codex") });
+			const usage = (pi.session.messages.at(-1) as any).usage;
+			expect(usage.cost.total).toBeCloseTo((3 * 4 + 1 * 20) / 1e6, 12);
+		} finally {
+			entry.price_at_publication = saved;
+			await pi.dispose();
+		}
+	});
+
+	it("cache writes at the lifetime the request stated (ttl 1h), never Pi's 5-minute/1-hour split: 1,000 writes $0.016", async () => {
+		const entry = summary("claude-subscription/claude-opus-5-5");
+		const saved = entry.price_at_publication;
+		entry.price_at_publication = {
+			rates: [
+				usd("text.input", 8),
+				usd("text.output", 40),
+				usd("text.cache_read", 0.8),
+				usd("text.cache_write", 10, 300),
+				usd("text.cache_write", 16, 3600),
+			],
+			next_change: null,
+			tiers: [],
+			service_tiers: [],
+		};
+		const retention = process.env.PI_CACHE_RETENTION;
+		setEnv("PI_CACHE_RETENTION", "long");
+		const pi = await startPi({ ask: false, transport: "sse" });
+		try {
+			await turn(pi, CLAUDE, "statedhour", { headers: login("claude"), cacheWrite: 1000 });
+			const usage = (pi.session.messages.at(-1) as any).usage;
+			// Pi reports no split as all 5 minutes.
+			expect(usage.cacheWrite1h).toBe(0);
+			expect(usage.cost.cacheWrite).toBeCloseTo(0.016, 12);
+		} finally {
+			entry.price_at_publication = saved;
+			setEnv("PI_CACHE_RETENTION", retention);
+			await pi.dispose();
+		}
+	});
+
+	it("an answer naming an entry the held data does not have: its price is unknown, 0, never the estimate before it", async () => {
+		const pi = await startPi({ ask: false, transport: "sse" });
+		try {
+			await turn(pi, GPT, "unpublished", {
+				headers: { ...login("codex"), "X-Provimux-Entry": "openai-codex/unpublished-model" },
+			});
+			expect((pi.session.messages.at(-1) as any).usage.cost).toMatchObject({ total: 0, input: 0, output: 0 });
+			await turn(pi, GPT, "published", { headers: login("codex") });
+			expect((pi.session.messages.at(-1) as any).usage.cost.total).toBeGreaterThan(0);
+		} finally {
+			await pi.dispose();
+		}
+	});
+
+	it("an expired held copy and providers.dev unreachable: each answer settles at once from what is held, no request", async () => {
+		const pi = await startPi({ ask: false, transport: "sse" });
+		const fixtureFetch = globalThis.fetch;
+		try {
+			const path = dataCachePath(process.env.PI_CODING_AGENT_DIR);
+			const held = JSON.parse(readFileSync(path, "utf8"));
+			for (const resource of [held.meta, ...Object.values(held.answers)] as any[]) resource.fetchedAt = 0;
+			writeFileSync(path, JSON.stringify(held));
+			let asked = 0;
+			// providers.dev hangs until the request gives up.
+			globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+				if (String(input).includes("providers.dev/")) {
+					asked++;
+					await new Promise<void>((resolve) => init?.signal?.addEventListener("abort", () => resolve()));
+					return Response.json({}, { status: 503 });
+				}
+				return fixtureFetch(input, init);
+			}) as typeof fetch;
+			const timings: number[] = [];
+			for (const id of ["outagea", "outageb"]) {
+				const started = Date.now();
+				await turn(pi, GPT, id, { headers: login("codex") });
+				timings.push(Date.now() - started);
+				expect((pi.session.messages.at(-1) as any).usage.cost.total).toBeCloseTo((3 * 2 + 1 * 10) / 1e6, 12);
+			}
+			expect(asked).toBe(0);
+			expect(Math.max(...timings)).toBeLessThan(5_000);
+		} finally {
+			globalThis.fetch = fixtureFetch;
+			await pi.dispose();
+		}
+	});
+});
+
+describe("a fresh /login loads as the configured start does", { timeout: 20_000 }, () => {
+	it("an alias's first answer as another model's entry brings that entry's values, after a fresh /login", async () => {
+		listing = { claude: [{ provider: "claude", kind: "oauth", priority: 0 }], codex: DEFAULT_LISTING.codex };
+		const pi = await startPi({ ask: false, transport: "sse", freshLogin: true });
+		try {
+			listing = {
+				...listing,
+				claude: [{ provider: "codex", kind: "oauth", priority: 0, ...named("openai-codex/gpt-6.1-sol") }],
+			};
+			await turn(pi, CLAUDE, "freshalias", {
+				headers: { ...login("codex"), "X-Provimux-Account": accountMarker(`${CLAUDE}#0/codex/oauth`) },
+			});
+			await until("the entry's values", () => pi.model(CLAUDE).contextWindow === 400_000);
+			expect(pi.model(CLAUDE).contextWindow).toBe(400_000);
+		} finally {
+			await pi.dispose();
+		}
 	});
 });

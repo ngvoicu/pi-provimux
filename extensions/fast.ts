@@ -11,6 +11,10 @@ export class FastModeController {
 	private tiersByModel = new Map<string, readonly FastServiceTier[]>();
 	/** The offered tiers providers.dev publishes no price for, by model. */
 	private unpricedByModel = new Map<string, readonly FastServiceTier[]>();
+	/** Models no tier is sent to because an account that may answer them has unknown support for it. */
+	private tierSupportUnknown = new Set<string>();
+	/** Models whose last answer named an entry whose price is unknown: counted 0, and said. */
+	private answerPriceUnknown = new Set<string>();
 
 	constructor(private preference: FastPreference) {}
 
@@ -28,12 +32,15 @@ export class FastModeController {
 			id: string;
 			serviceTiers?: readonly FastServiceTier[];
 			tierCosts?: Partial<Record<FastServiceTier, unknown>>;
+			serviceTiersUnknown?: boolean;
 		}>,
 	): void {
 		this.tiersByModel = new Map();
 		this.unpricedByModel = new Map();
+		this.tierSupportUnknown = new Set();
 		for (const model of models) {
 			const id = model.id.trim();
+			if (id && model.serviceTiersUnknown) this.tierSupportUnknown.add(id);
 			if (!id || !model.serviceTiers || model.serviceTiers.length === 0) continue;
 			this.tiersByModel.set(id, [...model.serviceTiers]);
 			const unpriced = model.serviceTiers.filter((tier) => model.tierCosts?.[tier] === null);
@@ -44,6 +51,21 @@ export class FastModeController {
 	/** The tier is offered for the model and providers.dev publishes no price for it: Pi counts it at 0, unknown. */
 	isTierPriceUnknown(modelId: string, tier: FastServiceTier): boolean {
 		return this.unpricedByModel.get(modelId.trim())?.includes(tier) === true;
+	}
+
+	/** No tier is sent to the model: whether every account that may answer it supports one is unknown. */
+	isTierSupportUnknown(modelId: string): boolean {
+		return this.tierSupportUnknown.has(modelId.trim());
+	}
+
+	/** The price of the model's last answer: unknown (its entry is not in the data held) or known. */
+	setAnswerPriceUnknown(modelId: string, unknown: boolean): void {
+		if (unknown) this.answerPriceUnknown.add(modelId.trim());
+		else this.answerPriceUnknown.delete(modelId.trim());
+	}
+
+	isAnswerPriceUnknown(modelId: string): boolean {
+		return this.answerPriceUnknown.has(modelId.trim());
 	}
 
 	/** Models that offer both tiers, by id (tests and callers that know no more). */

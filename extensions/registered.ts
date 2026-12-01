@@ -35,7 +35,8 @@ export type RequestFormat = "responses" | "messages";
 export type RegisteredValues = ReadValues & {
 	/**
 	 * The service tiers a request may name (row 21): the values of the entries' `service_tier` control, stated for every
-	 * request; several entries: what they all state. null: unknown, no tier is offered.
+	 * request; several entries: what they all state. null: unknown, no tier is offered. An account that may answer and
+	 * names no entry (an unnamed fallback): its support is unknown, so null.
 	 */
 	service_tiers: string[] | null;
 	/** Whether the effort may change mid-conversation (row 22), for the format the model is sent in. null: unknown. */
@@ -86,7 +87,9 @@ export function registeredValues(
 		reasoning_levels: levels,
 		input_kinds: values.input_kinds === null ? null : values.input_kinds.filter((kind) => PI_INPUT_KINDS.has(kind)),
 		from_listing: [...values.from_listing],
-		service_tiers: agreed(values.entries.map((ref) => serviceTiersOf(summaryOf(data, ref)))),
+		service_tiers: hasUnnamedAccount(route)
+			? null
+			: agreed(values.entries.map((ref) => serviceTiersOf(summaryOf(data, ref)))),
 		effort_updates: agreed(values.entries.map((ref) => effortUpdatesOf(fullOf(data, ref), format))),
 		default_effort: agreed(values.entries.map((ref) => defaultEffortOf(fullOf(data, ref), format))),
 	};
@@ -94,6 +97,13 @@ export function registeredValues(
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
 	typeof value === "object" && value !== null && !Array.isArray(value);
+
+/** A gateway route with an account that names no entry (no answer named one, none expected): R2's unknown candidate. */
+function hasUnnamedAccount(route: Route): boolean {
+	return (
+		route.kind === "provimux" && route.accounts.some((account) => account.answered.length === 0 && !account.expected)
+	);
+}
 
 /** What every entry states alike; unknown where one states none or two differ, and with no entry (R8). */
 function agreed<T>(values: Array<T | null>): T | null {

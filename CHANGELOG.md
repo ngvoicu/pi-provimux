@@ -53,11 +53,22 @@ What you will see:
   of $0.000108. In the adapter copy pi-provimux loads for its models, Pi's multiplier now applies none. Ultra Fast,
   which Pi left at ×1, was right already.
 - **Each answer is counted at the entry that answered.** Once an answer names its providers.dev entry, its cost is
-  settled at that entry's price, and its cache writes at the lifetime the answer reports (Anthropic's 5 minutes and
-  1 hour). Pi's estimate before the answer stays only for answers that name no entry. A login with a cheaper key behind
-  it no longer counts the key's answers at the login's price. Fable 5.2's 1,000 five-minute writes cost $0.010, not
-  the $0.016 of the hour that was registered. Pi records the settled cost, as it lets an extension replace an answer at
-  `message_end` before it is stored.
+  settled at that entry's price, at the service tier its request actually sent, and its cache writes at the lifetime
+  the request asked for: its stated ttl, else what the gateway adds, else the entry's default. The tier and the ttl
+  are read from the request's final payload, after every extension's hook, not from the Fast preference. Pi's
+  5-minute/1-hour split is not read, as Pi reports a missing split as all 5 minutes. A request asking for the hour
+  writes 1,000 tokens on Fable 5.2 at $0.016. Pi's estimate before the answer stays only for answers that name no
+  entry. A login with a cheaper key behind it no longer counts the key's answers at the login's price. Pi records the
+  settled cost, as it lets an extension replace an answer at `message_end` before it is stored.
+- **An answer is settled from the data already held, at once.** No providers.dev request is made while an answer
+  ends, so an unreachable providers.dev no longer holds an answer for 30 seconds. An answer naming an entry the held
+  data does not have is counted 0, and the footer says "price unknown"; it is not recorded again later.
+- **`/login` loads as the start does.** After a fresh `/login`, an alias's first answer brings its entry's values,
+  and a dated price change takes effect at its instant, as after a start with a configured server.
+- **Fast is not sent where an account's support is unknown.** When an account that may answer a model names no
+  entry, no tier is sent to it, and `/fast` and `/ultrafast` say the mode is unavailable for that model, and why.
+- **Claude-format models offer thinking off only where providers.dev lists `none`.** Elsewhere off is set
+  unsupported, on Claude Opus 4.5 to 5, Sonnet 4.6 and 5, and Haiku 5.5.
 - **Contract 2.** The gateway is asked `/v1/models?include=entries`, which is how Provimux serves the entry it expects
   for an account and what it adds to a request. A model no answer has named yet then has its values, and a Claude
   login's write is priced for the hour the gateway adds. A gateway whose answer is not contract 2 is asked
@@ -73,7 +84,8 @@ What you will see:
   price on 2027-03-01. That happens at the change's instant, in an open session (the models are registered again
   then) and in a saved list read later, offline too.
 - **No two providers.dev datasets are mixed.** When a later dataset can be read only in part, the last complete set is
-  used, and Pi's log names its dataset and date.
+  used, and Pi's log names its dataset and date. That set is kept until a newer one is complete, however many partial
+  ones arrive in between.
 - **The first start after updating loads the model list from the server again.** A list saved by 105.0.12 or older
   is not used. Offline with only such a list, no models load until Pi is online once.
 
@@ -91,9 +103,9 @@ The details:
   and `/api/v1/meta`, never a model. Each answer is kept a day at `~/.pi/agent/tmp/providers-dev-data.json` (0600)
   with its `ETag` and its dataset. After a day it is asked again with `If-None-Match`, and a 304 keeps it. Another
   dataset version asks every answer again, and the answer of the dataset before is kept until the new one is whole.
-  The copy on disk is used when providers.dev cannot be reached.
-- **`extensions/settle.ts`:** settles each named answer's cost at `message_end`, from the entry that answered and the
-  write split it reports.
+  The copy on disk is used when providers.dev cannot be reached. An existing copy is made 0600 at start.
+- **`extensions/settle.ts`:** settles each named answer's cost at `message_end`, from the entry that answered, the
+  data held, and the tier and ttl its request sent.
 - **`registeredValues(data, route, situation)`** (`extensions/registered.ts`) gives what pi-provimux registers for a
   route, with no side effect. The model load uses it, and providers.dev's consistency check (`npm run check:clients`)
   calls it.

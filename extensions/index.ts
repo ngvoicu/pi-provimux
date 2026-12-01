@@ -58,7 +58,6 @@ import {
 	type MappedModels,
 	OfflineNoCacheError,
 	type PiProviderModel,
-	requestLifetime,
 	resolveAnsweredDefault,
 	resolveClaudeMessagesDefault,
 	resolveConnection,
@@ -77,7 +76,7 @@ import {
 import type { PauseController } from "./pause.ts";
 import { pauseController, readPauseSetting, waitForPauseToEnd } from "./pause.ts";
 import { registerPauseFooter } from "./pause-footer.ts";
-import { fetchDataset, readHeldDataset } from "./providers-dev.ts";
+import { readHeldDataset } from "./providers-dev.ts";
 import { registerTransientNetworkErrorRetry } from "./retry.ts";
 import { registerRouteCommand } from "./route.ts";
 import { registerAnswerSettlement } from "./settle.ts";
@@ -344,108 +343,21 @@ async function promptConnection(
 	return { baseUrlInput, apiKey };
 }
 
-async function configureAndRegister(options: {
-	pi: ExtensionAPI;
-	agentDir: string;
-	providerId: string;
-	providerName: string;
-	baseUrlInput: string;
-	apiKey: string;
-	defaultBaseUrl: string;
-	streamSimple: ProvimuxCodexStreamSimple;
-	fastMode: FastModeController;
-	refreshCoordinator: ModelRefreshCoordinator;
-	onRefreshOutcome?: (loaded: MappedModels) => void;
-}): Promise<RefreshResult> {
-	const {
-		pi,
-		agentDir,
-		providerId,
-		providerName,
-		baseUrlInput,
-		apiKey,
-		defaultBaseUrl,
-		streamSimple,
-		fastMode,
-		refreshCoordinator,
-		onRefreshOutcome,
-	} = options;
-
-	const refresh = refreshCoordinator.begin();
-	// A login's list replaces the saved one: nothing of another key's or another address's list is kept.
-	const { loaded } = await resolveMappedModels(agentDir, baseUrlInput, apiKey, {
-		forceRefresh: true,
-		replaceCache: true,
-		fastMode: fastMode.getPreference(),
-		claudeMessages: resolveClaudeMessagesDefault(agentDir),
-		signal: refresh.signal,
-		shouldCommit: () => refreshCoordinator.isCurrent(refresh.generation),
-	});
-	if (!refreshCoordinator.isCurrent(refresh.generation)) {
-		throw new Error("Model refresh was superseded by a newer request.");
-	}
-
-	try {
-		saveConfigFile(agentDir, {
-			baseUrl: baseUrlInput,
-			apiKey,
-			// The key is for this address only: a later change of the address alone does not send it elsewhere.
-			apiKeyFor: baseUrlInput,
-			providerId,
-			providerName,
-		});
-	} catch (error) {
-		throw new ConfigPersistenceError(error);
-	}
-
-	// /login stores oauth credentials itself; keep the provider OAuth-only so
-	// `/login <provider>` skips the API-key vs account selector.
-	registerProvider(pi, {
-		providerId,
-		providerName,
-		baseUrlInput,
-		models: loaded.models,
-		defaultBaseUrl: baseUrlInput || defaultBaseUrl,
-		agentDir,
-		streamSimple,
-		fastMode,
-		refreshCoordinator,
-		onRefreshOutcome,
-	});
-	fastMode.setServiceTiers(loaded.models);
-
-	onRefreshOutcome?.(loaded);
-	const staleModels = loaded.models.filter((m) => m.stale);
-
-	return {
-		modelCount: loaded.models.length,
-		modelsUrl: loaded.modelsUrl,
-		staleCount: staleModels.length,
-	};
-}
+/** Loads and registers the models of a connection: the one function the start, a refresh and /login all go through. */
+type ConnectionLoader = (
+	connection: { baseUrlInput: string; apiKey: string },
+	options: { forceRefresh?: boolean; replaceCache?: boolean; offline?: boolean; login?: boolean },
+) => Promise<RefreshResult | undefined>;
 
 function createOAuthHandlers(options: {
-	pi: ExtensionAPI;
 	agentDir: string;
 	providerId: string;
 	providerName: string;
 	defaultBaseUrl: string;
-	streamSimple: ProvimuxCodexStreamSimple;
-	fastMode: FastModeController;
 	refreshCoordinator: ModelRefreshCoordinator;
-	onRefreshOutcome?: (loaded: MappedModels) => void;
+	load: ConnectionLoader;
 }) {
-	const {
-		pi,
-		agentDir,
-		providerId,
-		providerName,
-		defaultBaseUrl,
-		streamSimple,
-		fastMode,
-		refreshCoordinator,
-		onRefreshOutcome,
-	} = options;
+	const { agentDir, providerId, providerName, defaultBaseUrl, refreshCoordinator, load } = options;
 
 	return {
 		name: providerName,
@@ -464,19 +376,12 @@ function createOAuthHandlers(options: {
 				callbacks.onProgress?.("Checking the address and the key: asking the server for its model list...");
 				const previousRecovery = refreshCoordinator.snapshotRecovery();
 				try {
-					const result = await configureAndRegister({
-						pi,
-						agentDir,
-						providerId,
-						providerName,
-						baseUrlInput,
-						apiKey,
-						defaultBaseUrl,
-						streamSimple,
-						fastMode,
-						refreshCoordinator,
-						onRefreshOutcome,
-					});
+					// A login's list replaces the saved one: nothing of another key's or another address's list is kept.
+					const result = await load(
+						{ baseUrlInput, apiKey },
+						{ forceRefresh: true, replaceCache: true, login: true },
+					);
+					if (!result) throw new Error("Model refresh was superseded by a newer request.");
 
 					logInfo(`login ok: registered ${result.modelCount} models from ${result.modelsUrl}`);
 					return buildOAuthCredentials(baseUrlInput, apiKey);
@@ -544,9 +449,8 @@ function registerProvider(
 		defaultBaseUrl: string;
 		agentDir: string;
 		streamSimple: ProvimuxCodexStreamSimple;
-		fastMode: FastModeController;
-		refreshCoordinator?: ModelRefreshCoordinator;
-		onRefreshOutcome?: (loaded: MappedModels) => void;
+		refreshCoordinator: ModelRefreshCoordinator;
+		load: ConnectionLoader;
 	},
 ): void {
 	const {
@@ -558,24 +462,13 @@ function registerProvider(
 		defaultBaseUrl,
 		agentDir,
 		streamSimple,
-		fastMode,
-		onRefreshOutcome,
+		refreshCoordinator,
+		load,
 	} = options;
-	const refreshCoordinator = options.refreshCoordinator ?? new ModelRefreshCoordinator();
 
 	const endpoints = resolveEndpoints(baseUrlInput);
 	if (models) registeredModels.set(providerId, new Map(models.map((model) => [model.id, model])));
-	const oauth = createOAuthHandlers({
-		pi,
-		agentDir,
-		providerId,
-		providerName,
-		defaultBaseUrl,
-		streamSimple,
-		fastMode,
-		refreshCoordinator,
-		onRefreshOutcome,
-	});
+	const oauth = createOAuthHandlers({ agentDir, providerId, providerName, defaultBaseUrl, refreshCoordinator, load });
 
 	// Replace any previous registration so an earlier ambient apiKey does not linger
 	// via registerProvider merge semantics and reintroduce the auth-type selector.
@@ -797,7 +690,9 @@ export function registerFastCommands(options: {
 						? "no model is selected"
 						: currentModel.provider !== providerId
 							? `the current model (${currentModel.id}) is not a Provimux model, so its requests stay as they are`
-							: `the current model (${currentModel.id}) is not asked for the ${tier} tier (its providers.dev entry does not offer it, or it is sent in Claude's own format), so its requests stay as they are`;
+							: fastMode.isTierSupportUnknown(currentModel.id)
+								? `${label} is unavailable for the current model (${currentModel.id}): an account the server may answer it from names no providers.dev entry (or the entries it names disagree), so whether that account supports the ${tier} tier is unknown, and the tier is not sent`
+								: `the current model (${currentModel.id}) is not asked for the ${tier} tier (its providers.dev entry does not offer it, or it is sent in Claude's own format), so its requests stay as they are`;
 					ctx.ui.notify(
 						`${label} mode is on, saved for later starts${instead}, but ${current}. It applies to the Provimux models whose providers.dev entry offers that service tier, except those sent in Claude's own format. Type /${name} again to turn it off.`,
 						"warning",
@@ -1149,9 +1044,8 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 		defaultBaseUrl,
 		agentDir,
 		streamSimple,
-		fastMode,
 		refreshCoordinator: modelRefreshCoordinator,
-		onRefreshOutcome: handleRefreshOutcome,
+		load: (connection, options) => registerConfiguredProvider(connection, options),
 	});
 	registerTransientNetworkErrorRetry(pi, identity.providerId);
 	// `pi -p --thinking low` on a model without low is refused, not moved silently.
@@ -1161,20 +1055,16 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 	// Each answer that names its entry is counted at that entry's price, its cache writes at the lifetime written.
 	registerAnswerSettlement(pi, {
 		providerId: identity.providerId,
-		dataset: (entry) =>
-			offline ? Promise.resolve(readHeldDataset(agentDir, [entry])) : fetchDataset(agentDir, [entry]),
-		facts: (modelId, account) => {
-			const model = registeredModels.get(identity.providerId)?.get(modelId);
+		// Only what is held: an answer never waits on providers.dev.
+		dataset: (entry) => readHeldDataset(agentDir, [entry]),
+		adds: (modelId, account) => {
 			const row = gateway
 				.sources()
 				?.accounts.get(modelId)
 				?.find((one) => account !== undefined && one.account === account);
-			return {
-				serviceTier: fastMode.getServiceTierFor(modelId) ?? null,
-				lifetime: requestLifetime(model?.api),
-				adds: { ...(row?.adds ?? {}) },
-			};
+			return { ...(row?.adds ?? {}) };
 		},
+		onSettled: (modelId, priceUnknown) => fastMode.setAnswerPriceUnknown(modelId, priceUnknown),
 	});
 	// Which providers.dev entries each model is, for other extensions: read when they are told (at the start, on
 	// /provimux-refresh), and told again when a list read names other entries.
@@ -1306,10 +1196,12 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 				rereading = false;
 			});
 	});
-	const registerConfiguredProvider = async (
-		currentConnection: { baseUrlInput: string; apiKey: string },
-		options: { forceRefresh?: boolean; replaceCache?: boolean; offline?: boolean } = {},
-	): Promise<RefreshResult | undefined> => {
+	/**
+	 * The one loader: the start, a refresh, a price change and /login all register through it, so each reads the list
+	 * through the shared reader (`namedAtLoad`) and arms the price-change timer. A login saves the address and key once
+	 * its list was read, and registers OAuth-only.
+	 */
+	const registerConfiguredProvider: ConnectionLoader = async (currentConnection, options = {}) => {
 		const refresh = modelRefreshCoordinator.begin();
 		try {
 			const { loaded, fromCache } = await resolveMappedModels(
@@ -1329,13 +1221,28 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 			);
 			if (!modelRefreshCoordinator.isCurrent(refresh.generation)) return undefined;
 
+			if (options.login) {
+				try {
+					saveConfigFile(agentDir, {
+						baseUrl: currentConnection.baseUrlInput,
+						apiKey: currentConnection.apiKey,
+						// The key is for this address only: a later change of the address alone does not send it elsewhere.
+						apiKeyFor: currentConnection.baseUrlInput,
+						providerId: identity.providerId,
+						providerName: identity.providerName,
+					});
+				} catch (error) {
+					throw new ConfigPersistenceError(error);
+				}
+			}
+
 			fastMode.setServiceTiers(loaded.models);
 			schedulePriceChange(loaded);
 
-			// Prefer OAuth-only registration when /login already stored credentials so
+			// Prefer OAuth-only registration when /login already stored credentials (or is storing them now) so
 			// `/login <provider>` jumps straight into the multi-field flow. Fall back to
 			// ambient apiKey only for config-file / env setups without auth.json.
-			const hasStoredLogin = hasLoginCredential(agentDir, identity.providerId);
+			const hasStoredLogin = options.login || hasLoginCredential(agentDir, identity.providerId);
 			registerProvider(pi, {
 				providerId: identity.providerId,
 				providerName: identity.providerName,
@@ -1345,9 +1252,8 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 				defaultBaseUrl,
 				agentDir,
 				streamSimple,
-				fastMode,
 				refreshCoordinator: modelRefreshCoordinator,
-				onRefreshOutcome: handleRefreshOutcome,
+				load: registerConfiguredProvider,
 			});
 
 			if (fromCache) {
@@ -1386,7 +1292,8 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 				modelRefreshCoordinator.clearRecovery();
 				return undefined;
 			}
-			if (options.forceRefresh) {
+			// A failed login asks again: its own recovery is put back by the login.
+			if (options.forceRefresh && !options.login) {
 				scheduleActiveRecovery();
 			}
 			throw error;

@@ -601,6 +601,37 @@ describe("10. prices at their published instant (R4), and providers.dev's copy o
 		}
 	});
 
+	it("a fresh /login arms the price change as the configured start does: $6 in before the instant, $12 after", async () => {
+		vi.useFakeTimers();
+		try {
+			vi.setSystemTime(new Date("2027-02-28T23:59:00Z"));
+			saveConfigFile(agentDir, { fast: "ultrafast" });
+			serve(dated());
+			const mock = piMock();
+			await providerExtension(mock.pi);
+			await mock.oauth().login({
+				onPrompt: async ({ message }: { message: string }) => (message.includes("URL") ? A : "sk-a"),
+			});
+			expect(mock.lastCosts()[0]?.input).toBe(6);
+			await vi.advanceTimersByTimeAsync(2 * 60_000);
+			expect(mock.lastCosts()[0]?.input).toBe(12);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it("an existing providers.dev copy group- and world-readable (0644) is made 0600 at start, offline too", async () => {
+		saveConfigFile(agentDir, { baseUrl: A, apiKey: "sk-a", apiKeyFor: A });
+		savedList(A, ["m1"], "sk-a");
+		const path = dataCachePath(agentDir);
+		mkdirSync(join(agentDir, "tmp"), { recursive: true });
+		writeFileSync(path, JSON.stringify({ schema: 2, answers: {} }), { mode: 0o644 });
+		chmodSync(path, 0o644);
+		process.env.PI_OFFLINE = "1";
+		await providerExtension(piMock().pi);
+		expect(mode(path)).toBe(0o600);
+	});
+
 	it("providers.dev's copy is written 0600 under umask 022, like the key file and the saved list", async () => {
 		serve(dated());
 		await resolveMappedModels(agentDir, A, "sk-a", { forceRefresh: true });

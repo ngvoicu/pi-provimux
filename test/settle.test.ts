@@ -35,33 +35,19 @@ function fable() {
 }
 
 const at = "2026-12-01T14:00:00.000Z";
-const usage = (cacheWrite: number, cacheWrite1h?: number) => ({
-	input: 0,
-	output: 0,
-	cacheRead: 0,
-	cacheWrite,
-	...(cacheWrite1h !== undefined ? { cacheWrite1h } : {}),
-});
+const usage = (cacheWrite: number) => ({ input: 0, output: 0, cacheRead: 0, cacheWrite });
 
-describe("an answer's cache writes, at the lifetime the answer reports (R5)", () => {
-	it("the review's case: 1,000 writes reported as 5-minute writes cost $0.010, though the gateway adds the 1-hour cache", () => {
-		const facts = { at, serviceTier: null, lifetime: null, adds: { "cache.retention": "1h" } };
-		// Registered for the hour (what the gateway adds), Pi counted $0.016.
-		expect(
-			settledCost(fable(), "claude-subscription/claude-fable-5-2", usage(1000, 0), facts)?.cacheWrite,
-		).toBeCloseTo(0.01, 12);
-		expect(
-			settledCost(fable(), "claude-subscription/claude-fable-5-2", usage(1000, 1000), facts)?.cacheWrite,
-		).toBeCloseTo(0.016, 12);
-		// A split: 400 for an hour, 600 for five minutes.
-		expect(settledCost(fable(), "claude-subscription/claude-fable-5-2", usage(1000, 400), facts)?.total).toBeCloseTo(
-			(600 * 10 + 400 * 16) / 1e6,
-			12,
-		);
+describe("an answer's cache writes, at the lifetime the request asked for (R5)", () => {
+	const entry = "claude-subscription/claude-fable-5-2";
+	it("the review's case: a request stating the 1-hour ttl, Pi reporting no split (all 5 minutes): $0.016, the hour's price", () => {
+		const facts = { at, serviceTier: null, lifetime: "1h", adds: {} };
+		// Pi turns a missing split into "all 5 minutes" (cacheWrite1h 0): the split is never read.
+		const reported = { ...usage(1000), cacheWrite1h: 0 } as Parameters<typeof settledCost>[2];
+		expect(settledCost(fable(), entry, reported, facts)?.cacheWrite).toBeCloseTo(0.016, 12);
+		expect(settledCost(fable(), entry, usage(1000), facts)?.cacheWrite).toBeCloseTo(0.016, 12);
 	});
 
-	it("no split reported: the lifetime the request carried, the gateway's where it adds one", () => {
-		const entry = "claude-subscription/claude-fable-5-2";
+	it("no ttl stated: what the gateway adds, else the entry's default retention option", () => {
 		const plain = { at, serviceTier: null, lifetime: null, adds: {} };
 		// The control's default (5m) without the gateway's hour; the hour with it.
 		expect(settledCost(fable(), entry, usage(1000), plain)?.cacheWrite).toBeCloseTo(0.01, 12);

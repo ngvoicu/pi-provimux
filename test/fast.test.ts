@@ -222,6 +222,18 @@ describe("Fast footer model status", () => {
 		expect(footer.formatModelStatus("unpriced", false, "off", "priority")).toBe("unpriced • fast");
 	});
 
+	it('says "price unknown" after an answer whose entry is not in the data held, until an answer is priced again', () => {
+		const fastMode = new FastModeController(false);
+		const footer = new FastFooterController("provimux", fastMode, () => undefined, new PauseController(false));
+		const shown = { id: "gpt-6.1-sol", provider: "provimux", reasoning: false, contextWindow: 0 };
+		expect(footer.isAnswerPriceUnknown(shown)).toBe(false);
+		fastMode.setAnswerPriceUnknown("gpt-6.1-sol", true);
+		expect(footer.isAnswerPriceUnknown(shown)).toBe(true);
+		expect(footer.formatModelStatus("gpt-6.1-sol", false, "off")).toBe("gpt-6.1-sol • price unknown");
+		fastMode.setAnswerPriceUnknown("gpt-6.1-sol", false);
+		expect(footer.formatModelStatus("gpt-6.1-sol", false, "off")).toBe("gpt-6.1-sol");
+	});
+
 	it("patches and restores the built-in footer across session reloads", () => {
 		const originalRender = FooterComponent.prototype.render;
 		const displayModel = { id: model.id, provider: model.provider, reasoning: true, contextWindow: 372000 };

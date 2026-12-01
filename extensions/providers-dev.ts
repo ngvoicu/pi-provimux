@@ -246,11 +246,22 @@ async function ask(url: string, held: Held | undefined, signal: AbortSignal, now
 	return { fetchedAt: now, ...(etag ? { etag } : {}), data: body.data ?? null, ...datasetTag(body, response.headers) };
 }
 
-/** Keeps an answer; one of another dataset than the held one moves that one to `previous`. */
-function keep(file: DataFile, url: string, answer: Held): void {
+/** The newest dataset every held answer of these URLs has (last read or the one before): the last complete set. */
+function completeDataset(file: DataFile, urls: readonly string[]): string | undefined {
+	const held = urls.filter((url) => file.answers[url] || file.previous[url]);
+	return datasetsOf(file, held).find(({ dataset }) => held.every((url) => answerOf(file, url, dataset)))?.dataset;
+}
+
+/**
+ * Keeps an answer; one of another dataset than the held one moves that one to `previous`, unless `previous` holds the
+ * last complete dataset's answer and the held one is not of it: that set is never evicted until a newer one is whole.
+ */
+function keep(file: DataFile, url: string, answer: Held, complete: string | undefined): void {
 	const before = file.answers[url];
-	if (before && before.dataset !== undefined && answer.dataset !== undefined && before.dataset !== answer.dataset)
-		file.previous[url] = before;
+	if (before && before.dataset !== undefined && answer.dataset !== undefined && before.dataset !== answer.dataset) {
+		const pinned = complete !== undefined && file.previous[url]?.dataset === complete && before.dataset !== complete;
+		if (!pinned) file.previous[url] = before;
+	}
 	file.answers[url] = answer;
 }
 
@@ -299,13 +310,14 @@ export async function fetchDataset(
 		}
 		const after = isRecord(file.meta?.data) ? file.meta.data.dataset_version : undefined;
 		const force = after !== undefined && before !== undefined && after !== before;
+		const complete = completeDataset(file, urls);
 		await Promise.all(
 			urls.map(async (url) => {
 				const held = file.answers[url];
 				if (!force && fresh(held)) return;
 				const answer = await read(url, held);
 				if (!answer) return;
-				keep(file, url, answer);
+				keep(file, url, answer, complete);
 				changed = true;
 			}),
 		);

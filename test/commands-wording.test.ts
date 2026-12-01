@@ -97,6 +97,23 @@ describe("what /fast and /ultrafast say", () => {
 		]);
 	});
 
+	it("says Fast is unavailable for a model whose accounts' support for the tier is unknown, and why", async () => {
+		const agentDir = tempAgentDir();
+		const { pi, commands } = commandsOf();
+		const fastMode = new FastModeController(false);
+		fastMode.setServiceTiers([{ id: supported.id, serviceTiersUnknown: true }]);
+		registerFastCommands({ pi, agentDir, providerId: "provimux", fastMode });
+		const notify = vi.fn();
+		await commands
+			.get("fast")
+			?.handler("", { model: supported, ui: { notify } } as unknown as ExtensionCommandContext);
+		expect(fastMode.getServiceTierFor(supported.id)).toBeUndefined();
+		expect(notify).toHaveBeenLastCalledWith(
+			"Fast mode is on, saved for later starts, but Fast is unavailable for the current model (gpt-5.6-sol): an account the server may answer it from names no providers.dev entry (or the entries it names disagree), so whether that account supports the priority tier is unknown, and the tier is not sent. It applies to the Provimux models whose providers.dev entry offers that service tier, except those sent in Claude's own format. Type /fast again to turn it off.",
+			"warning",
+		);
+	});
+
 	it("says when no model is selected", async () => {
 		const agentDir = tempAgentDir();
 		const { pi, commands } = commandsOf();
