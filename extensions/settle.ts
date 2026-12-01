@@ -16,6 +16,7 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import type { Dataset, GatewayAccount, Route, Situation } from "./reading.ts";
 import { registeredValues } from "./registered.ts";
+import type { Account } from "./sources.ts";
 import { answerOf, statedEntry } from "./upstreams.ts";
 
 /** What an answer reported, as Pi's usage holds it. */
@@ -83,6 +84,20 @@ export function settledCost(
 		cacheWrite: rate(values.price.cache_write) * usage.cacheWrite,
 	};
 	return { ...cost, total: cost.input + cost.output + cost.cacheRead + cost.cacheWrite, totalFromProvider: false };
+}
+
+/**
+ * What the gateway adds on the account that answered, from the list held: that account's row's `adds` ({} where the
+ * row states none). null, unknown, where the row says so, and where the answer names no account or the held list has
+ * no row with its marker (no list held, an account it does not list): what is added there is not known.
+ */
+export function answeringAdds(
+	accounts: readonly Pick<Account, "account" | "adds">[] | undefined,
+	account: string | undefined,
+): Record<string, string> | null {
+	const row = account === undefined ? undefined : accounts?.find((one) => one.account === account);
+	if (!row || row.adds === null) return null;
+	return { ...(row.adds ?? {}) };
 }
 
 /** An answer whose price is unknown: 0, as Pi counts a price it does not know. */

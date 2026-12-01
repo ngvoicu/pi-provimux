@@ -94,7 +94,8 @@ What you will see:
   values it registers (no cache-write price, whatever lifetime Pi asks for), in `model-upstreams`' `accounts` for other
   extensions, and when it settles an answer (its cache writes count 0, and the footer says "price unknown"). With one
   entry on two accounts, one of them `null`, the model's cache lifetime and write price are unknown. `{}` still means
-  nothing is added.
+  nothing is added. An answer from an account the held list has no row for (or naming no account) is settled the
+  same way: what is added there is unknown, not nothing.
 - **Claude-format models offer only providers.dev's levels.** Fable 5.2 no longer offers `minimal`. No price is taken
   from Pi's catalog, including the $5/$25 of Pi's fallback model.
 - **A dated price change takes effect at its instant.** Ultra Fast on `gpt-6.2-sol` goes from 3 to 6 times the base

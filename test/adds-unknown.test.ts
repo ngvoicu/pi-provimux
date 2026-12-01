@@ -7,7 +7,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { fetchModelSources } from "../extensions/lib.ts";
 import { askedLifetime, read, type Situation } from "../extensions/reading.ts";
 import { gatewayRoute } from "../extensions/registered.ts";
-import { registerAnswerSettlement, settledCost } from "../extensions/settle.ts";
+import { answeringAdds, registerAnswerSettlement, settledCost } from "../extensions/settle.ts";
 import { parseAccounts } from "../extensions/sources.ts";
 import { accountRow } from "../extensions/upstreams.ts";
 import { exampleDataset } from "./providers-dev-fixture.ts";
@@ -201,5 +201,60 @@ describe("an answer settled on an account whose adds are unknown", () => {
 		expect(settle({ "cache.retention": "1h" }, 1000).told).toEqual([["large", false]]);
 		// No cache written: nothing was priced on the unknown lifetime.
 		expect(settle(null, 0).told).toEqual([["large", false]]);
+	});
+});
+
+describe("the account that answered, looked up in the list held", () => {
+	const rows: Array<{ account: string; adds?: Record<string, string> | null }> = [
+		{ account: "a.nothing", adds: {} },
+		{ account: "a.hour", adds: { "cache.retention": "1h" } },
+		{ account: "a.unknown", adds: null },
+		{ account: "a.silent" },
+	];
+
+	it("its row's adds: {} and an object as stated, a row stating none adds nothing, null stays null", () => {
+		expect(answeringAdds(rows, "a.nothing")).toEqual({});
+		expect(answeringAdds(rows, "a.hour")).toEqual({ "cache.retention": "1h" });
+		expect(answeringAdds(rows, "a.silent")).toEqual({});
+		expect(answeringAdds(rows, "a.unknown")).toBeNull();
+	});
+
+	it("an account the held list has no row for, an answer naming no account, or no list held: unknown, never {}", () => {
+		expect(answeringAdds(rows, "a.elsewhere")).toBeNull();
+		expect(answeringAdds(rows, undefined)).toBeNull();
+		expect(answeringAdds(undefined, "a.hour")).toBeNull();
+		expect(answeringAdds([], "a.hour")).toBeNull();
+	});
+
+	it("settled through it: an account not in the list writes cache at an unknown price, and the footer says so", () => {
+		let handler: ((event: unknown) => unknown) | undefined;
+		const pi = { on: (_name: string, fn: (event: unknown) => unknown) => (handler = fn) } as unknown as ExtensionAPI;
+		const told: Array<[string, boolean]> = [];
+		registerAnswerSettlement(pi, {
+			providerId: "provimux",
+			dataset: () => exampleDataset(),
+			adds: (_model, account) => answeringAdds(rows, account),
+			onSettled: (model, unknown) => told.push([model, unknown]),
+		});
+		const answer = (account: string) => {
+			const message: Record<string | symbol, unknown> = {
+				role: "assistant",
+				provider: "provimux",
+				model: "large",
+				timestamp: Date.parse(at),
+				usage: { input: 1000, output: 1000, cacheRead: 0, cacheWrite: 1000 },
+			};
+			message[Symbol.for("pi-provimux.answer")] = { entry: ENTRY, account, sent: { ttl: "1h" } };
+			return (handler!({ message }) as { message: { usage: { cost: { cacheWrite: number; input: number } } } })
+				.message.usage.cost;
+		};
+		const missing = answer("a.elsewhere");
+		expect(missing.cacheWrite).toBe(0);
+		expect(missing.input).toBeCloseTo(0.002, 12);
+		expect(answer("a.nothing").cacheWrite).toBeCloseTo(0.004, 12);
+		expect(told).toEqual([
+			["large", true],
+			["large", false],
+		]);
 	});
 });

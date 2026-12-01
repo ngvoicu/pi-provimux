@@ -80,7 +80,7 @@ import { registerPauseFooter } from "./pause-footer.ts";
 import { readHeldDataset } from "./providers-dev.ts";
 import { registerTransientNetworkErrorRetry } from "./retry.ts";
 import { registerRouteCommand } from "./route.ts";
-import { registerAnswerSettlement } from "./settle.ts";
+import { answeringAdds, registerAnswerSettlement } from "./settle.ts";
 import { registerThinkingLevelGuard } from "./thinking-levels.ts";
 import registerTpsStatus from "./tps.ts";
 import {
@@ -1068,14 +1068,9 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 		providerId: identity.providerId,
 		// Only what is held: an answer never waits on providers.dev.
 		dataset: (entry) => readHeldDataset(agentDir, [entry]),
-		adds: (modelId, account) => {
-			const row = gateway
-				.sources()
-				?.accounts.get(modelId)
-				?.find((one) => account !== undefined && one.account === account);
-			// null: the gateway does not know what it adds there, so neither the lifetime written nor its price is known.
-			return row?.adds === null ? null : { ...(row?.adds ?? {}) };
-		},
+		// null where the gateway does not know what it adds there, or the held list has no row for the account that
+		// answered: neither the lifetime written nor its price is known.
+		adds: (modelId, account) => answeringAdds(gateway.sources()?.accounts.get(modelId), account),
 		onSettled: (modelId, priceUnknown) => fastMode.setAnswerPriceUnknown(modelId, priceUnknown),
 	});
 	// Which providers.dev entries each model is, for other extensions: read when they are told (at the start, on

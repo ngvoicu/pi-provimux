@@ -1705,11 +1705,24 @@ describe("each answer settled from what its request sent and the data held", { t
 		setEnv("PI_CACHE_RETENTION", "long");
 		const pi = await startPi({ ask: false, transport: "sse" });
 		try {
-			await turn(pi, CLAUDE, "statedhour", { headers: login("claude"), cacheWrite: 1000 });
+			// The login the list holds names itself, as Provimux's every answer does.
+			const listed = { ...login("claude"), "X-Provimux-Account": accountMarker(`${CLAUDE}#0/claude/oauth`) };
+			await turn(pi, CLAUDE, "statedhour", { headers: listed, cacheWrite: 1000 });
 			const usage = (pi.session.messages.at(-1) as any).usage;
 			// Pi reports no split as all 5 minutes.
 			expect(usage.cacheWrite1h).toBe(0);
 			expect(usage.cost.cacheWrite).toBeCloseTo(0.016, 12);
+			// An account the held list has no row for: what the gateway adds there is unknown, so is the lifetime
+			// written and its price: 0, never the hour's or the default's; the rest of the answer is still priced.
+			await turn(pi, CLAUDE, "unlistedhour", {
+				headers: { ...login("claude"), "X-Provimux-Account": accountMarker("not-listed") },
+				cacheWrite: 1000,
+			});
+			const unlisted = (pi.session.messages.at(-1) as any).usage.cost;
+			expect(unlisted.cacheWrite).toBe(0);
+			// An answer that names no account: the same.
+			await turn(pi, CLAUDE, "anonymoushour", { headers: login("claude"), cacheWrite: 1000 });
+			expect((pi.session.messages.at(-1) as any).usage.cost.cacheWrite).toBe(0);
 		} finally {
 			entry.price_at_publication = saved;
 			setEnv("PI_CACHE_RETENTION", retention);
