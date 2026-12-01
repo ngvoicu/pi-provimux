@@ -17,7 +17,7 @@ import { FastModeController } from "../extensions/fast.ts";
 import { FastFooterController, formatFastModelStatus } from "../extensions/fast-footer.ts";
 import { loadMappedModels } from "../extensions/lib.ts";
 import { PauseController } from "../extensions/pause.ts";
-import { providersDevCatalog } from "./providers-dev-catalog.ts";
+import { exampleDataset, providersDevAnswer, withServiceTiers } from "./providers-dev-fixture.ts";
 
 const model = {
 	id: "gpt-5.4",
@@ -364,17 +364,16 @@ describe("Fast catalog mapping", () => {
 });
 
 describe("Fast pricing mapping", () => {
-	it("uses providers.dev's price, and its priority tier's rule for Fast mode, when loading CPA models", async () => {
+	it("uses providers.dev's price, and the price it publishes for each tier in Fast and Ultra Fast mode", async () => {
+		const data = withServiceTiers(exampleDataset(), "openai/gpt-5.6-sol");
 		const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
-			if (String(input) === "https://providers.dev/api.json") {
-				return Response.json(
-					providersDevCatalog({
-						"openai/gpt-5.6-sol": {
-							price: { input: 5, output: 30, cache_read: 0.5, cache_write: 6.25 },
-							priority: 2,
-						},
-					}),
-				);
+			const answer = providersDevAnswer(data, String(input));
+			if (answer) return answer;
+			if (String(input).endsWith("include=accounts")) {
+				const answered = [{ entry: "openai/gpt-5.6-sol", on: "2026-12-01" }];
+				return Response.json({
+					data: [{ id: "gpt-5.6-sol", accounts: [{ provider: "codex", kind: "apikey", answered }] }],
+				});
 			}
 			return new Response(
 				JSON.stringify({
@@ -388,18 +387,11 @@ describe("Fast pricing mapping", () => {
 		try {
 			const standard = await loadMappedModels("http://127.0.0.1:8317", "test-key", false, agentDir);
 			const fast = await loadMappedModels("http://127.0.0.1:8317", "test-key", true, agentDir);
-			expect(standard.models[0]?.cost).toEqual({
-				input: 5,
-				output: 30,
-				cacheRead: 0.5,
-				cacheWrite: 6.25,
-			});
-			expect(fast.models[0]?.cost).toEqual({
-				input: 10,
-				output: 60,
-				cacheRead: 1,
-				cacheWrite: 12.5,
-			});
+			const ultra = await loadMappedModels("http://127.0.0.1:8317", "test-key", "ultrafast", agentDir);
+			expect(standard.models[0]?.cost).toEqual({ input: 2, output: 10, cacheRead: 0.2, cacheWrite: 2.5 });
+			expect(fast.models[0]?.cost).toEqual({ input: 4, output: 20, cacheRead: 0.4, cacheWrite: 5 });
+			// Ultra Fast at its own published price, not Fast's.
+			expect(ultra.models[0]?.cost).toEqual({ input: 12, output: 60, cacheRead: 1.2, cacheWrite: 15 });
 		} finally {
 			fetchMock.mockRestore();
 			rmSync(agentDir, { recursive: true, force: true });

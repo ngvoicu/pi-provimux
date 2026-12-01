@@ -1,28 +1,33 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { sourceLabel } from "../extensions/sources.ts";
 import {
 	type Account,
 	ANSWERED_EVENT,
 	type AnswerCallbacks,
 	answeredClaudeMessages,
 	answeredOptions,
-	type Catalog,
+	ENTRY_EVENT,
+	entryUpstream,
 	fetchModelAccounts,
 	likelyAccounts,
 	type ModelAccounts,
-	ownModelId,
 	REQUEST_EVENT,
 	routeOf,
-	statedUpstream,
 	UPSTREAMS_EVENT,
 	type Upstream,
 	UpstreamsAnnouncer,
-	upstreamOf,
 } from "../extensions/upstreams.ts";
 
-const login: Account = { provider: "claude", kind: "oauth", priority: -15 };
-const key: Account = { provider: "claude", kind: "apikey", priority: -25 };
+const SUB_ENTRY = "claude-subscription/claude-opus-5-5";
+const API_ENTRY = "anthropic/claude-opus-5-5";
+const DEVIN_ENTRY = "devin/claude-opus-5-5";
+/** An answer told as an entry: split at its first slash, from a login (subscription) or a key. */
+const told = (entry: string, subscription: boolean) => entryUpstream(entry, subscription)!;
+const SUB = told(SUB_ENTRY, true);
+const API = told(API_ENTRY, false);
+const DEVIN = told(DEVIN_ENTRY, true);
+const login: Account = { provider: "claude", kind: "oauth", priority: -15, answered: [SUB_ENTRY] };
+const key: Account = { provider: "claude", kind: "apikey", priority: -25, answered: [API_ENTRY] };
 const at = (host: string, provider = "openai-compatible-mine"): Account => ({
 	provider,
 	kind: "apikey",
@@ -38,240 +43,13 @@ afterEach(() => {
 	vi.unstubAllGlobals();
 });
 
-describe("where a credential leads", () => {
-	it("by CLIProxyAPI's provider and the kind of credential", () => {
-		expect(upstreamOf(login, "claude-opus-5-5")).toEqual({ provider: "anthropic", subscription: true });
-		expect(upstreamOf(key, "claude-opus-5-5")).toEqual({ provider: "anthropic", subscription: false });
-		expect(upstreamOf({ provider: "codex", kind: "oauth", priority: 0 }, "gpt-6.1-sol")).toEqual({
-			provider: "openai-codex",
-			subscription: true,
-		});
-		expect(upstreamOf({ provider: "codex", kind: "apikey", priority: 0 }, "gpt-6.1-sol")).toEqual({
-			provider: "openai",
-			subscription: false,
-		});
-		expect(upstreamOf({ provider: "meta", kind: "oauth", priority: 0 }, "muse-ember-1.0")?.provider).toBe("meta");
-		expect(upstreamOf({ provider: "antigravity", kind: "oauth", priority: 0 }, "gemini-3.8-flash")?.provider).toBe(
-			"antigravity",
-		);
-		expect(upstreamOf({ provider: "something-new", kind: "oauth", priority: 0 }, "x")).toBeUndefined();
-	});
-
-	it("drops a prefix the proxy puts before a credential's models, but keeps OpenRouter's lab/model names", () => {
-		expect(upstreamOf({ provider: "devin", kind: "oauth", priority: 0 }, "devin/swe-2")).toEqual({
-			provider: "devin",
-			model: "swe-2",
-			subscription: true,
-		});
-		expect(upstreamOf(login, "team/claude-opus-5-5")).toEqual({
-			provider: "anthropic",
-			model: "claude-opus-5-5",
-			subscription: true,
-		});
-		const openrouter = { provider: "openai-compatible-openrouter", kind: "apikey", priority: 0 };
-		expect(upstreamOf(openrouter, "openai/gpt-6.1-sol")).toEqual({ provider: "openrouter", subscription: false });
-		expect(upstreamOf(openrouter, "team/openai/gpt-6.1-sol")).toEqual({
-			provider: "openrouter",
-			model: "openai/gpt-6.1-sol",
-			subscription: false,
-		});
-		expect(upstreamOf(openrouter, "auto")).toEqual({ provider: "openrouter", subscription: false });
-	});
-
-	/**
-	 * Ids from pi's catalogs as providers.dev keeps them (site/data/pi/providers, at ec012af). The proxy's id of an
-	 * OpenAI-compatible model is the upstream's own, or a prefix (the proxy's, or one an operator configured) before it.
-	 * The id said is the catalog's, in the routes and in what answered: a prefix is left out unless what is left is not
-	 * in the catalog and the id with it is.
-	 */
-	describe("keeps each provider's own model id, as pi's catalog has it", () => {
-		const CATALOG: Record<string, string[]> = {
-			groq: [
-				"llama-3.1-8b-instant",
-				"llama-3.3-70b-versatile",
-				"openai/gpt-oss-120b",
-				"openai/gpt-oss-20b",
-				"openai/gpt-oss-safeguard-20b",
-				"qwen/qwen3.6-27b",
-				"qwen/qwen3.8-27b",
-			],
-			fireworks: ["accounts/fireworks/models/deepseek-v4p1-flash", "accounts/fireworks/routers/kimi-latest"],
-			together: ["Qwen/Qwen3.6-Plus", "deepseek-ai/DeepSeek-V4.1-Flash"],
-			nvidia: ["google/gemma-3-12b-it", "z-ai/glm-5.3-flash"],
-			deepseek: ["deepseek-flash", "deepseek-v4-pro"],
-			cerebras: ["gpt-oss-120b", "qwen-3.8-27b"],
-		};
-		const catalog: Catalog = (provider) => (CATALOG[provider] ? new Set(CATALOG[provider]) : undefined);
-		const hosts: Record<string, string> = {
-			groq: "api.groq.com",
-			fireworks: "api.fireworks.ai",
-			together: "api.together.ai",
-			nvidia: "integrate.api.nvidia.com",
-			deepseek: "api.deepseek.com",
-			cerebras: "api.cerebras.ai",
-		};
-		/** The id said for the proxy's id, in a listed route and in what answered: both must agree. */
-		function said(provider: string, proxyId: string, given: Catalog | undefined = catalog): string {
-			const host = hosts[provider]!;
-			const routed = routeOf(proxyId, listed({ [proxyId]: [at(host)] }), given).upstreams;
-			const answered = statedUpstream(proxyId, { provider: "openai-compatible-lab", kind: "apikey", host }, given);
-			expect(routed).toEqual([answered]);
-			expect(answered.provider).toBe(provider);
-			return answered.model ?? proxyId;
-		}
-
-		for (const [provider, ids] of Object.entries(CATALOG)) {
-			it(`${provider}: its ids as they are, and without a prefix before them`, () => {
-				for (const id of ids) {
-					expect(said(provider, id)).toBe(id);
-					expect(said(provider, `team/${id}`)).toBe(id);
-				}
-			});
-		}
-
-		it("groq: a prefix that is also a lab name is left out when the catalog has the model without it", () => {
-			// A configured prefix `openai` or `qwen` before Groq's own llama ids.
-			expect(said("groq", "openai/llama-3.3-70b-versatile")).toBe("llama-3.3-70b-versatile");
-			expect(said("groq", "qwen/llama-3.1-8b-instant")).toBe("llama-3.1-8b-instant");
-			// The lab's part of Groq's own id is kept; a prefix before it is not.
-			expect(said("groq", "openai/gpt-oss-120b")).toBe("openai/gpt-oss-120b");
-			expect(said("groq", "openai/openai/gpt-oss-120b")).toBe("openai/gpt-oss-120b");
-			expect(said("groq", "qwen/qwen/qwen3.6-27b")).toBe("qwen/qwen3.6-27b");
-		});
-
-		it("a model the catalog does not have: the parts nearly all the provider's ids have, else the last part", () => {
-			expect(said("together", "team/Qwen/Qwen9-New")).toBe("Qwen/Qwen9-New");
-			expect(said("fireworks", "team/accounts/fireworks/models/new-1")).toBe("accounts/fireworks/models/new-1");
-			// Groq's ids have one part or two: nothing tells, so the last part.
-			expect(said("groq", "openai/gpt-oss-999b")).toBe("gpt-oss-999b");
-			expect(said("deepseek", "team/deepseek-new")).toBe("deepseek-new");
-		});
-
-		it("without a catalog for the provider: the shape its ids are known to have", () => {
-			const none: Catalog = () => undefined;
-			expect(said("together", "team/Qwen/Qwen3.6-Plus", none)).toBe("Qwen/Qwen3.6-Plus");
-			expect(said("fireworks", "accounts/fireworks/models/deepseek-v4p1-flash", none)).toBe(
-				"accounts/fireworks/models/deepseek-v4p1-flash",
-			);
-			expect(said("nvidia", "google/gemma-3-12b-it", none)).toBe("google/gemma-3-12b-it");
-			expect(said("groq", "openai/llama-3.3-70b-versatile", none)).toBe("llama-3.3-70b-versatile");
-		});
-
-		it("the catalog is pi's: the session's models, else the one pi-ai is built with", async () => {
-			const pi = { on: () => {}, events: { on: () => () => {}, emit: () => {} } } as unknown as ExtensionAPI;
-			const announcer = new UpstreamsAnnouncer(
-				pi,
-				"provimux",
-				() => ({ baseUrlInput: "x", apiKey: "k" }),
-				async () => listed({}),
-			);
-			announcer.register();
-			await announcer.announce();
-			// pi-ai's own catalog (this pi's version) has Groq's ids, with and without a lab part.
-			const groq = announcer.catalog("groq");
-			expect(groq?.has("llama-3.3-70b-versatile")).toBe(true);
-			expect(groq?.has("openai/gpt-oss-120b")).toBe(true);
-			expect(ownModelId("groq", "openai/llama-3.3-70b-versatile", announcer.catalog)).toBe(
-				"llama-3.3-70b-versatile",
-			);
-			expect(ownModelId("groq", "qwen/llama-3.1-8b-instant", announcer.catalog)).toBe("llama-3.1-8b-instant");
-			expect(ownModelId("groq", "team/openai/gpt-oss-120b", announcer.catalog)).toBe("openai/gpt-oss-120b");
-
-			// The session's models, once pi gives a handler its context: they come first.
-			const handlers = new Map<string, (event: unknown, ctx: unknown) => void>();
-			const withSession = {
-				on: (name: string, handler: (event: unknown, ctx: unknown) => void) => handlers.set(name, handler),
-				events: { on: () => () => {}, emit: () => {} },
-			} as unknown as ExtensionAPI;
-			const fromSession = new UpstreamsAnnouncer(withSession, "provimux", () => null);
-			fromSession.register();
-			handlers.get("session_start")!(
-				{ type: "session_start" },
-				{ modelRegistry: { getAll: () => [{ provider: "groq", id: "openai/llama-3.3-70b-versatile" }] } },
-			);
-			expect(ownModelId("groq", "openai/llama-3.3-70b-versatile", fromSession.catalog)).toBe(
-				"openai/llama-3.3-70b-versatile",
-			);
-		});
-	});
-
-	it("an API key goes by the host it is sent to, whatever its entry is called", () => {
-		expect(upstreamOf(at("openrouter.ai"), "openai/gpt-6.1-sol")?.provider).toBe("openrouter");
-		expect(upstreamOf(at("api.openai.com", "codex"), "gpt-6.1-sol")?.provider).toBe("openai");
-		expect(upstreamOf(at("api.anthropic.com", "claude"), "claude-opus-5-5")?.provider).toBe("anthropic");
-		// A Claude key sent elsewhere, or an entry named openrouter on another host: not what the name says.
-		expect(upstreamOf(at("llm.example.com", "claude"), "claude-opus-5-5")).toBeUndefined();
-		expect(upstreamOf(at("llm.example.com", "openai-compatible-openrouter"), "openai/gpt-6.1-sol")).toBeUndefined();
-	});
-
-	it("names the proxy can send find only their own entry, and map to pi's provider ids", async () => {
-		// Hosts and providers that are names of an object's inherited properties are named as given, as strings.
-		for (const host of ["constructor", "__proto__"]) {
-			expect(statedUpstream("m", { provider: "openai-compatible-lab", kind: "apikey", host })).toEqual({
-				provider: host,
-				subscription: false,
-				unmapped: true,
-			});
-			expect(upstreamOf(at(host), "m")).toBeUndefined();
-			expect(sourceLabel([at(host)])).toBe(`${host} api`);
-		}
-		for (const provider of ["constructor", "__proto__", "valueOf"]) {
-			expect(statedUpstream("m", { provider, kind: "oauth" })).toEqual({
-				provider,
-				subscription: true,
-				unmapped: true,
-			});
-			expect(sourceLabel([{ provider, kind: "oauth", priority: 0 }])).toBe(`${provider} sub`);
-		}
-		expect(routeOf("constructor", listed({}, {}))).toEqual({ upstreams: [] });
-		expect(routeOf("m", listed({}, { m: "constructor" }))).toEqual({ upstreams: [{ provider: "constructor" }] });
-		// A model list with such ids: entries like any other.
-		vi.stubGlobal(
-			"fetch",
-			async () =>
-				new Response(
-					JSON.stringify({
-						data: [
-							{ id: "__proto__", owned_by: "anthropic", accounts: [login] },
-							{ id: "constructor", owned_by: "openai" },
-						],
-					}),
-				),
-		);
-		const odd = await fetchModelAccounts("http://127.0.0.1:1/v1", "k");
-		expect(Object.keys(odd.accounts)).toEqual(["__proto__"]);
-		expect(routeOf("__proto__", odd)).toEqual({ upstreams: [{ provider: "anthropic", subscription: true }] });
-		expect(routeOf("constructor", odd).upstreams).toEqual([
-			{ provider: "openai-codex", subscription: true },
-			{ provider: "openai", subscription: false },
-		]);
-
-		// The proxy's credential providers, as pi (or providers.dev) names the service.
-		const named = (provider: string, kind: string, host?: string) =>
-			statedUpstream("m", { provider, kind, ...(host ? { host } : {}) }).provider;
-		expect(named("kimi", "oauth")).toBe("kimi-coding");
-		expect(named("kimi-ai", "oauth")).toBe("kimi-ai"); // api.kimi.ai: no pi provider
-		expect(named("xai", "oauth")).toBe("xai");
-		expect(named("xai", "apikey")).toBe("xai");
-		expect(named("vertex", "apikey")).toBe("google-vertex");
-		expect(named("gemini", "apikey")).toBe("google");
-		expect(named("openai-compatible-lab", "apikey", "api.moonshot.ai")).toBe("moonshotai");
-		expect(named("openai-compatible-lab", "apikey", "api.kimi.com")).toBe("kimi-coding");
-		expect(named("openai-compatible-lab", "apikey", "api.deepseek.com")).toBe("deepseek");
-		expect(named("xai", "apikey", "api.x.ai")).toBe("xai");
-	});
-});
-
 describe("a model's route", () => {
-	it("the credentials at the highest priority may answer; the others are fallbacks", () => {
+	it("the accounts at the highest priority may answer; the others are fallbacks: each as the entries it named", () => {
 		expect(likelyAccounts([login, { ...login, priority: -17 }, key])).toEqual([login]);
 		expect(likelyAccounts([])).toEqual([]);
 		expect(
 			routeOf("claude-opus-5-5", listed({ "claude-opus-5-5": [login, { ...login, priority: -17 }, key, key] })),
-		).toEqual({
-			upstreams: [{ provider: "anthropic", subscription: true }],
-			fallbacks: [{ provider: "anthropic", subscription: false }],
-		});
+		).toEqual({ upstreams: [SUB], fallbacks: [API] });
 	});
 
 	it("with no priority set a login and a key take turns, so either may answer", () => {
@@ -284,126 +62,35 @@ describe("a model's route", () => {
 				],
 			}),
 		);
-		expect(route).toEqual({
-			upstreams: [
-				{ provider: "anthropic", subscription: true },
-				{ provider: "anthropic", subscription: false },
-			],
-		});
+		expect(route).toEqual({ upstreams: [SUB, API] });
 	});
 
-	it("a credential at the top that leads somewhere not known may answer, so the route is not known", () => {
-		const mine = { provider: "openai-compatible-mine", kind: "apikey", priority: -15 };
+	it("an account at the top that named no entry may answer, so the route is not known; never one from its credential", () => {
+		const mine = { provider: "openai-compatible-mine", kind: "apikey", priority: -15, host: "api.openai.com" };
 		expect(routeOf("claude-opus-5-5", listed({ "claude-opus-5-5": [login, mine, key] }))).toEqual({
 			upstreams: [],
-			fallbacks: [{ provider: "anthropic", subscription: false }],
+			fallbacks: [API],
 		});
 	});
 
-	it("without the credential list: the owner's lab by login or key; Devin by its prefix; other slash names not known", () => {
-		const owners = {
-			"claude-opus-5-5": "anthropic",
-			"gpt-6.1-sol": "openai",
-			"openai/gpt-6.1-sol": "openai",
-			x: "antigravity",
-		};
+	it("without the account list: nothing, whatever the owner or the model's name", () => {
+		const owners = { "claude-opus-5-5": "anthropic", "gpt-6.1-sol": "openai", "devin/swe-2": "devin" };
 		const plain = listed({}, owners);
-		expect(routeOf("claude-opus-5-5", plain)).toEqual({ upstreams: [{ provider: "anthropic" }] });
-		expect(routeOf("gpt-6.1-sol", plain)).toEqual({
-			upstreams: [
-				{ provider: "openai-codex", subscription: true },
-				{ provider: "openai", subscription: false },
-			],
-		});
-		expect(routeOf("x", plain)).toEqual({ upstreams: [{ provider: "antigravity" }] });
-		expect(routeOf("devin/swe-2", plain)).toEqual({ upstreams: [{ provider: "devin", model: "swe-2" }] });
-		expect(routeOf("openai/gpt-6.1-sol", plain)).toEqual({ upstreams: [] });
-		expect(routeOf("mystery", plain)).toEqual({ upstreams: [] });
+		for (const id of ["claude-opus-5-5", "gpt-6.1-sol", "devin/swe-2", "mystery"]) {
+			expect(routeOf(id, plain)).toEqual({ upstreams: [] });
+		}
 	});
 
-	it("what answered, when CLIProxyAPI names the provider: that credential, from the response alone", () => {
-		expect(statedUpstream("claude-opus-5-5", { provider: "claude", kind: "oauth" })).toEqual({
-			provider: "anthropic",
-			subscription: true,
-		});
-		expect(statedUpstream("claude-opus-5-5", { provider: "devin", kind: "oauth" })).toEqual({
-			provider: "devin",
-			subscription: true,
-		});
-		// No host: the credential has none, so a Claude key is Anthropic's own; with one, it goes by the host.
-		expect(statedUpstream("claude-opus-5-5", { provider: "claude", kind: "apikey" })).toEqual({
-			provider: "anthropic",
-			subscription: false,
-		});
-		expect(statedUpstream("claude-opus-5-5", { provider: "claude", kind: "apikey", host: "OpenRouter.ai" })).toEqual({
+	it("an entry is split at its first slash; a ref that is not provider/model names nothing", () => {
+		expect(entryUpstream("openrouter/anthropic/claude-opus-5.5", false)).toEqual({
 			provider: "openrouter",
+			model: "anthropic/claude-opus-5.5",
 			subscription: false,
+			entry: "openrouter/anthropic/claude-opus-5.5",
 		});
-		// A prefix the proxy puts before a credential's models is left out, as for the routes.
-		expect(statedUpstream("devin/swe-2", { provider: "devin", kind: "oauth" })).toEqual({
-			provider: "devin",
-			model: "swe-2",
-			subscription: true,
-		});
-	});
-
-	it("a named provider is matched without regard to letter case", () => {
-		expect(statedUpstream("claude-opus-5-5", { provider: "DeViN", kind: "oauth" })).toEqual({
-			provider: "devin",
-			subscription: true,
-		});
-		expect(statedUpstream("gpt-6.1-sol", { provider: "Codex", kind: "apikey" })).toEqual({
-			provider: "openai",
-			subscription: false,
-		});
-	});
-
-	it("a named credential that leads to a service not known is still named: by its host, else its provider, marked unmapped", () => {
-		expect(
-			statedUpstream("claude-opus-5-5", {
-				provider: "openai-compatible-lab",
-				kind: "apikey",
-				host: "api.example.test",
-			}),
-		).toEqual({ provider: "api.example.test", subscription: false, unmapped: true });
-		expect(
-			statedUpstream("claude-opus-5-5", { provider: "claude", kind: "apikey", host: "LLM.Example.com" }),
-		).toEqual({
-			provider: "llm.example.com",
-			subscription: false,
-			unmapped: true,
-		});
-		expect(statedUpstream("claude-opus-5-5", { provider: "openai-compatible-mine", kind: "apikey" })).toEqual({
-			provider: "openai-compatible-mine",
-			subscription: false,
-			unmapped: true,
-		});
-		expect(statedUpstream("muse-ember-1.0", { provider: "SomeLab", kind: "oauth" })).toEqual({
-			provider: "SomeLab",
-			subscription: true,
-			unmapped: true,
-		});
-		// A known service carries no mark: its provider is a pi or providers.dev id.
-		expect(statedUpstream("claude-opus-5-5", { provider: "claude", kind: "oauth" })).not.toHaveProperty("unmapped");
-		expect(statedUpstream("claude-opus-5-5", { provider: "devin", kind: "oauth" })).not.toHaveProperty("unmapped");
-		expect(
-			statedUpstream("claude-opus-5-5", { provider: "claude", kind: "apikey", host: "openrouter.ai" }),
-		).not.toHaveProperty("unmapped");
-	});
-
-	it("a reader that copies only provider, model and subscription (an older pi-cache-keeper) reads an unmapped upstream as before", () => {
-		// pi-cache-keeper's parseUpstream, as it stands: it keeps the three fields it knows and drops the rest.
-		const olderReader = (value: Record<string, unknown>) => ({
-			provider: value.provider,
-			...(typeof value.model === "string" && value.model ? { model: value.model } : {}),
-			...(typeof value.subscription === "boolean" ? { subscription: value.subscription } : {}),
-		});
-		const stated = statedUpstream("claude-opus-5-5", {
-			provider: "openai-compatible-lab",
-			kind: "apikey",
-			host: "api.example.test",
-		});
-		expect(olderReader({ ...stated })).toEqual({ provider: "api.example.test", subscription: false });
+		expect(entryUpstream("nothing")).toBeUndefined();
+		expect(entryUpstream("/x")).toBeUndefined();
+		expect(entryUpstream("x/")).toBeUndefined();
 	});
 });
 
@@ -415,7 +102,15 @@ describe("CLIProxyAPI's credential list", () => {
 			return new Response(
 				JSON.stringify({
 					data: [
-						{ id: "claude-opus-5-5", owned_by: "Anthropic", accounts: [login, key, { kind: "oauth" }] },
+						{
+							id: "claude-opus-5-5",
+							owned_by: "Anthropic",
+							accounts: [
+								{ ...login, answered: [{ entry: SUB_ENTRY, on: "2026-12-01" }] },
+								{ ...key, answered: [{ entry: API_ENTRY, on: "2026-12-01" }] },
+								{ kind: "oauth" },
+							],
+						},
 						{
 							id: "openai/gpt-6.1-sol",
 							owned_by: "openai",
@@ -590,7 +285,8 @@ describe("the events", () => {
 		const pi = {
 			on: (name: string, handler: (event: unknown, ctx: unknown) => unknown) => registered.set(name, handler),
 			events: {
-				emit: (channel: string, data: unknown) => emitted.push([channel, data]),
+				// The entry event before each named answer is answered-entry.test.ts's: here the routes and the answers.
+				emit: (channel: string, data: unknown) => (channel === ENTRY_EVENT ? 0 : emitted.push([channel, data])),
 				on: (channel: string, handler: (data: unknown) => void) => {
 					listeners.set(channel, handler);
 					return () => {};
@@ -643,7 +339,7 @@ describe("the events", () => {
 		// Nobody asked: nothing fetched, nothing said, not even after a refresh or a response.
 		await announcer.refreshed();
 		handlers.get("after_provider_response")!(
-			{ status: 200, headers: { "x-cpa-auth-kind": "apikey" } },
+			{ status: 200, headers: { "x-cpa-auth-kind": "apikey", "x-provimux-entry": API_ENTRY } },
 			{ model: { provider: "provimux", id: "claude-opus-5-5" } },
 		);
 		expect(fetchAccounts).not.toHaveBeenCalled();
@@ -656,39 +352,24 @@ describe("the events", () => {
 		expect(emitted).toHaveLength(2);
 		expect(emitted[0]).toEqual([
 			UPSTREAMS_EVENT,
-			{
-				provider: "provimux",
-				models: {
-					"claude-opus-5-5": {
-						upstreams: [{ provider: "anthropic", subscription: true }],
-						fallbacks: [{ provider: "anthropic", subscription: false }],
-					},
-				},
-			},
+			{ provider: "provimux", models: { "claude-opus-5-5": { upstreams: [SUB], fallbacks: [API] } } },
 		]);
 
 		emitted.length = 0;
 		const respond = (headers: Record<string, string>, model = { provider: "provimux", id: "claude-opus-5-5" }) =>
 			handlers.get("after_provider_response")!({ status: 200, headers }, { model });
-		respond({ "X-CPA-Auth-Kind": "apikey", "X-CPA-Auth-Provider": "claude" });
-		expect(emitted).toEqual([
-			[
-				ANSWERED_EVENT,
-				{
-					provider: "provimux",
-					model: "claude-opus-5-5",
-					upstreams: [{ provider: "anthropic", subscription: false }],
-				},
-			],
-		]);
-		// No header or another value, from a proxy that lists its credentials: answered by something it would not name.
-		// Another provider's model: nothing said.
+		respond({ "X-CPA-Auth-Kind": "apikey", "X-CPA-Auth-Provider": "claude", "X-Provimux-Entry": API_ENTRY });
+		expect(emitted).toEqual([answered([API])]);
+		// No entry named, from a proxy that lists its accounts: answered by something it did not name, whatever the
+		// credential. Another provider's model: nothing said.
 		emitted.length = 0;
 		respond({});
-		respond({ "x-cpa-auth-kind": "other" });
-		respond({ "x-cpa-auth-kind": "apikey" }, { provider: "anthropic", id: "claude-opus-5-5" });
-		const unnamed = [ANSWERED_EVENT, { provider: "provimux", model: "claude-opus-5-5", upstreams: [] }];
-		expect(emitted).toEqual([unnamed, unnamed]);
+		respond({ "x-cpa-auth-kind": "oauth", "x-cpa-auth-provider": "claude" });
+		respond(
+			{ "x-cpa-auth-kind": "apikey", "x-provimux-entry": API_ENTRY },
+			{ provider: "anthropic", id: "claude-opus-5-5" },
+		);
+		expect(emitted).toEqual([answered([]), answered([])]);
 	});
 
 	/**
@@ -834,134 +515,55 @@ describe("the events", () => {
 			type: "response.created",
 			cpa_auth_kind: "apikey",
 			cpa_auth_provider: "claude",
+			provimux_entry: API_ENTRY,
 			response: { id: "r" },
 		});
-		expect(emitted).toEqual([
-			[
-				ANSWERED_EVENT,
-				{
-					provider: "provimux",
-					model: "claude-opus-5-5",
-					upstreams: [{ provider: "anthropic", subscription: false }],
-				},
-			],
-		]);
-		// A response.created without the field: named nobody, from a proxy that lists its credentials.
+		expect(emitted).toEqual([answered([API])]);
+		// A response.created without the field: named nobody, from a proxy that lists its accounts.
 		// Other events or another provider: nothing.
 		emitted.length = 0;
-		streamEvent({ type: "response.output_text.delta", cpa_auth_kind: "apikey" });
+		streamEvent({ type: "response.output_text.delta", provimux_entry: API_ENTRY });
 		streamEvent({ type: "response.created", response: { id: "r" } });
-		streamEvent({ type: "response.created", cpa_auth_kind: "apikey" }, "openai");
+		streamEvent({ type: "response.created", provimux_entry: API_ENTRY }, "openai");
 		streamEvent("junk");
-		expect(emitted).toEqual([[ANSWERED_EVENT, { provider: "provimux", model: "claude-opus-5-5", upstreams: [] }]]);
+		expect(emitted).toEqual([answered([])]);
 	});
 
-	it("a Claude login and a Devin login of the same kind and priority: each answer names its own service", async () => {
-		const devin: Account = { provider: "devin", kind: "oauth", priority: -15 };
+	it("two accounts of the same kind and priority: each answer is told as the entry it named, never by its credential", async () => {
+		const devin: Account = { provider: "devin", kind: "oauth", priority: -15, answered: [DEVIN_ENTRY] };
 		const shared = listed({ "claude-opus-5-5": [login, devin, key] }, { "claude-opus-5-5": "anthropic" });
-		const { pi, handlers, listeners, emitted } = fakePi();
-		const announcer = new UpstreamsAnnouncer(
-			pi,
-			"provimux",
-			() => ({ baseUrlInput: "x", apiKey: "k" }),
-			async () => shared,
-		);
-		announcer.register();
-		listeners.get(REQUEST_EVENT)!({});
-		await announcer.announce();
-		const answered = (upstreams: unknown) => [
-			ANSWERED_EVENT,
-			{ provider: "provimux", model: "claude-opus-5-5", upstreams },
-		];
-		const claude = [{ provider: "anthropic", subscription: true }];
-		const devinOnly = [{ provider: "devin", subscription: true }];
-
-		const respond = (headers: Record<string, string>) =>
-			handlers.get("after_provider_response")!(
-				{ status: 200, headers },
-				{ model: { provider: "provimux", id: "claude-opus-5-5" } },
-			);
-		emitted.length = 0;
-		respond({ "x-cpa-auth-kind": "oauth", "x-cpa-auth-provider": "claude" });
-		respond({ "X-CPA-AUTH-KIND": "oauth", "X-CPA-AUTH-PROVIDER": "devin" });
-		// An API key with a base URL names its host too.
-		respond({ "x-cpa-auth-kind": "apikey", "x-cpa-auth-provider": "claude", "x-cpa-auth-host": "API.Anthropic.com" });
-		// A kind without a provider, an empty provider, and a provider without a kind: each names nobody.
-		respond({ "x-cpa-auth-kind": "oauth" });
-		respond({ "x-cpa-auth-kind": "oauth", "x-cpa-auth-provider": " " });
-		respond({ "x-cpa-auth-provider": "devin" });
+		const { emitted, respond, streamEvent } = await asked(async () => shared);
+		respond({ "x-cpa-auth-kind": "oauth", "x-cpa-auth-provider": "claude", "x-provimux-entry": SUB_ENTRY });
+		respond({ "X-CPA-AUTH-KIND": "oauth", "X-CPA-AUTH-PROVIDER": "devin", "X-Provimux-Entry": DEVIN_ENTRY });
+		// The credential says Claude, the entry Devin: the entry.
+		respond({ "x-cpa-auth-kind": "oauth", "x-cpa-auth-provider": "claude", "x-provimux-entry": DEVIN_ENTRY });
+		// An entry with no kind: told, its access not stated.
+		respond({ "x-provimux-entry": API_ENTRY });
+		// A kind and a provider with no entry: not known.
+		respond({ "x-cpa-auth-kind": "apikey", "x-cpa-auth-provider": "claude", "x-cpa-auth-host": "api.anthropic.com" });
+		streamEvent({ type: "response.created", cpa_auth_kind: "oauth", provimux_entry: DEVIN_ENTRY, response: {} });
+		streamEvent({ type: "response.created", cpa_auth_kind: "oauth", provimux_entry: 7 });
 		expect(emitted).toEqual([
-			answered(claude),
-			answered(devinOnly),
-			answered([{ provider: "anthropic", subscription: false }]),
+			answered([SUB]),
+			answered([DEVIN]),
+			answered([DEVIN]),
+			answered([{ provider: "anthropic", model: "claude-opus-5-5", entry: API_ENTRY }]),
 			answered([]),
-			answered([]),
-			answered([]),
-		]);
-
-		const streamEvent = (data: unknown) =>
-			handlers.get("provider_stream_event")!(
-				{ type: "provider_stream_event", provider: "provimux", api: "x", model: "claude-opus-5-5", data },
-				{},
-			);
-		emitted.length = 0;
-		streamEvent({ type: "response.created", cpa_auth_kind: "oauth", cpa_auth_provider: "devin", response: {} });
-		streamEvent({ type: "response.created", cpa_auth_kind: "oauth", cpa_auth_provider: "claude", response: {} });
-		streamEvent({
-			type: "response.created",
-			cpa_auth_kind: "apikey",
-			cpa_auth_provider: "claude",
-			cpa_auth_host: "api.anthropic.com",
-		});
-		streamEvent({ type: "response.created", cpa_auth_kind: "oauth", response: {} });
-		streamEvent({ type: "response.created", cpa_auth_kind: "oauth", cpa_auth_provider: 7 });
-		expect(emitted).toEqual([
-			answered(devinOnly),
-			answered(claude),
-			answered([{ provider: "anthropic", subscription: false }]),
-			answered([]),
+			answered([DEVIN]),
 			answered([]),
 		]);
 	});
 
-	it("a named response is built from the response alone, never from a list older than the proxy", async () => {
-		// The list still has a Claude key sent to OpenRouter; the proxy now answers with one on Anthropic's own address.
-		const hosted = listed(
-			{ "claude-opus-5-5": [{ provider: "claude", kind: "apikey", priority: 10, host: "openrouter.ai" }] },
-			{ "claude-opus-5-5": "anthropic" },
-		);
-		const { emitted, respond, streamEvent } = await asked(async () => hosted);
-		respond({ "X-Cpa-Auth-Kind": "apikey", "X-Cpa-Auth-Provider": "claude" });
-		streamEvent({
-			type: "response.created",
-			response: { id: "r" },
-			cpa_auth_kind: "apikey",
-			cpa_auth_provider: "claude",
-		});
-		streamEvent({
-			type: "response.created",
-			cpa_auth_kind: "apikey",
-			cpa_auth_provider: "claude",
-			cpa_auth_host: "",
-		});
-		// And the other way round: a host the list does not have.
-		respond({ "X-Cpa-Auth-Kind": "apikey", "X-Cpa-Auth-Provider": "claude", "X-Cpa-Auth-Host": "api.anthropic.com" });
-		const native = [{ provider: "anthropic", subscription: false }];
-		expect(emitted).toEqual([answered(native), answered(native), answered(native), answered(native)]);
-
-		const { emitted: again, respond: respondAgain } = await asked(async () => accounts);
-		respondAgain({
-			"X-Cpa-Auth-Kind": "apikey",
-			"X-Cpa-Auth-Provider": "claude",
-			"X-Cpa-Auth-Host": "openrouter.ai",
-		});
-		expect(again).toEqual([answered([{ provider: "openrouter", subscription: false }])]);
+	it("a named answer is told from the answer alone, never from the list (which may be older than the gateway)", async () => {
+		const { emitted, respond } = await asked(async () => accounts);
+		respond({ "x-cpa-auth-kind": "apikey", "x-provimux-entry": "openrouter/anthropic/claude-opus-5.5" });
+		expect(emitted).toEqual([answered([told("openrouter/anthropic/claude-opus-5.5", false)])]);
 	});
 
-	it("a named response does not wait for the credential list, but only once an extension asked", async () => {
-		const devinFrame = { type: "response.created", cpa_auth_kind: "oauth", cpa_auth_provider: "devin" };
-		const devinHeaders = { "x-cpa-auth-kind": "oauth", "x-cpa-auth-provider": "devin" };
-		const devin = answered([{ provider: "devin", subscription: true }]);
+	it("a named answer does not wait for the account list, but only once an extension asked", async () => {
+		const devinFrame = { type: "response.created", cpa_auth_kind: "oauth", provimux_entry: DEVIN_ENTRY };
+		const devinHeaders = { "x-cpa-auth-kind": "oauth", "x-provimux-entry": DEVIN_ENTRY };
+		const devin = answered([DEVIN]);
 
 		// Nobody asked: nothing.
 		const quiet = fakePi();
@@ -998,32 +600,7 @@ describe("the events", () => {
 		expect(failed.emitted).toEqual([devin, devin]);
 	});
 
-	it("a route through a service not known is still told, so a change of route is seen", async () => {
-		const { emitted, respond, streamEvent } = await asked(async () => accounts);
-		const claudeLogin = { "X-Cpa-Auth-Kind": "oauth", "X-Cpa-Auth-Provider": "claude" };
-		respond(claudeLogin);
-		respond({
-			"X-Cpa-Auth-Host": "api.example.test",
-			"X-Cpa-Auth-Kind": "apikey",
-			"X-Cpa-Auth-Provider": "openai-compatible-lab",
-		});
-		respond(claudeLogin);
-		streamEvent({
-			type: "response.created",
-			response: { id: "resp-u" },
-			cpa_auth_kind: "apikey",
-			cpa_auth_provider: "openai-compatible-lab",
-			cpa_auth_host: "api.example.test",
-		});
-		// A known service stored with another letter case.
-		respond({ "X-Cpa-Auth-Kind": "oauth", "X-Cpa-Auth-Provider": "DeViN" });
-		streamEvent({ type: "response.created", cpa_auth_kind: "oauth", cpa_auth_provider: "DeViN" });
-		const claude = answered([{ provider: "anthropic", subscription: true }]);
-		const gateway = answered([{ provider: "api.example.test", subscription: false, unmapped: true }]);
-		const devin = answered([{ provider: "devin", subscription: true }]);
-		expect(emitted).toEqual([claude, gateway, claude, gateway, devin, devin]);
-	});
-	it("nothing is said when CLIProxyAPI does not answer or no connection is set up", async () => {
+	it("nothing is said when the gateway does not answer or no connection is set up", async () => {
 		const { pi, emitted } = fakePi();
 		await new UpstreamsAnnouncer(
 			pi,
@@ -1041,12 +618,14 @@ describe("the events", () => {
 		).announce();
 		expect(emitted).toEqual([]);
 	});
+
 	it("over HTTP and SSE only the headers count: fields in the body's response.created are an inner gateway's", async () => {
 		const { emitted, streamEvent, request } = await asked(async () => accounts);
 		const inner = {
 			cpa_auth_kind: "apikey",
 			cpa_auth_provider: "openai-compatible-inner",
 			cpa_auth_host: "inner.test",
+			provimux_entry: "inner/model",
 		};
 		const sent = { provider: "provimux", id: "claude-opus-5-5" };
 		/** An answer over HTTP whose body starts with response.created, as the Codex format's SSE does. */
@@ -1060,40 +639,37 @@ describe("the events", () => {
 			])
 				callbacks.onProviderStreamEvent(data, sent);
 		};
-		sse({ "x-cpa-auth-kind": "oauth", "x-cpa-auth-provider": "claude" });
+		sse({ "x-cpa-auth-kind": "oauth", "x-provimux-entry": SUB_ENTRY });
 		// Withheld by the proxy (a stream interceptor in the path): the inner gateway's fields are not taken.
 		sse({});
-		expect(emitted).toEqual([answered([{ provider: "anthropic", subscription: true }]), answered([])]);
+		expect(emitted).toEqual([answered([SUB]), answered([])]);
 		// WebSocket turns after them: there the proxy writes the fields itself (an upstream's are removed), and
 		// response.created counts, once per turn.
 		emitted.length = 0;
-		streamEvent({ type: "response.created", cpa_auth_kind: "oauth", cpa_auth_provider: "claude" });
+		streamEvent({ type: "response.created", cpa_auth_kind: "oauth", provimux_entry: SUB_ENTRY });
 		streamEvent({ type: "response.created", response: { id: "r" } });
 		const turn = request();
+		turn.onProviderStreamEvent({ type: "response.created", cpa_auth_kind: "oauth", provimux_entry: SUB_ENTRY }, sent);
 		turn.onProviderStreamEvent(
-			{ type: "response.created", cpa_auth_kind: "oauth", cpa_auth_provider: "claude" },
+			{ type: "response.created", cpa_auth_kind: "apikey", provimux_entry: API_ENTRY },
 			sent,
 		);
-		turn.onProviderStreamEvent(
-			{ type: "response.created", cpa_auth_kind: "apikey", cpa_auth_provider: "claude" },
-			sent,
-		);
-		const claude = answered([{ provider: "anthropic", subscription: true }]);
-		expect(emitted).toEqual([claude, answered([]), claude]);
+		expect(emitted).toEqual([answered([SUB]), answered([]), answered([SUB])]);
 	});
 
 	it("an answer that names nobody: [] from a proxy that names answers, nothing from plain CLIProxyAPI", async () => {
 		const unnamed = answered([]);
-		const claude = answered([{ provider: "anthropic", subscription: true }]);
-		// Provimux: it lists its credentials.
+		const sub = answered([SUB]);
+		const subHeaders = { "x-cpa-auth-kind": "oauth", "x-cpa-auth-provider": "claude", "x-provimux-entry": SUB_ENTRY };
+		// Provimux: it lists its accounts.
 		const provimux = await asked(async () => accounts);
 		provimux.respond({});
 		provimux.streamEvent({ type: "response.created", response: { id: "r" } });
-		provimux.respond({ "x-cpa-auth-kind": "oauth", "x-cpa-auth-provider": "claude" });
-		provimux.respond({ "X-CPA-AUTH-HOST": "api.anthropic.com" }); // no kind: names nobody
-		expect(provimux.emitted).toEqual([unnamed, unnamed, claude, unnamed]);
+		provimux.respond(subHeaders);
+		provimux.respond({ "X-CPA-AUTH-HOST": "api.anthropic.com" }); // no entry: names nobody
+		expect(provimux.emitted).toEqual([unnamed, unnamed, sub, unnamed]);
 
-		// Plain CLIProxyAPI: no credentials listed, and no answer ever named.
+		// Plain CLIProxyAPI: no accounts listed, and no answer ever named.
 		const plain = await asked(async () => listed({}, { "claude-opus-5-5": "anthropic" }));
 		plain.respond({});
 		plain.streamEvent({ type: "response.created", response: { id: "r" } });
@@ -1106,14 +682,9 @@ describe("the events", () => {
 		});
 		unread.respond({});
 		expect(unread.emitted).toEqual([]);
-		unread.respond({ "x-cpa-auth-kind": "oauth", "x-cpa-auth-provider": "claude" });
+		unread.respond(subHeaders);
 		unread.respond({});
-		expect(unread.emitted).toEqual([claude, unnamed]);
-
-		// A kind without a provider, from a proxy that lists its credentials: answered, by what is not known.
-		const keyless = await asked(async () => listed({ "claude-opus-5-5": [login] }));
-		keyless.respond({ "x-cpa-auth-kind": "apikey" });
-		expect(keyless.emitted).toEqual([unnamed]);
+		expect(unread.emitted).toEqual([sub, unnamed]);
 	});
 
 	it("the model is the request's, not the session's selection (a virtual model, here or elsewhere)", async () => {
@@ -1122,7 +693,7 @@ describe("the events", () => {
 		const send = (sent: { provider: string; id: string }) => {
 			const callbacks = request();
 			callbacks.onResponse(
-				{ status: 200, headers: { "x-cpa-auth-kind": "oauth", "x-cpa-auth-provider": "claude" } },
+				{ status: 200, headers: { "x-cpa-auth-kind": "oauth", "x-provimux-entry": SUB_ENTRY } },
 				sent,
 			);
 			callbacks.onProviderStreamEvent({ type: "message_start" }, sent);
@@ -1130,7 +701,6 @@ describe("the events", () => {
 		send({ provider: "provimux", id: "claude-opus-5-5" });
 		// A request that went to another provider: nothing said for it.
 		send({ provider: "anthropic", id: "claude-opus-5-5" });
-		const claude = answered([{ provider: "anthropic", subscription: true }]);
-		expect(emitted).toEqual([claude]);
+		expect(emitted).toEqual([answered([SUB])]);
 	});
 });

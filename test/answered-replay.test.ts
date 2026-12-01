@@ -704,7 +704,11 @@ describe("a Codex WebSocket replay: other extensions are told the attempt that a
 			});
 			expect(attempts.get("wsretry")).toBe(2);
 			expect(pi.statuses.at(-1)).toBe("answered: OpenRouter api");
-			expect(pi.reports.at(-1)).toEqual(report(GPT, [{ provider: "openrouter", subscription: false }]));
+			expect(pi.reports.at(-1)).toEqual(
+				report(GPT, [
+					{ provider: "openrouter", model: "openai/gpt-5", subscription: false, entry: "openrouter/openai/gpt-5" },
+				]),
+			);
 			expect(pi.entries.at(-1)).toEqual({
 				provider: PROVIDER,
 				model: GPT,

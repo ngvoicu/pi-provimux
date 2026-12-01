@@ -38,7 +38,7 @@ import {
 } from "./codex-stream.ts";
 import { FastModeController, type FastPreference } from "./fast.ts";
 import { FastFooterController } from "./fast-footer.ts";
-import { GatewayList, type SourcesReader } from "./figures.ts";
+import { entriesNamed, GatewayList, type ListedSources, type SourcesReader } from "./gateway-list.ts";
 import {
 	ANTHROPIC_MESSAGES_API,
 	CONFIG_FILE_NAME,
@@ -372,7 +372,7 @@ async function configureAndRegister(options: {
 	const { loaded } = await resolveMappedModels(agentDir, baseUrlInput, apiKey, {
 		forceRefresh: true,
 		replaceCache: true,
-		fastMode: fastMode.isEnabled(),
+		fastMode: fastMode.getPreference(),
 		claudeMessages: resolveClaudeMessagesDefault(agentDir),
 		signal: refresh.signal,
 		shouldCommit: () => refreshCoordinator.isCurrent(refresh.generation),
@@ -856,7 +856,7 @@ export function registerRefreshCommand(options: {
 
 	pi.registerCommand(REFRESH_COMMAND, {
 		description:
-			"Reload the model list from your Provimux server now, with the accounts behind each model where the server lists them, and the prices and cache lifetimes it gives for what they answered as",
+			"Reload the model list from your Provimux server now, with the accounts behind each model and the providers.dev entries their answers named, and every value from providers.dev for those entries",
 		handler: refreshHandler(REFRESH_COMMAND),
 	});
 }
@@ -1046,9 +1046,17 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 
 	/** The last model list (fetched, or the cache it was saved to) listed credentials: the proxy names what answers. */
 	let listsCredentials = false;
+	/** Said once per run: the gateway names no providers.dev entry, so every model's values are unknown (D3). */
+	let saidNoEntry = false;
 	const handleRefreshOutcome = (loaded: MappedModels): void => {
 		// Only a credential lookup that answered (or the cache it was saved to) changes what is known.
 		if (typeof loaded.listsCredentials === "boolean") listsCredentials = loaded.listsCredentials;
+		if (loaded.namesEntries === false && loaded.models.length > 0 && !saidNoEntry) {
+			saidNoEntry = true;
+			logWarn(
+				`the ${identity.providerName} server names no providers.dev entry for its models (plain CLIProxyAPI, or no answer recorded yet): their prices, windows and output limits are unknown (0) until an answer names its entry.`,
+			);
+		}
 		const staleModels = loaded.models.filter((m) => m.stale);
 		latestStaleModelIds = staleModels.map((m) => m.id);
 
@@ -1078,9 +1086,8 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 	registerTransientNetworkErrorRetry(pi, identity.providerId);
 	// `pi -p --thinking low` on a model without low is refused, not moved silently.
 	registerThinkingLevelGuard(pi, identity.providerId);
-	// Where each model really comes from (login or API key, which lab), for other extensions: read when they are told (at
-	// the start, on /provimux-refresh), as before; from a gateway that gives prices and cache lifetimes per providers.dev
-	// entry, that read asks for them too.
+	// Which providers.dev entries each model is, for other extensions: read when they are told (at the start, on
+	// /provimux-refresh), and told again when a list read names other entries.
 	const gateway = new GatewayList(fetchModelSources, () => {
 		// Offline: an answer that names a new entry brings no read of the list.
 		const current = offline ? null : resolveConnection(agentDir, identity.providerId);
@@ -1089,7 +1096,7 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 			: null;
 	});
 	const routesFrom = async (baseUrlInput: string, apiKey: string, signal?: AbortSignal) => {
-		if (gateway.supports !== true) return fetchModelAccounts(baseUrlInput, apiKey, signal);
+		if (gateway.namesEntries !== true) return fetchModelAccounts(baseUrlInput, apiKey, signal);
 		const url = resolveEndpoints(baseUrlInput).plainModelsUrl;
 		const sources = await gateway.read(url, apiKey, undefined, signal);
 		if (!sources.read) throw new Error(`${url} was not read`);
@@ -1101,7 +1108,6 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 		// Offline: the routes are not looked up for other extensions.
 		() => (offline ? null : resolveConnection(agentDir, identity.providerId)),
 		routesFrom,
-		undefined,
 		gateway,
 	);
 	upstreams.register();
@@ -1173,12 +1179,40 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 
 	const connectionStatus = resolveConnectionStatus(agentDir, identity.providerId);
 	const connection = connectionStatus.connection;
-	// The model loads read the list through the shared reader: what they read is also what the routes and the price of
-	// each answer use. A load that asks for figures (the saved list had them) tells the reader to ask so too.
-	const readSources: SourcesReader = (url, apiKey, timeoutMs, signal, figures) => {
-		if (figures && gateway.supports === undefined) gateway.supports = true;
-		return gateway.read(url, apiKey, timeoutMs, signal, false);
+	// The model loads read the list through the shared reader: what they read is also what the routes told use. The
+	// entries a load's list named are those its models' values were read for.
+	let namedAtLoad: string | undefined;
+	const namedKey = (sources: ListedSources) => JSON.stringify([...entriesNamed(sources)].sort());
+	let loadReads = 0;
+	const readSources: SourcesReader = async (url, apiKey, timeoutMs, signal) => {
+		// A load's own read registers the models it reads: it brings no second registration.
+		loadReads++;
+		try {
+			const sources = await gateway.read(url, apiKey, timeoutMs, signal, false);
+			if (sources.read) namedAtLoad = namedKey(sources);
+			return sources;
+		} finally {
+			loadReads--;
+		}
 	};
+	// A read an answer brought names entries the models were not read for (a model's first answer): the models are
+	// registered again, with the values of those entries. Once per change; never while Pi is offline.
+	let rereading = false;
+	gateway.onChange((sources) => {
+		if (offline || rereading || loadReads > 0 || namedAtLoad === undefined || namedKey(sources) === namedAtLoad)
+			return;
+		const current = resolveConnection(agentDir, identity.providerId);
+		if (!current) return;
+		rereading = true;
+		namedAtLoad = namedKey(sources);
+		void registerConfiguredProvider(current, { forceRefresh: true })
+			.catch(() => {
+				// Suppressed: logging this into the TUI corrupts the display. The next answer's read tries again.
+			})
+			.finally(() => {
+				rereading = false;
+			});
+	});
 	const registerConfiguredProvider = async (
 		currentConnection: { baseUrlInput: string; apiKey: string },
 		options: { forceRefresh?: boolean; replaceCache?: boolean; offline?: boolean } = {},
@@ -1192,7 +1226,7 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 				{
 					forceRefresh: options.forceRefresh,
 					replaceCache: options.replaceCache,
-					fastMode: fastMode.isEnabled(),
+					fastMode: fastMode.getPreference(),
 					claudeMessages: resolveClaudeMessagesDefault(agentDir),
 					signal: refresh.signal,
 					shouldCommit: () => modelRefreshCoordinator.isCurrent(refresh.generation),

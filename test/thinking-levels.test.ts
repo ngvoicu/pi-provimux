@@ -1,7 +1,7 @@
 /**
  * A thinking level the model does not have: refused in a one-shot run, moved by pi everywhere else, and never sent.
  *
- * The model is a Devin-like one whose catalog lists only medium and high (Nemotron's case).
+ * The model is a Devin-like one whose listing on providers.dev lists only medium and high (Nemotron's case).
  */
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -18,7 +18,7 @@ import {
 import { resolveCliModel, resolveModelScopeWithDiagnostics } from "@earendil-works/pi-coding-agent";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { loadProvimuxCodexStreams, PROVIMUX_CODEX_API, type ProvimuxCodexStreams } from "../extensions/codex-stream.ts";
-import { toPiModel } from "../extensions/lib.ts";
+import { toPiModel, UNKNOWN_VALUES } from "../extensions/lib.ts";
 import {
 	clampThinkingLevel,
 	type InputGuardContext,
@@ -35,14 +35,13 @@ import {
 	withSupportedLevel,
 } from "../extensions/thinking-levels.ts";
 
-const NEMOTRON = {
-	slug: "nemotron-3-5-super",
-	display_name: "Nemotron 3.5 Super",
-	supported_reasoning_levels: [{ effort: "medium" }, { effort: "high" }],
-};
+const NEMOTRON = { slug: "nemotron-3-5-super", display_name: "Nemotron 3.5 Super" };
+
+/** A model's levels as providers.dev's listing gives them. */
+const listed = (levels: string[]) => ({ ...UNKNOWN_VALUES, reasoning_levels: levels });
 
 function nemotron(baseUrl = "http://127.0.0.1:1"): Model<Api> {
-	const mapped = toPiModel(NEMOTRON);
+	const mapped = toPiModel(NEMOTRON, listed(["medium", "high"]));
 	if (!mapped) throw new Error("not mapped");
 	return { ...mapped, api: PROVIMUX_CODEX_API, provider: "provimux", baseUrl } as unknown as Model<Api>;
 }
@@ -52,12 +51,11 @@ describe("the levels a model has, as pi counts them", () => {
 		{ reasoning: true, thinkingLevelMap: nemotron().thinkingLevelMap },
 		{
 			reasoning: true,
-			thinkingLevelMap: toPiModel({ slug: "a", supported_reasoning_levels: ["none", "low"] })!.thinkingLevelMap,
+			thinkingLevelMap: toPiModel({ slug: "a" }, listed(["none", "low"]))!.thinkingLevelMap,
 		},
 		{
 			reasoning: true,
-			thinkingLevelMap: toPiModel({ slug: "b", supported_reasoning_levels: ["low", "xhigh", "max"] })!
-				.thinkingLevelMap,
+			thinkingLevelMap: toPiModel({ slug: "b" }, listed(["low", "xhigh", "max"]))!.thinkingLevelMap,
 		},
 		{ reasoning: true, thinkingLevelMap: undefined },
 		{ reasoning: false, thinkingLevelMap: undefined },

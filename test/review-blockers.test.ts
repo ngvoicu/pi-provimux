@@ -21,9 +21,10 @@ import {
 	resolveMappedModels,
 	saveConfigFile,
 	saveModelsCache,
+	VALUES_SOURCE,
 } from "../extensions/lib.ts";
-import { fetchPriceCatalog, PRICES_CACHE_SCHEMA, pricesCachePath, recordsFromCatalog } from "../extensions/prices.ts";
-import { providersDevCatalog } from "./providers-dev-catalog.ts";
+import { fetchDataset } from "../extensions/providers-dev.ts";
+import { exampleDataset, providersDevAnswer, withEntry } from "./providers-dev-fixture.ts";
 
 const ENV_NAMES = [
 	"PI_CODING_AGENT_DIR",
@@ -95,15 +96,21 @@ function savedList(baseUrl: string, ids: string[], apiKey?: string): void {
 			inferenceBaseUrl: endpoints.inferenceBaseUrl,
 			modelsUrl: endpoints.modelsUrl,
 			claudeMessages: "off",
-			prices: "providers.dev",
+			values: VALUES_SOURCE,
 		},
 		Date.now(),
 		apiKey,
 	);
 }
 
-/** Every request the extension sends, with the key it carried; `answer` says what each model-list request gets. */
-function recordFetch(answer: (url: string, key: string | undefined) => Response | Promise<Response>) {
+/**
+ * Every request the extension sends, with the key it carried; `answer` says what each model-list request gets, and
+ * `first` what any request gets where it answers (providers.dev, the list with accounts).
+ */
+function recordFetch(
+	answer: (url: string, key: string | undefined) => Response | Promise<Response>,
+	first?: (url: string) => Response | undefined,
+) {
 	const sent: Array<{ url: string; key?: string }> = [];
 	const spy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
 		const url = input instanceof Request ? input.url : String(input);
@@ -111,6 +118,8 @@ function recordFetch(answer: (url: string, key: string | undefined) => Response 
 		const auth = headers.get("authorization");
 		const key = auth ? auth.replace(/^Bearer\s+/i, "") : undefined;
 		sent.push({ url, ...(key ? { key } : {}) });
+		const own = first?.(url);
+		if (own) return own;
 		if (/providers\.dev/.test(url)) return new Response("{}", { status: 503 });
 		if (/include=accounts/.test(url)) return new Response(JSON.stringify({ object: "list", data: [] }));
 		return answer(url, key);
@@ -274,12 +283,12 @@ describe("3. pi --offline: nothing is sent", () => {
 		expect(warn).toHaveBeenCalledWith(expect.stringContaining("Pi is offline"));
 	});
 
-	it("providers.dev's prices: the copy on disk only", async () => {
+	it("providers.dev's answers: the copy on disk only", async () => {
 		process.env.PI_OFFLINE = "1";
 		const { sent } = recordFetch(() => new Response("{}"));
-		const catalog = await fetchPriceCatalog(agentDir, true);
+		const data = await fetchDataset(agentDir, ["openai/gpt-x"]);
 		expect(sent).toEqual([]);
-		expect(catalog.byEntry.size).toBe(0);
+		expect(data.summaries).toEqual([]);
 	});
 });
 
@@ -398,7 +407,7 @@ describe("5. a new key's list replaces the old one", () => {
 				inferenceBaseUrl: endpoints.inferenceBaseUrl,
 				modelsUrl: endpoints.modelsUrl,
 				claudeMessages: "off",
-				prices: "providers.dev",
+				values: VALUES_SOURCE,
 				fetchedAt: Date.now(),
 			}),
 		);
@@ -434,17 +443,19 @@ describe("5. a new key's list replaces the old one", () => {
 describe("8. Fast pricing offline", () => {
 	it("PROVIMUX_FAST=true offline with a standard-price saved list registers the same price as an online refresh", async () => {
 		saveConfigFile(agentDir, { baseUrl: A, apiKey: "sk-a", apiKeyFor: A });
-		// providers.dev's prices on disk: gpt-x at $2 in, its priority tier twice that.
-		const records = recordsFromCatalog(
-			providersDevCatalog({ "openai/gpt-x": { price: { input: 2, output: 8 }, priority: 2 } }),
-		);
-		mkdirSync(join(agentDir, "tmp"));
-		writeFileSync(
-			pricesCachePath(agentDir),
-			JSON.stringify({ schema: PRICES_CACHE_SCHEMA, timestamp: Date.now(), records }),
-		);
+		// providers.dev: openai/gpt-x at $2 in, $4 in the priority tier it publishes (acme/acme-fast's prices).
+		const data = withEntry(exampleDataset(), "openai/gpt-x", "acme/acme-fast");
 		const tiered = { ...codexModel("gpt-x"), service_tiers: [{ id: "priority", name: "Fast" }] };
-		recordFetch(() => new Response(JSON.stringify({ models: [tiered] })));
+		const listed = {
+			data: [
+				{ id: "gpt-x", accounts: [{ provider: "codex", kind: "apikey", answered: [{ entry: "openai/gpt-x" }] }] },
+			],
+		};
+		recordFetch(
+			() => new Response(JSON.stringify({ models: [tiered] })),
+			(url) =>
+				providersDevAnswer(data, url) ?? (url.includes("include=accounts") ? Response.json(listed) : undefined),
+		);
 		const online = await resolveMappedModels(agentDir, A, "sk-a", {
 			forceRefresh: true,
 			fastMode: true,
@@ -466,6 +477,12 @@ describe("8. Fast pricing offline", () => {
 		await providerExtension(mock.pi);
 		expect(sent).toEqual([]);
 		expect(mock.lastCosts()).toEqual([expected]);
+		// Ultra Fast: the price providers.dev publishes for that tier (none here: 0), never Fast's.
+		delete process.env.PROVIMUX_FAST;
+		saveConfigFile(agentDir, { fast: "ultrafast" });
+		const ultra = piMock();
+		await providerExtension(ultra.pi);
+		expect(ultra.lastCosts()[0]?.input).toBe(0);
 	});
 });
 

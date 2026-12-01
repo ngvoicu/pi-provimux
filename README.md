@@ -9,7 +9,7 @@ Provimux's [Serve only my names](https://github.com/ngvoicu/provimux/blob/main/.
 on (Provimux v8.1.3-pmx.2 or newer), `/model` shows only the names you chose, once the list is read again (when Pi
 starts, or with `/provimux-refresh`). With Provimux, each model's name also says which of your API keys serve it
 (`Anthropic api, fallback OpenRouter api`), the footer names the service that answered (`answered: OpenRouter api`),
-and pi-cache-keeper can get the published prices and cache lifetimes of what answered, when available. With CLIProxyAPI, those parts stay quiet, and everything else works except `/provimux-route`, which needs Provimux.
+and pi-cache-keeper is told which [providers.dev](https://providers.dev) entry answered. Every value Pi registers for a model (price, window, output limit, thinking levels, kinds of input) is providers.dev's, for the entry your server names; see [Every value from providers.dev](#every-value-from-providersdev). With CLIProxyAPI, which names no entry, those values are unknown (0), the other Provimux parts stay quiet, and everything else works except `/provimux-route`, which needs Provimux.
 
 It needs Pi 1.6.0 or newer, and a running Provimux or CLIProxyAPI with a client key for Pi.
 
@@ -42,7 +42,7 @@ see [Credits](#credits).
 | Command | What it does | When you would use it |
 | ------- | ------------ | --------------------- |
 | `/login Provimux` | Connects Pi to your server: asks for its address and key, checks that the server answers its model list with them, and loads its models. | The first time, or when the server's address or key changes. |
-| `/provimux-refresh` | Reloads the model list from your server, with the accounts behind each model where the server lists them, and the prices and cache lifetimes it gives for what they answered as; each model is registered again with its price from providers.dev. | You added or removed a model, an account or a priority on the server, and Pi is still running. |
+| `/provimux-refresh` | Reloads the model list from your server, with the accounts behind each model and the providers.dev entries their answers named; each model is registered again with providers.dev's values for those entries. | You added or removed a model, an account or a priority on the server, and Pi is still running. |
 | `/fast` | Turns Fast mode on or off, saved for later starts: asks the server for its priority service tier on Provimux models whose entry lists a service tier, which can cost more. | You want quicker answers and accept that they may cost more. |
 | `/ultrafast` | Turns Ultra Fast mode on or off, saved for later starts: asks the server for its Ultra Fast service tier on Provimux models whose entry lists a service tier. | You want the fastest tier the server offers for the model. |
 | `/pause` | Holds each new model request Pi sends, in every Pi window with pi-provimux that shares your `~/.pi/agent`, until you type `/continue`. | You need Pi to stop sending for a while, for example while you change something on the server. |
@@ -93,8 +93,8 @@ it for Provimux, so it says `Provider is not configured: provimux` (see
 **What it does.** It asks your server for its model list again, now, and updates `/model`: models added on the server
 appear, and models it no longer lists are removed at once. Where the server lists its accounts (Provimux does), it
 also reads again which accounts serve each model, so the names in `/model` (`Claude Opus 5.5 · Anthropic api,
-fallback OpenRouter api`) and what other extensions are told follow the server. From a Provimux that gives them, it also reads the
-prices and cache lifetimes again. A change of priorities on the server reaches the routes other extensions are told
+fallback OpenRouter api`) and what other extensions are told follow the server, and so do the providers.dev entries
+each model's values are read for. A change of priorities on the server reaches the routes other extensions are told
 only here (or in a new session). Where the server lists no accounts, or that lookup fails, the names in `/model` come
 without them.
 
@@ -286,8 +286,8 @@ started after the update are not affected.
 From the original extension:
 
 - **Your models in pi.** It reads the model list from `{root}/v1/models?client_version=pi` and registers each model
-  with its context window, reasoning levels and its price from [providers.dev](https://providers.dev) (see
-  [Prices in Pi, from providers.dev](#prices-in-pi-from-providersdev)).
+  with its price, context window, output limit, thinking levels and kinds of input from
+  [providers.dev](https://providers.dev) (see [Every value from providers.dev](#every-value-from-providersdev)).
 - **Setup by `/login`.** `/login Provimux` asks for the address and the key, checks them, and saves them.
 - **A model cache**, so Pi starts at once when the server is slow; `/provimux-refresh` reloads the list.
 - **`/fast` and `/ultrafast`**: faster service tiers on the models that offer them.
@@ -482,7 +482,7 @@ The modes are mutually exclusive. Run the active command again to turn it off, o
 
 Both modes apply only to models whose CLIProxyAPI catalog entry has a non-empty `service_tiers` array. The provider ignores `additional_speed_tiers`. When a mode is effective, Pi appends its yellow label to the bottom-right model status, and the command says what it turned on or off. On unsupported models, the commands still update the global preference and warn when enabling a mode, but the request and model status remain unchanged.
 
-Both modes are independent of Pi's reasoning level. A model sent with the tier is registered with its price with providers.dev's rules for the `priority` service tier applied (for example every text price twice), in both modes. Where providers.dev states no such rule, or states it with another condition beside the tier, the registered model uses the standard price; the plugin does not guess prices from `-pro` or `-fast` model IDs.
+Both modes are independent of Pi's reasoning level. A model sent with the tier is registered with the price providers.dev publishes for a request that names that tier (`price_at_publication.service_tiers`): Fast at the `priority` tier's price, Ultra Fast at the `ultrafast` tier's, each as published (Ultra Fast on GPT-6.1 Sol is 6 times the base price, not Fast's 2). Where providers.dev publishes no price for the tier sent, the price is unknown and Pi counts 0, never the standard price or the other tier's; the plugin does not guess prices from `-pro` or `-fast` model IDs. A saved model list holds each model's price without a tier and with each tier, so switching modes reprices it at once.
 
 ## Pausing provider requests
 
@@ -506,7 +506,7 @@ The provider keeps a separate cache file so startup stays fast when CLIProxyAPI 
 
 `~/.pi/agent/provimux-models.json`
 
-The cache stores only model metadata and derived endpoint URLs — the model list, Fast-capable IDs, `inferenceBaseUrl`, `modelsUrl`, a `fetchedAt` timestamp, and `keyId`, a short one-way fingerprint of the key that read it, so another key's list is not used. A list without `keyId` (105.0.11 or older) is never used, online or offline: the start treats it as no saved list. A saved list is priced for the Fast or Ultra Fast mode in use when it is registered, offline too, as a list just read is. It **never** stores your API key or other credentials. It is written owner-only (0600).
+The cache stores only model metadata and derived endpoint URLs — the model list, Fast-capable IDs, `inferenceBaseUrl`, `modelsUrl`, a `fetchedAt` timestamp, and `keyId`, a short one-way fingerprint of the key that read it, so another key's list is not used. A list without `keyId` (105.0.11 or older) is never used, online or offline: the start treats it as no saved list; nor is one saved by 105.0.12 or older, whose values were not all providers.dev's (it has no `values` mark). A saved list holds each model's price without a tier and with each service tier, and is priced for the Fast or Ultra Fast mode in use when it is registered, offline too, as a list just read is. It **never** stores your API key or other credentials. It is written owner-only (0600).
 
 | Property | Value |
 |----------|-------|
@@ -520,7 +520,7 @@ When the provider loads (including session resume):
 
 1. If a cache exists for the configured `baseUrl` and key, its models are registered immediately. A remote query to `{root}/v1/models?client_version=pi` then runs in the background; on success, its list replaces the cache and the registered models. If the query fails, the existing cache remains active, and the query is tried again later; that retry's list replaces the cache too.
 2. If no matching cache exists, the remote query runs synchronously. On success, the cache is written and the fetched models are registered. If it fails, startup logs a warning and no models are registered, and nothing tries again by itself: once the proxy answers, type `/provimux-refresh` or `/reload` (or start Pi again).
-3. With Pi offline (`pi --offline`, or `PI_OFFLINE` set to `1`, `true` or `yes`), nothing is sent at start or in the background, neither to the server nor to providers.dev: the cache for this address and key is registered as it is, or, with none, no models are registered and a warning says so. Prices come only from the copy on disk. Commands you type (`/login`, `/provimux-refresh`, `/provimux-route`) and your model requests still reach the server.
+3. With Pi offline (`pi --offline`, or `PI_OFFLINE` set to `1`, `true` or `yes`), nothing is sent at start or in the background, neither to the server nor to providers.dev: the cache for this address and key is registered as it is, or, with none, no models are registered and a warning says so. providers.dev's values come only from the copy on disk. Commands you type (`/login`, `/provimux-refresh`, `/provimux-route`) and your model requests still reach the server.
 
 Use `/provimux-refresh` to force an immediate remote refresh of the model catalog.
 
@@ -533,19 +533,21 @@ Delete `~/.pi/agent/provimux-models.json` to clear the cache manually.
 
 ## Model mapping
 
-From CPA catalog entry → Pi model:
+From the server's model list → Pi model (every other field is providers.dev's, see
+[Every value from providers.dev](#every-value-from-providersdev)):
 
-| CPA field | Pi field |
+| Server field | Pi field |
 | ----------- | ---------- |
 | `slug` | `id` |
 | `display_name` | `name`, followed by [where the model comes from](#where-each-model-comes-from-in-its-name) when CLIProxyAPI says |
-| `context_window` | `contextWindow` |
-| `input_modalities` | `input` (`text` / `image`) |
-| `supported_reasoning_levels[].effort` | `thinkingLevelMap` + `reasoning` |
-| `supports_reasoning_effort_updates` | `compat.supportsMidConvoEffort` |
+| `supports_reasoning_effort_updates` | `compat.supportsMidConvoEffort`, on a model providers.dev lists levels for |
+| `service_tiers` | whether `/fast` and `/ultrafast` send a tier for the model |
 | `visibility: "hide"` | skipped |
 
-Unsupported Pi thinking levels are set to `null` so they are hidden in the UI. A level the model lacks asked on the command line of a one-shot run (`pi -p --thinking low`, `--model provimux/<model>:low`, or `--models provimux/<model>:low` when that pattern selects the model; also `--mode json`) is refused: nothing is sent, the error names the levels the model has, and Pi exits with 1. The flags are read as Pi reads them: a suffix that is part of a model's id (`--model provimux/local-assistant:high`, for a model listed as `local-assistant:high`) asks for no level. Elsewhere (the level picker, a saved default level, `--thinking` in an interactive or RPC session) Pi moves the level to the nearest one the model has, and the request names that level, never the missing one. When available, prices are matched against canonical model entries in providers.dev's API (see [Prices in Pi, from providers.dev](#prices-in-pi-from-providersdev)); each price tier's `input_tokens_above` becomes Pi's `inputTokensAbove`, including thresholds such as `272000`. Ambiguous reseller prices are not selected arbitrarily and fall back to zero. These are catalog/list prices, not a guarantee of CPA's own markup or billing.
+The server's `context_window`, `max_tokens`, `input_modalities` and `supported_reasoning_levels` are not read as the
+model's values.
+
+Unsupported Pi thinking levels are set to `null` so they are hidden in the UI. A level the model lacks asked on the command line of a one-shot run (`pi -p --thinking low`, `--model provimux/<model>:low`, or `--models provimux/<model>:low` when that pattern selects the model; also `--mode json`) is refused: nothing is sent, the error names the levels the model has, and Pi exits with 1. The flags are read as Pi reads them: a suffix that is part of a model's id (`--model provimux/local-assistant:high`, for a model listed as `local-assistant:high`) asks for no level. Elsewhere (the level picker, a saved default level, `--thinking` in an interactive or RPC session) Pi moves the level to the nearest one the model has, and the request names that level, never the missing one. Each price tier's `input_tokens_above` becomes Pi's `inputTokensAbove`, including thresholds such as `272000`. These are list prices, not a guarantee of the server's own markup or billing.
 
 ## GPT Responses prompt caching
 
@@ -564,28 +566,28 @@ removes or changes that first item.
 
 Models whose catalog entry sets `supports_reasoning_effort_updates` (GPT-6 on CLIProxyAPI) get Pi's cache-preserving mid-session thinking level changes, with placement following the OpenAI documentation: the effort of the first turn becomes the fixed request-level `reasoning.effort`, and each later change is carried by a `configuration_update` input item placed immediately before the user message it applies to, so switching levels mid-session keeps the prompt prefix — and the upstream prompt cache — intact instead of rewriting it. WebSocket `previous_response_id` continuation also survives level changes. Pi's Codex adapter carries these changes itself; the provider only moves the items to the placement above. Pi records the level it sent on each reply, `none` with thinking off.
 
-providers.dev's prices are kept for 24 hours at `~/.pi/agent/tmp/providers-dev-prices.json` (only what Pi uses of each entry). A fresh copy avoids the network request; an expired one is fetched again from `https://providers.dev/api.json` with a 15-second timeout, and the old copy is kept if that fails. If neither the network nor a previous copy is available, every price is zero. A small explicit alias table covers known CLIProxyAPI variants such as `gemini-pro-agent` → `gemini-3.1-pro-preview`; unknown variants are not guessed. pi-provimux no longer reads models.dev; an old `models-dev-cache.json` there is no longer read and can be deleted.
+providers.dev's answers are kept for a day at `~/.pi/agent/tmp/providers-dev-data.json` (see [Every value from providers.dev](#every-value-from-providersdev)). The copies older versions kept (`providers-dev-prices.json`, `models-dev-cache.json`) are no longer read and can be deleted.
 
 ## Claude Messages format
 
 Claude models can be sent in Claude's own format to CLIProxyAPI's `/v1/messages`, using Pi's built-in Anthropic client,
 instead of the Codex Responses format every other model uses. This happens automatically; nothing needs configuring.
 
-- **Which models:** those CLIProxyAPI lists with `owned_by: "anthropic"` (from its plain `/v1/models`) that Pi's
-  built-in catalog also knows, **and** for which CLIProxyAPI reports an output limit (`max_tokens`). Their compat
-  flags and thinking levels come from that catalog. Every other model, Claude models Pi doesn't know, and Claude
-  models without a reported output limit stay on the Codex format.
+- **Which models:** those the server lists with `owned_by: "anthropic"` (from its plain `/v1/models`) that Pi's
+  built-in catalog has by exactly that id, **and** for which providers.dev gives an output limit. Their compat flags,
+  and the value Pi sends for each thinking level, come from Pi's catalog; which levels they have is providers.dev's.
+  Every other model, Claude models Pi doesn't have by that id, and Claude models with no output limit on providers.dev
+  stay on the Codex format.
 - **Setting:** `claudeMessages` in `provimux.json` (or `PROVIMUX_CLAUDE_MESSAGES`) is `"auto"` by default.
-  `false` keeps every model on the Codex format; `true` also switches Claude models CLIProxyAPI reports no output
-  limit for (they then get Pi's 16,384 default, see below).
+  `false` keeps every model on the Codex format; `true` works as `"auto"`: a model with no output limit on
+  providers.dev is never switched, since Claude's format must send one.
 - **Why:** Claude's format can carry Anthropic features the Codex format can't. The main one is the **1-hour cache**:
   with `PI_CACHE_RETENTION=long`, Pi marks the prompt with `cache_control` `ttl: "1h"`, CLIProxyAPI passes it through,
   and Anthropic writes the 1-hour tier, on API keys too. One-hour cache writes cost 2× the input price instead of
   1.25×. The thinking levels offered are also the model's own, not a generic list.
-- **Limits come from CLIProxyAPI:** the context window and output limit are what CLIProxyAPI reports, as for every
-  other model, with Provimux too. Unlike the Codex format, Claude's format sends the output limit (`max_tokens`) on every request. In
-  `"auto"`, a Claude model CLIProxyAPI reports no output limit for stays on the Codex format, which sends no output
-  limit; with `true` Pi would fall back to 16,384 output tokens.
+- **Limits come from providers.dev**, as for every other model. Unlike the Codex format, Claude's format sends the
+  output limit (`max_tokens`) on every request; the Codex format sends none, so a model whose output limit is unknown
+  stays there.
 - **Not available for these models:** Fast mode (a Codex service tier; they keep their standard price under `/fast`
   and `/ultrafast`) and the Codex WebSocket transport. Thinking, tools, images and auto-compaction work as before.
 - Changing the setting refreshes the model list (the cache records it). The first request of an ongoing session after
@@ -662,177 +664,138 @@ It only ever shows the route that produced the answer you see.
 Set `"answered": false` in `~/.pi/agent/provimux.json` to turn it off (takes effect on the next start or
 `/reload`).
 
-## Prices in Pi, from providers.dev
+## Every value from providers.dev
 
-Every price Pi counts with comes from [providers.dev](https://providers.dev), which imports models.dev's data with its
-own corrections on top: list prices only, introductory prices folded, Devin's own prices. pi-provimux does not read
-models.dev itself.
+Every value Pi registers for a model comes from [providers.dev](https://providers.dev), as published, read by the rules
+providers.dev states for its clients ([Reading the data as a client](https://providers.dev/docs/api/#reading), R1 to
+R8): its price, its context window, its output limit, its thinking levels and its kinds of input. pi-provimux looks up
+and chooses among published values, and does nothing else: it never multiplies a rate, takes a value from another
+entry, fills a blank, or matches a name. Where providers.dev has no value, the value is unknown, and Pi gets 0 (Pi
+needs a number). providers.dev's own worked examples ([reading-examples.json](https://providers.dev/reading-examples.json))
+are part of this package's tests.
 
-- **With Provimux 8.1.7-pmx.5 or newer, once the model's first account (the one Provimux tries first) has answered:**
-  the price of the providers.dev entry its answers named: input, output, cache read, cache write at its shortest
-  lifetime, and the prices above a prompt size, as providers.dev publishes them. Provimux's figures give it; for an
-  entry they do not hold, providers.dev's API gives the same entry's; an entry neither knows is 0. A named entry is
-  never priced by the name the model is shown by.
-- **Several entries under one name** (your `opus` answered as Opus and as Haiku): the dearest entry's whole price.
-  That is one entry's price, not the highest of each rate, so Pi can count less than another entry would have cost
-  (one dearer on input can be cheaper on output). Dearest is by each price's highest rate over the base and every tier: input first, then
-  output, cache read, cache write; of a full tie, the first entry id in alphabetical order. The order they answered in
-  plays no part. Pi's total can then
-  differ from what was spent; the footer and pi-cache-keeper show what really answered, with its own price.
-- **Otherwise** (CLIProxyAPI, an older Provimux, Provimux's figures off, or a model that has not answered yet): what
-  the accounts answered is not used, even where Provimux still lists it with its figures off, and the
-  model is looked up in providers.dev's API by its id, as the models.dev catalog was before: the entry of the model's
-  own provider, or the only one, or none. A name providers.dev does not know is priced 0.
-- **A subscription has no price per token; it is counted at the same model's API list price, so the cost shown is
-  what the same use would cost on the API.** That is the model's maker's API entry on providers.dev (for Opus 5.5
-  through a Claude login, Anthropic's API entry); a subscription with no such entry counts 0.
-- **A price providers.dev gives as unknown is 0 in Pi** (Pi needs a number), in a tier too: nothing fills it from
-  another source. For example a tier above 272k tokens that states no cache write price counts cache writes there at 0.
-- **The context window and the output limit are never providers.dev's:** they are the server's model list's, the
-  smallest across the routes behind the name, so no request asks a route for more than it takes and compaction comes
-  in time.
+**Which entry.** Your server says which providers.dev entry each model is: for each account behind the model, in the
+order the server tries them, the entries its recorded answers named (Provimux's `answered`), else the entry the server
+states it expects for that account, where it states one. Nothing else names an entry: not the model's name, not its
+owner, not the account's credential or host.
 
-A model gets its entry's price at the next start or `/provimux-refresh` after its first answer. In Fast or Ultra Fast
-mode, a model sent with the service tier gets that price with providers.dev's rules for the `priority` tier applied
-(see [Fast and Ultra Fast modes](#fast-and-ultra-fast-modes)).
+- **One entry:** that entry's values.
+- **Several entries, and it is not known which answers** (a login with an API key as its fallback, or one name that
+  answered as two models): the smallest window and output limit, unknown where one of them has none, and the whole
+  price of the dearest entry (the highest input price, then the highest output price, then the first ref in character
+  order). Parts of two entries are never mixed. Levels and kinds of input are what they all state, unknown where two
+  differ.
+- **No entry named** (plain CLIProxyAPI, or a model no answer has named yet): every value is unknown: price 0, window
+  0 (so Pi does not compact by window), output limit 0, no thinking levels, text input only. Pi's log says so once. When
+  an answer names an entry the list did not name, pi-provimux reads the list once more and registers the models again
+  with that entry's values.
 
-After an update from 105.0.10 or older, the model list saved by that version holds models.dev's prices: they are not
-used. Pi starts with those models at 0 and registers providers.dev's prices once they load, moments later.
+| Value | providers.dev field | Unknown |
+| ----- | ------------------- | ------- |
+| Input, output, cache read | the entry's `price_at_publication.rates`, in USD per million tokens; from `next_change.at` on, `next_change.rates` | 0 |
+| Cache write | the rate keyed by the lifetime the request carries: the one the server states it adds, else Pi's (`1h` with `PI_CACHE_RETENTION=long` on a Claude-format model), else the entry's default; a rate keyed by no lifetime is the price of every lifetime | 0 |
+| Prices above a prompt size | `price_at_publication.tiers`, Pi's `inputTokensAbove` | the base price at every size |
+| Fast (`priority`) and Ultra Fast (`ultrafast`) | `price_at_publication.service_tiers`, the item of the tier the request sends, with its own tiers | 0, never the base price or the other tier's |
+| A subscription | its `billing: reference` entry already carries the API list price of `price_from` in its own price fields | `billing: not_applicable`: 0 |
+| Context window | `safe.input_window.value`, else the provider's listing (`max_input`, else `context_window`) | 0 |
+| Output limit | `safe.max_output.value`, else the listing's `max_output` | 0, and the model is not sent in Claude's format |
+| Thinking levels | the listing's `reasoning.levels` (`none` is Pi's off); a level Pi has no slot for is not offered | none: thinking off only |
+| Kinds of input | the listing's `input_modalities` (text, image) | text only |
+
+pi-provimux asks providers.dev only for the providers of the entries your server names
+(`/api/v1/entries?provider=…`, `/api/v1/listings/{provider}`, `/api/v1/meta`), never for a model, and keeps the
+answers for a day at `~/.pi/agent/tmp/providers-dev-data.json`, with the dataset's version and date. When
+providers.dev cannot be reached it uses that copy, however old; with none, every value is unknown. With Pi offline it
+uses the copy only.
+
+What stays the server's: which models exist, their ids and names, the request format (Codex or Claude's), which
+models take a service tier (`service_tiers` in its list), whether a model takes thinking level changes mid-conversation
+(`supports_reasoning_effort_updates`), and which account answered. Pi's own adapter switches for a Claude-format model
+(its compat flags, and the value Pi sends for each level) come from Pi's catalog, for a model with exactly that id.
+
+The prices are list prices, for what Pi counts; they are never what your server or a subscription bills.
 
 ## What really answered, for pi-cache-keeper
 
-With [pi-cache-keeper](https://github.com/ngvoicu/pi-cache-keeper), after a fallback the footer names the cache
+With [pi-cache-keeper](https://github.com/ngvoicu/pi-cache-keeper), after a fallback the footer can name the cache
 lifetime and the price of what really answered, instead of "unknown". Say your Anthropic key is rate-limited and your
-server sends the request on to an OpenRouter key: the footer shows OpenRouter's lifetime and price. A name you set
-yourself (`opus`) gets them too, once it has answered.
-
-**What this release does not do.**
-
-- It shows no countdown for what answered yet; pi-cache-keeper's countdown is the same as before.
-- It does not change when the cache is kept warm.
-- Pi's own total for a turn uses the model's registered price ([Prices in Pi, from providers.dev](#prices-in-pi-from-providersdev)), not that of what answered.
+server sends the request on to an OpenRouter key: pi-cache-keeper is told the OpenRouter entry, and reads its values on
+providers.dev. A name you set yourself (`opus`) gets them too, once it has answered.
 
 **How it works.** From Provimux 8.1.7-pmx.5 on, each answer from Provimux names its
 [providers.dev](https://providers.dev) entry (except through an account it reaches over an upstream WebSocket; see
 Limitations). That is the model it really sent, at the provider it really sent it to
 (`X-Provimux-Entry`; on the Codex WebSocket, `provimux_entry` in the turn's `response.created`). Behind your name
 `claude-fable-5-2` it can be `anthropic/claude-fable-5-2` (your Anthropic key) or
-`openrouter/anthropic/claude-fable-5.2` (an OpenRouter key). Provimux's model list gives each entry's price, cache
-lifetimes, input window and output limit.
+`openrouter/anthropic/claude-fable-5.2` (an OpenRouter key). Its model list says, for each account, the entries its
+answers named.
 
-pi-provimux reads that list at the start and on `/provimux-refresh`, as before. When an answer names an entry it does
-not hold yet, it reads the list once more, for the values only: the routes stay as they were until `/provimux-refresh`.
-It never reads the list once per answer. It hands each answer's entry, and the list's values, on to other extensions
-([for other extensions](#where-each-model-comes-from-for-other-extensions)).
+pi-provimux reads that list at the start and on `/provimux-refresh`. When an answer names an entry the list does not
+name, it reads the list once more and, where the entries changed, registers the models again with their values and
+tells other extensions the new routes. It never reads the list once per answer. It hands each answer's entry on to
+other extensions ([for other extensions](#where-each-model-comes-from-for-other-extensions)), with no value: a reader
+looks the entry up on providers.dev itself. Provimux's own figures are not read.
 
-**When nothing changes.**
+**When there is no entry.**
 
-- With a server that names no entries (Provimux before 8.1.7-pmx.5, or CLIProxyAPI), the requests, the names, the
-  prices and what other extensions are told are as before, except for this version's other changes (see the
-  CHANGELOG): Claude-format requests carry the session id, and after a Codex WebSocket replay other extensions are
-  told the attempt that answered.
-- pi-provimux registers no new model: the models in `/model` are as before, and so are their limits. Their prices are
-  providers.dev's (see [Prices in Pi, from providers.dev](#prices-in-pi-from-providersdev)).
-- An answer that names its account but no entry has no values. Nothing is taken from the model's name or the kind of
-  account.
+- With a server that names no entries (Provimux before 8.1.7-pmx.5, or CLIProxyAPI), every model's values are unknown,
+  and what other extensions are told names no route (`upstreams: []`).
+- An answer that names its account but no entry has none: its route is not known. Nothing is taken from the model's
+  name or the kind of account.
 
 **Limitations.**
 
 - An account that Provimux reaches over an upstream WebSocket (a Codex or xAI account with `websockets: true`) names no
-  entry, so its answers carry no values.
-- When the list could not be read at Pi's start, no values are handed on until `/provimux-refresh` or a new session,
-  as with the routes.
+  entry, so its answers carry no route.
+- When the list could not be read at Pi's start, the models' values are unknown until `/provimux-refresh`, a new
+  session, or an answer that names an entry.
 
 ## Where each model comes from (for other extensions)
 
-Through CLIProxyAPI Pi sees one provider, but each model is served by one of your API keys (or a login) at some
-provider, and they can differ in window, prompt-cache lifetime and price (an Anthropic key keeps a cache for 5 minutes
-by default; an OpenRouter key bills at OpenRouter's prices). This package tells other Pi extensions where each model comes from, over Pi's event
-bus (`pi.events`), so that they need to know nothing about CLIProxyAPI.
-[pi-cache-keeper](https://github.com/ngvoicu/pi-cache-keeper) uses it to fill windows, cache lifetimes and prices
-from providers.dev.
+Through the server Pi sees one provider, but each model is served by one of your API keys (or a login) at some
+provider, and they can differ in window, prompt-cache lifetime and price. This package tells other Pi extensions which
+[providers.dev](https://providers.dev) entry each model is, and which entry answered each request, over Pi's event bus
+(`pi.events`), so that they need to know nothing about the server. It tells entries only, never values: a reader looks
+each entry up on providers.dev. [pi-cache-keeper](https://github.com/ngvoicu/pi-cache-keeper) uses it.
 
 - **`model-upstreams:request`**: an extension that wants the routes sends this (any payload). This package then asks
-  CLIProxyAPI `GET /v1/models?include=accounts` again and answers. Without such an extension this adds no request;
-  the model list itself is always loaded with `?include=accounts`, for the names and the Claude Messages format.
-  The answer belongs to the session that asked: when it ends (quit, `/reload`, another session) before the list
-  arrives, the lookup is aborted and nothing is said.
-- **`model-upstreams`**: `{ provider, models: { [modelId]: { upstreams, fallbacks? } } }`, the answer, and again after
-  `/provimux-refresh`. `upstreams` are what may serve the model (several: it is not known which), `fallbacks` what
-  may answer when those fail or cool down.
+  the server `GET /v1/models?include=accounts` again and answers. Without such an extension this adds no request;
+  the model list itself is always loaded with `?include=accounts`, for the entries, the names and the Claude Messages
+  format. The answer belongs to the session that asked: when it ends (quit, `/reload`, another session) before the
+  list arrives, the lookup is aborted and nothing is said.
+- **`model-upstreams`**: `{ provider, models: { [modelId]: { upstreams, fallbacks? } } }`, the answer, again after
+  `/provimux-refresh`, and again when a list read brought by an answer names other entries. `upstreams` are the
+  entries the accounts the server tries first named (several: it is not known which), `fallbacks` those of the
+  accounts that may answer when those fail or cool down. The server uses the highest priority that is free and picks
+  among the accounts sharing it (round-robin by default; with no priority set, all share 0), so `upstreams` are those
+  of the accounts at the highest priority. An account at the top that named no entry makes `upstreams` empty: not
+  known. A server that lists no accounts (plain CLIProxyAPI) gives every model `upstreams: []`.
+- **`model-upstreams:answered-entry`** (Provimux): `{ provider, model, entry, account? }`, told just before an
+  answer's `model-upstreams:answered`. `entry` is the entry the answer named (`null` where it named its account but no
+  entry); `account` is Provimux's marker of the account that answered.
 - **`model-upstreams:answered`** (Provimux): `{ provider, model, upstreams }`, what answered a request, at most once
   per answer. `model` is the model the request was sent to (a virtual model's routed model, not the selection).
-  Over HTTP and SSE only the response headers count: the kind in `X-CPA-AUTH-KIND`, the credential's provider in
-  `X-CPA-AUTH-PROVIDER` and an API key's host in `X-CPA-AUTH-HOST`; fields in the body are not Provimux's (an inner
-  gateway's) and are ignored. Over the Codex WebSocket, which has no response headers per turn, only the
-  `cpa_auth_kind`, `cpa_auth_provider` and `cpa_auth_host` fields Provimux puts on the turn's `response.created`.
-  - **With the provider**, `upstreams` is that one credential, whatever its priority, read from the response alone:
-    its provider (whatever its letter case), its kind, and its host, where no host means the credential has none. The
-    credential list is not consulted (it may be older than the proxy's state) nor waited for. Two credentials of
-    different providers serving the same model are told apart. A credential that leads to a service not known is still
-    named, so a change of route is seen: by its host for an API key that has one (`api.example.test`), else by its
-    provider as the response gives it.
-  - **Needs Provimux 8.1.1-pmx.1 or newer**, which sends the provider with the kind. A kind without a provider names
-    nobody (below).
-  - **`upstreams: []`**: answered, by something the proxy would not name. Provimux leaves an answer without the
-    three when plugin code took part in its bytes; from a proxy that names answers (it lists its credentials, or
-    named an answer before in this session) such an answer is reported as `[]`, so that a listener does not keep the
-    last named credential's values. Read it as "route not known". Whether the proxy names answers is known only once
-    its credential list has loaded or it has named one: an answer that names nobody while the list is still loading
-    and before anything was named in this session is not reported. A list that could not be read counts as still
-    loading.
+  `upstreams` is the one entry the answer named, read from the answer alone (the list is not consulted nor waited
+  for): over HTTP and SSE the `X-Provimux-Entry` response header (fields in the body are an inner gateway's and are
+  ignored); over the Codex WebSocket, which has no response headers per turn, the `provimux_entry` field Provimux puts
+  on the turn's `response.created`.
+  - **`upstreams: []`**: answered, by something the server did not name: no entry, whatever credential the answer
+    names. From a server that names answers (it lists its accounts, or named an answer before in this session) such an
+    answer is reported as `[]`, so that a listener does not keep the last entry's values. Read it as "route not
+    known".
   - **Nothing** from plain CLIProxyAPI, which names no answer, nor before an extension asked for the routes.
   - **When**: as soon as the answer's headers (or its `response.created` event) arrive and its stream's first event
     says which model it is for, so before the answer ends, while the request is still out.
   - **Each request on its own.** Requests overlap: Pi's cache warmer refreshes the cache while the turn it warms is
     still streaming, and an extension can send its own request with the session's callbacks. Each request keeps its
-    own response headers and its one report, so an answer is never reported with another request's credential or
-    model.
-
-  [pi-cache-keeper](https://github.com/ngvoicu/pi-cache-keeper) reads `upstreams: []` as "route not known".
-- **From a Provimux that names each answer's providers.dev entry** (Provimux 8.1.7-pmx.5), and only
-  from one:
-  - **`model-upstreams:answered-entry`**: `{ provider, model, entry, account? }`, told just before an answer's
-    `model-upstreams:answered`. `entry` is the entry the answer named (`null` where it named its account but no entry);
-    `account` is Provimux's marker of the account that answered. `model-upstreams:answered` itself carries no entry.
-  - **`model-upstreams`** also carries `figures`: Provimux's object as it gave it (`state`, `dataset_version`,
-    `generated_at`, `fetched_at`, and `entries`: entry → `price`, `cache`, `input_window`, `max_output`; contract 1,
-    US dollars per million tokens, seconds, tokens). When a list read brought by an answer finds other values, the
-    event is told again with the same routes as last told and the new `figures`. The routes are as before.
-  - Readers that know none of this (pi-cache-keeper 0.10.8) read every event as before.
+    own response headers and its one report, so an answer is never reported with another request's entry or model.
 - **An attempt tried again** (a Codex WebSocket replay after the gateway lost the previous response, an HTTP retry):
   `model-upstreams:answered` is told for each attempt that names its route, so the last one told is the attempt that
   answered, as the footer shows.
 
-An upstream is `{ provider, model?, subscription?, unmapped? }`: the Pi provider the model would come from if used
-directly (`anthropic`, `openai-codex`, `openai`, `meta`, `openrouter`, `google`) or a providers.dev provider Pi has none
-for (`devin`, `antigravity`); the model's id there when it differs; `true` for a subscription login, `false` for an API
-key, absent when not known. `unmapped: true` (only in `model-upstreams:answered`) marks an answer from a credential
-that leads to a service not known: `provider` is then not a Pi or providers.dev id but the name the proxy gave (an API
-key's host, else its provider name), and no providers.dev entry exists under it. A reader that does not know the field
-can ignore it.
-
-How the routes are made:
-
-- **Provimux, or a CLIProxyAPI that lists its credentials** ([router-for-me/CLIProxyAPI#7634](https://github.com/router-for-me/CLIProxyAPI/pull/7634)):
-  CLIProxyAPI uses the highest priority that is free in every routing mode and picks among the credentials sharing it
-  (round-robin by default; with no priority set, all share 0). So the `upstreams` are the credentials at the highest
-  priority, the `fallbacks` the others. An API key whose host CLIProxyAPI names goes by the host (`openrouter.ai`,
-  `api.openai.com`, `api.anthropic.com`, `generativelanguage.googleapis.com`, `api.x.ai`, `api.meta.ai`,
-  `api.kimi.com`, `api.moonshot.ai`, `api.moonshot.cn`, `api.deepseek.com`, `api.mistral.ai`, `api.groq.com`,
-  `api.cerebras.ai`, `api.fireworks.ai`, `api.together.ai`, `integrate.api.nvidia.com`, `api.xiaomimimo.com`;
-  another host is not known), whatever its entry is called; without a host, an OpenAI-compatible entry counts as
-  OpenRouter only when named `openrouter`. The model id is the provider's own, as Pi's catalog has it (the
-  session's models, else the catalog pi-ai is built with): a prefix before it (CLIProxyAPI's own, or one configured
-  for the credential) is left out unless what is left is not in the catalog and the id with it is. So
-  `openai/gpt-oss-120b` at Groq stays as it is, and a prefix `openai` before Groq's `llama-3.3-70b-versatile` is left
-  out; `Qwen/Qwen3.6-Plus` at Together, `google/gemma-3-12b-it` at NVIDIA, `accounts/fireworks/models/…` at Fireworks
-  and `lab/model` at OpenRouter are kept whole. A model the catalog does not have keeps as many parts as nearly all
-  the provider's ids have, else its last. A credential at the top that leads somewhere not known makes the route not known
-  (`upstreams: []`).
-- **A CLIProxyAPI that doesn't**: the lab its model list names as the owner (`owned_by`), by login or key
-  (`subscription` absent; for OpenAI the Codex login or an OpenAI key); `devin/…` (CLIProxyAPI's own prefix) is Devin;
-  any other name with a slash is not known.
+An upstream is `{ provider, model, subscription?, entry }`: `entry` is the providers.dev entry as the server named it
+(`<provider>/<model>`), `provider` and `model` are that entry split at its first slash, and `subscription` is `true`
+for an account the server lists as a login (`oauth`), `false` for an API key, absent where the answer does not say.
 
 ## Elapsed time and TPS (TUI)
 

@@ -18,7 +18,7 @@ import type { ProvimuxCodexStreamSimple } from "../extensions/codex-stream.ts";
 import * as codexStream from "../extensions/codex-stream.ts";
 import providerExtension, { COMPAT_SOURCE_ID, resetCompatCoordinator } from "../extensions/index.ts";
 import { AUTH_FILE_NAME } from "../extensions/lib.ts";
-import { providersDevCatalog } from "./providers-dev-catalog.ts";
+import { exampleDataset, providersDevAnswer, withServiceTiers } from "./providers-dev-fixture.ts";
 
 const PROVIMUX_ENV_NAMES = [
 	"PROVIMUX_API_KEY",
@@ -141,7 +141,12 @@ describe("pi 0.82.0 compatibility", () => {
 	it.each([
 		["fast", "priority"],
 		["ultrafast", "ultrafast"],
-	] as const)("applies Fast pricing and sends the foreground tier after /%s", async (name, tier) => {
+	] as const)("applies the tier's own price and sends the foreground tier after /%s", async (name, tier) => {
+		const prices = {
+			priority: { input: 4, output: 20, cacheRead: 0.4, cacheWrite: 5 },
+			ultrafast: { input: 12, output: 60, cacheRead: 1.2, cacheWrite: 15 },
+		};
+		const data = withServiceTiers(exampleDataset(), "openai/gpt-5.6-sol");
 		await withTempAgentDir(async (agentDir) => {
 			writeFileSync(
 				join(agentDir, "provimux.json"),
@@ -156,15 +161,16 @@ describe("pi 0.82.0 compatibility", () => {
 			const commands = new Map<string, Parameters<ExtensionAPI["registerCommand"]>[1]>();
 			const { pi, modelRegistry, registeredModels } = createPiMock(commands);
 			const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
-				if (String(input) === "https://providers.dev/api.json") {
-					return Response.json(
-						providersDevCatalog({
-							"openai/gpt-5.6-sol": {
-								price: { input: 5, output: 30, cache_read: 0.5, cache_write: 6.25 },
-								priority: 2,
-							},
-						}),
-					);
+				const answer = providersDevAnswer(data, String(input));
+				if (answer) return answer;
+				if (String(input).endsWith("include=accounts")) {
+					const answered = [{ entry: "openai/gpt-5.6-sol", on: "2026-12-01" }];
+					return Response.json({
+						data: [
+							{ id: "gpt-5.6-sol", accounts: [{ provider: "codex", kind: "apikey", answered }] },
+							{ id: "custom-model" },
+						],
+					});
 				}
 				return new Response(
 					JSON.stringify({
@@ -180,7 +186,7 @@ describe("pi 0.82.0 compatibility", () => {
 			try {
 				await providerExtension(pi);
 				const currentModel = registeredModels.get("provimux/gpt-5.6-sol");
-				expect(currentModel?.cost.input).toBe(5);
+				expect(currentModel?.cost.input).toBe(2);
 				const command = commands.get(name);
 				if (!command || !currentModel) throw new Error(`/${name} or active model is unavailable`);
 				const [, provider] = vi.mocked(pi.registerProvider).mock.calls.at(-1)!;
@@ -227,7 +233,7 @@ describe("pi 0.82.0 compatibility", () => {
 					expect.objectContaining({
 						id: "gpt-5.6-sol",
 						provider: "provimux",
-						cost: { input: 10, output: 60, cacheRead: 1, cacheWrite: 12.5 },
+						cost: prices[tier],
 					}),
 				);
 
@@ -250,7 +256,7 @@ describe("pi 0.82.0 compatibility", () => {
 					expect.objectContaining({
 						id: "gpt-5.6-sol",
 						provider: "provimux",
-						cost: { input: 5, output: 30, cacheRead: 0.5, cacheWrite: 6.25 },
+						cost: { input: 2, output: 10, cacheRead: 0.2, cacheWrite: 2.5 },
 					}),
 				);
 			} finally {

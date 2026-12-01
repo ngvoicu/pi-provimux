@@ -19,7 +19,9 @@ import {
 	resolveEndpoints,
 	resolveMappedModels,
 	saveModelsCache,
+	VALUES_SOURCE,
 } from "../extensions/lib.ts";
+import { exampleDataset, providersDevAnswer, withEntry } from "./providers-dev-fixture.ts";
 
 const PROVIMUX_ENV_NAMES = [
 	"PROVIMUX_API_KEY",
@@ -61,7 +63,7 @@ function createMappedModels(
 		inferenceBaseUrl: endpoints.inferenceBaseUrl,
 		modelsUrl: endpoints.modelsUrl,
 		...(options.fastMode === undefined ? {} : { fastMode: options.fastMode }),
-		prices: "providers.dev",
+		values: VALUES_SOURCE,
 	};
 }
 
@@ -91,7 +93,10 @@ function writeConfig(
 	);
 }
 
-/** Requests beside the model catalog: providers.dev's prices and the list of credentials that serve each model. */
+/** An account whose answers named this providers.dev entry. */
+const named = (entry: string) => [{ provider: "claude", kind: "apikey", answered: [{ entry, on: "2026-12-01" }] }];
+
+/** Requests beside the model catalog: providers.dev's answers and the list of accounts that serve each model. */
 function isSideRequest(input: unknown): boolean {
 	return /providers\.dev|include=accounts/.test(String(input));
 }
@@ -269,24 +274,24 @@ describe("resolveMappedModels cache behavior", () => {
 		}
 	});
 
-	it("does not use a cache generated for a different Fast mode", async () => {
+	it("serves a cache saved in another Fast mode, priced for the mode in use (it holds each tier's price)", async () => {
 		const agentDir = tempAgentDir();
-		const cached = createMappedModels({ models: [createModel("cached")], fastMode: false });
-		saveModelsCache(agentDir, cached, Date.now(), "key");
-
-		const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
-			if (isSideRequest(input)) {
-				return new Response("{}", { status: 200 });
-			}
-			return new Response(JSON.stringify({ models: [createCodexModel("remote-fast")] }), { status: 200 });
+		const standard = { input: 2, output: 10, cacheRead: 0.2, cacheWrite: 2.5 };
+		const priority = { input: 4, output: 20, cacheRead: 0.4, cacheWrite: 5 };
+		const model = { ...createModel("cached"), cost: standard, standardCost: standard, tierCosts: { priority } };
+		saveModelsCache(agentDir, createMappedModels({ models: [model], fastMode: false }), Date.now(), "key");
+		const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async () => {
+			throw new Error("should not fetch");
 		});
 
 		try {
-			const result = await resolveMappedModels(agentDir, "http://127.0.0.1:8317", "key", { fastMode: true });
-			expect(fetchMock).toHaveBeenCalledTimes(3);
-			expect(result.fromCache).toBe(false);
-			expect(result.loaded.models[0]?.id).toBe("remote-fast");
-			expect(loadModelsCache(agentDir, "http://127.0.0.1:8317")?.fastMode).toBe(true);
+			const fast = await resolveMappedModels(agentDir, "http://127.0.0.1:8317", "key", { fastMode: true });
+			expect(fetchMock).not.toHaveBeenCalled();
+			expect(fast.fromCache).toBe(true);
+			expect(fast.loaded.models[0]?.cost).toEqual(priority);
+			// Ultra Fast: no price published for that tier: 0, never Fast's.
+			const ultra = await resolveMappedModels(agentDir, "http://127.0.0.1:8317", "key", { fastMode: "ultrafast" });
+			expect(ultra.loaded.models[0]?.cost).toEqual({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0 });
 		} finally {
 			fetchMock.mockRestore();
 		}
@@ -513,15 +518,16 @@ describe("provider startup cache behavior", () => {
 			const remoteResponse = new Promise<Response>((resolve) => {
 				releaseRemote = resolve;
 			});
-			// The startup's three requests (the catalog, providers.dev's prices, the credential list), however long the
-			// extension takes to send them: a fixed wait failed under a parallel run.
+			// The startup's two requests (the catalog and the list with its accounts; providers.dev is asked only for the
+			// entries the list names, here none), however long the extension takes to send them: a fixed wait failed under
+			// a parallel run.
 			let sent = 0;
 			let allSent!: () => void;
-			const threeSent = new Promise<void>((resolve) => {
+			const bothSent = new Promise<void>((resolve) => {
 				allSent = resolve;
 			});
 			const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
-				if (++sent === 3) allSent();
+				if (++sent === 2) allSent();
 				if (isSideRequest(input)) {
 					return new Response("{}", { status: 200 });
 				}
@@ -531,8 +537,8 @@ describe("provider startup cache behavior", () => {
 
 			try {
 				const startup = providerExtension(pi);
-				await threeSent;
-				expect(fetchMock).toHaveBeenCalledTimes(3);
+				await bothSent;
+				expect(fetchMock).toHaveBeenCalledTimes(2);
 				releaseRemote(
 					new Response(JSON.stringify({ models: [createCodexModel("startup-remote")] }), { status: 200 }),
 				);
@@ -549,9 +555,12 @@ describe("provider startup cache behavior", () => {
 	it("registers Claude-format models with the Claude Messages base URL when claudeMessages is on", async () => {
 		await withTempAgentDir(async (agentDir) => {
 			writeConfig(agentDir, { baseUrl: "http://127.0.0.1:8317", apiKey: "key", claudeMessages: true });
+			// providers.dev gives claude-haiku-4-5's output limit: the Messages format can send it.
+			const data = withEntry(exampleDataset(), "anthropic/claude-haiku-4-5");
 			const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
 				const url = String(input);
-				if (url.includes("providers.dev")) return new Response("{}", { status: 200 });
+				const answer = providersDevAnswer(data, url);
+				if (answer) return answer;
 				if (url.includes("client_version")) {
 					return new Response(
 						JSON.stringify({ models: [createCodexModel("claude-haiku-4-5"), createCodexModel("gpt-remote")] }),
@@ -561,7 +570,7 @@ describe("provider startup cache behavior", () => {
 				return new Response(
 					JSON.stringify({
 						data: [
-							{ id: "claude-haiku-4-5", owned_by: "anthropic" },
+							{ id: "claude-haiku-4-5", owned_by: "anthropic", accounts: named("anthropic/claude-haiku-4-5") },
 							{ id: "gpt-remote", owned_by: "openai" },
 						],
 					}),
@@ -584,22 +593,28 @@ describe("provider startup cache behavior", () => {
 		});
 	});
 
-	it("uses the Claude Messages format by default only for Claude models CLIProxyAPI reports an output limit for", async () => {
+	it("uses the Claude Messages format by default only for Claude models providers.dev gives an output limit for", async () => {
 		await withTempAgentDir(async (agentDir) => {
 			writeFileSync(
 				join(agentDir, CONFIG_FILE_NAME),
 				JSON.stringify({ baseUrl: "http://127.0.0.1:8317", apiKey: "key", apiKeyFor: "http://127.0.0.1:8317" }),
 				"utf8",
 			);
+			// claude-haiku-4-5's entry gives 64,000 (acme/acme-large's values); claude-opus-4-5's none, whatever the
+			// gateway reports.
+			const data = withEntry(withEntry(exampleDataset(), "anthropic/claude-haiku-4-5"), "anthropic/claude-opus-4-5");
+			data.summaries.find((one) => one.ref === "anthropic/claude-opus-4-5")!.safe.max_output.value = null;
+			for (const row of data.listings.find((one) => one.provider === "anthropic")!.models) row.max_output = null;
 			const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
 				const url = String(input);
-				if (url.includes("providers.dev")) return new Response("{}", { status: 200 });
+				const answer = providersDevAnswer(data, url);
+				if (answer) return answer;
 				if (url.includes("client_version")) {
 					return new Response(
 						JSON.stringify({
 							models: [
-								{ ...createCodexModel("claude-haiku-4-5"), max_tokens: 64000 },
-								createCodexModel("claude-opus-4-5"),
+								createCodexModel("claude-haiku-4-5"),
+								{ ...createCodexModel("claude-opus-4-5"), max_tokens: 64000 },
 								{ ...createCodexModel("gpt-remote"), max_tokens: 128000 },
 							],
 						}),
@@ -609,8 +624,8 @@ describe("provider startup cache behavior", () => {
 				return new Response(
 					JSON.stringify({
 						data: [
-							{ id: "claude-haiku-4-5", owned_by: "anthropic" },
-							{ id: "claude-opus-4-5", owned_by: "anthropic" },
+							{ id: "claude-haiku-4-5", owned_by: "anthropic", accounts: named("anthropic/claude-haiku-4-5") },
+							{ id: "claude-opus-4-5", owned_by: "anthropic", accounts: named("anthropic/claude-opus-4-5") },
 							{ id: "gpt-remote", owned_by: "openai" },
 						],
 					}),
@@ -626,7 +641,7 @@ describe("provider startup cache behavior", () => {
 					api: "anthropic-messages",
 					maxTokens: 64000,
 				});
-				// No reported output limit: the Messages format would cap replies at the 16,384 default.
+				// No output limit on providers.dev: the Messages format, which must send one, is not used.
 				expect(models.find((m) => m.id === "claude-opus-4-5")?.api).toBeUndefined();
 				expect(models.find((m) => m.id === "gpt-remote")?.api).toBeUndefined();
 			} finally {
@@ -655,7 +670,7 @@ describe("provider startup cache behavior", () => {
 
 			try {
 				await expect(providerExtension(pi)).resolves.toBeUndefined();
-				expect(fetchMock).toHaveBeenCalledTimes(3);
+				expect(fetchMock).toHaveBeenCalledTimes(2);
 				expect(commands.has("provimux-refresh")).toBe(true);
 
 				const initialCallsWithModels = (
@@ -747,7 +762,7 @@ describe("provider startup cache behavior", () => {
 			try {
 				await expect(providerExtension(pi)).resolves.toBeUndefined();
 				await waitForAsyncRefresh();
-				expect(fetchMock).toHaveBeenCalledTimes(3);
+				expect(fetchMock).toHaveBeenCalledTimes(2);
 				expect(warnMock).not.toHaveBeenCalledWith(expect.stringContaining("failed to refresh cached models"));
 
 				const callsWithModels = (
@@ -1198,7 +1213,7 @@ describe("provider startup cache behavior", () => {
 		});
 	});
 
-	it("a saved list of another Fast mode is replaced by the start's load, not merged into it", async () => {
+	it("a saved list of another Fast mode serves the start, and the start's background load replaces it, not merged", async () => {
 		vi.useFakeTimers();
 		await withTempAgentDir(async (agentDir) => {
 			writeConfig(agentDir, { baseUrl: "http://127.0.0.1:8317", apiKey: "key" });
@@ -1240,9 +1255,10 @@ describe("provider startup cache behavior", () => {
 
 			try {
 				await providerExtension(pi);
+				await vi.advanceTimersByTimeAsync(100);
 				await emit("session_start", { reason: "startup" }, ctx);
 
-				// The other mode's list is replaced, not merged: nothing missing to warn about, nothing to recover
+				// The saved list is replaced, not merged: nothing missing to warn about, nothing to recover
 				expect(notify).not.toHaveBeenCalledWith(expect.stringContaining("gemini-3.8-flash-high"), "warning");
 				expect(fetchCount).toBe(1);
 				const diskCache = loadModelsCache(agentDir, "http://127.0.0.1:8317");
@@ -1345,7 +1361,7 @@ describe("/provimux-refresh command", () => {
 
 				await refresh.handler("", ctx);
 
-				expect(fetchMock).toHaveBeenCalledTimes(6);
+				expect(fetchMock).toHaveBeenCalledTimes(4);
 				expect(notify).toHaveBeenCalledWith(expect.stringContaining("Reloaded 1 Provimux models"), "info");
 
 				const diskCache = loadModelsCache(agentDir, "http://127.0.0.1:8317");

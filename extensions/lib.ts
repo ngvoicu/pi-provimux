@@ -6,19 +6,20 @@ import { createHash, randomBytes } from "node:crypto";
 import { chmodSync, mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { readStoredCredential } from "@earendil-works/pi-coding-agent";
-import type { FastPreference } from "./fast.ts";
-import { firstAccountEntries, type GatewayFigures, parseFigures, type SourcesReader } from "./figures.ts";
+import type { FastPreference, FastServiceTier } from "./fast.ts";
+import type { SourcesReader } from "./gateway-list.ts";
 import { isPiOffline } from "./offline.ts";
+import { fetchDataset } from "./providers-dev.ts";
+import type { Dataset, Route, Situation } from "./reading.ts";
 import {
-	dearest,
-	fetchPriceCatalog,
-	figuresCost,
-	matchModelPrice,
-	normalizeModelKey,
-	type PriceCatalog,
-	recordCost,
-	stripModelNamespace,
-} from "./prices.ts";
+	gatewayRoute,
+	namedEntries,
+	OFF_LEVEL,
+	PI_LEVELS,
+	priceSizes,
+	type RegisteredValues,
+	registeredValues,
+} from "./registered.ts";
 import { type Account, parseAccounts, sourceLabel } from "./sources.ts";
 
 export { isPiOffline };
@@ -59,11 +60,8 @@ export const MODELS_REQUEST_TIMEOUT_MS = 60_000;
 /** Keep login credentials effectively permanent; reconfigure via /login. */
 export const CREDENTIAL_TTL_MS = 100 * 365 * 24 * 60 * 60 * 1000;
 
+/** A price providers.dev does not give: 0 in Pi, which needs a number. */
 export const ZERO_COST = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } as const;
-export const DEFAULT_MAX_TOKENS = 16384;
-export const DEFAULT_CONTEXT_WINDOW = 128000;
-
-const PI_THINKING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"] as const;
 
 export interface ProvimuxConfigFile {
 	baseUrl?: string;
@@ -81,10 +79,8 @@ export interface ProvimuxConfigFile {
 
 /**
  * When Claude models use Anthropic's Messages format instead of the Codex Responses format.
- * - "auto" (default): when CLIProxyAPI lists the model as Anthropic's, pi's catalog knows it, and CLIProxyAPI
- *   reports its output limit (the Messages format always sends max_tokens, so without a reported limit replies
- *   would be capped at pi's 16,384 default);
- * - "on": whenever CLIProxyAPI lists the model as Anthropic's and pi's catalog knows it;
+ * - "auto" (default) and "on": when the gateway lists the model as Anthropic's, Pi's catalog has its exact id, and
+ *   providers.dev gives its output limit (the Messages format always sends max_tokens, which must be a number);
  * - "off": never.
  */
 export type ClaudeMessagesMode = "auto" | "on" | "off";
@@ -174,22 +170,36 @@ export interface PiProviderModel {
 	stale?: boolean;
 	lastSeenAt?: number;
 	staleSince?: number;
-	/** A model sent with a service tier when Fast or Ultra Fast is on: its price without and with it (`applyFastMode`). */
+	/**
+	 * A model sent with a service tier when Fast or Ultra Fast is on: its price without a tier, and the price providers.dev
+	 * publishes for a request that names each tier (`applyFastMode`); a tier it publishes none for is 0 (unknown).
+	 */
 	standardCost?: PiProviderCost;
-	fastCost?: PiProviderCost;
+	tierCosts?: Partial<Record<FastServiceTier, PiProviderCost>>;
+	/** The providers.dev entries the model's values were read from; none: every value is unknown. */
+	entries?: string[];
+}
+
+/** The service tier a Fast preference sends: Fast is `priority`, Ultra Fast `ultrafast`, off none. */
+export function serviceTierOf(preference: FastPreference | undefined): FastServiceTier | undefined {
+	if (!preference) return undefined;
+	return preference === "ultrafast" ? "ultrafast" : "priority";
 }
 
 /**
- * Sets each model's price for the Fast or Ultra Fast mode (both send a service tier priced by providers.dev's
- * `priority` rules) or for neither: the one place that does it, for a list just read and for a saved one alike.
+ * Sets each model's price for the Fast or Ultra Fast mode (each sends its own service tier, priced as providers.dev
+ * publishes that tier) or for neither: the one place that does it, for a list just read and for a saved one alike.
  */
-export function applyFastMode<T extends MappedModels>(loaded: T, fastMode: boolean): T {
+export function applyFastMode<T extends MappedModels>(loaded: T, fastMode: FastPreference): T {
+	const tier = serviceTierOf(fastMode);
 	return {
 		...loaded,
 		fastMode,
-		models: loaded.models.map((model) =>
-			model.standardCost ? { ...model, cost: (fastMode && model.fastCost) || model.standardCost } : model,
-		),
+		models: loaded.models.map((model) => {
+			if (!model.standardCost) return model;
+			const cost = tier && model.tierCosts ? (model.tierCosts[tier] ?? { ...ZERO_COST }) : model.standardCost;
+			return { ...model, cost };
+		}),
 	};
 }
 
@@ -198,24 +208,24 @@ export interface MappedModels {
 	fastModelIds: string[];
 	inferenceBaseUrl: string;
 	modelsUrl: string;
-	fastMode?: boolean;
+	fastMode?: FastPreference;
 	claudeMessages?: ClaudeMessagesMode;
 	/**
 	 * The proxy listed the credentials that serve its models (`?include=accounts`): it names what answers. false: its
 	 * list was read and listed none; absent: not known (the lookup failed, or the cache, which records only true).
 	 */
 	listsCredentials?: boolean;
-	/** The proxy's list gave prices and cache lifetimes per providers.dev entry (`figures`): asked for at once next time. */
-	listsFigures?: boolean;
+	/** The gateway named a providers.dev entry for at least one model: false, every model's values are unknown (D3). */
+	namesEntries?: boolean;
 	/**
-	 * Where the models' prices come from: "providers.dev". A cache without it (105.0.10 or older) holds models.dev's
-	 * prices, which are not used: its models are read with no price until providers.dev's prices load.
+	 * Where the models' values come from: providers.dev as published, read by its rules. A saved list without it (105.0.12
+	 * or older: the gateway's windows, prices matched by name) is not used.
 	 */
-	prices?: typeof PRICES_SOURCE;
+	values?: typeof VALUES_SOURCE;
 }
 
-/** The price source a model cache records (`MappedModels.prices`). */
-export const PRICES_SOURCE = "providers.dev";
+/** What a saved model list records of where its values come from (`MappedModels.values`). */
+export const VALUES_SOURCE = "providers.dev as published";
 
 export interface ModelsCacheFile extends MappedModels {
 	fetchedAt: number;
@@ -460,14 +470,8 @@ export function loadModelsCache(agentDir: string, baseUrlInput: string, apiKey?:
 		if (apiKey !== undefined && cache.keyId !== keyFingerprint(apiKey)) {
 			return null;
 		}
-		// Prices of another source (models.dev, before providers.dev's) are not shown, not even until the refresh.
-		if (cache.prices !== PRICES_SOURCE) {
-			return {
-				...cache,
-				prices: PRICES_SOURCE,
-				models: cache.models.map((model) => ({ ...model, cost: { ...ZERO_COST } })),
-			};
-		}
+		// Values of another source (the gateway's windows, prices matched by name) are not shown, not even until a refresh.
+		if (cache.values !== VALUES_SOURCE) return null;
 		return cache;
 	} catch {
 		return null;
@@ -692,52 +696,37 @@ export function describeMissingConnection(status: ConnectionStatus, providerName
 	return `${providerName} has no key set up (no login, no apiKey in ${CONFIG_FILE_NAME}, no PROVIMUX_API_KEY). Type ${login} and enter your server's address and key.`;
 }
 
-export function extractReasoningEfforts(model: CodexClientModel): string[] {
-	const raw = model.supported_reasoning_levels ?? [];
-	const efforts: string[] = [];
-	for (const entry of raw) {
-		const effort = typeof entry === "string" ? entry : typeof entry?.effort === "string" ? entry.effort : "";
-		const normalized = effort.trim().toLowerCase();
-		if (!normalized) continue;
-		if (!efforts.includes(normalized)) {
-			efforts.push(normalized);
-		}
-	}
-	return efforts;
-}
-
-export function buildThinkingLevelMap(efforts: string[]): ThinkingLevelMap | undefined {
-	if (efforts.length === 0) {
-		return undefined;
-	}
-
-	const supported = new Set(efforts);
-	const map: ThinkingLevelMap = {};
-
-	for (const level of PI_THINKING_LEVELS) {
-		if (level === "off") {
-			map.off = supported.has("none") ? "none" : null;
-			continue;
-		}
-		map[level] = supported.has(level) ? level : null;
-	}
-
+/**
+ * Pi's thinking level map for the levels providers.dev lists for a model (its listing's `reasoning.levels`): each of
+ * Pi's levels the list has is sent by its own name, `none` is Pi's off, and a level the list lacks is not offered.
+ * Undefined where no level is listed.
+ */
+export function buildThinkingLevelMap(levels: readonly string[]): ThinkingLevelMap | undefined {
+	if (levels.length === 0) return undefined;
+	const listed = new Set(levels);
+	const map: ThinkingLevelMap = { off: listed.has(OFF_LEVEL) ? OFF_LEVEL : null };
+	for (const level of PI_LEVELS) map[level] = listed.has(level) ? level : null;
 	return map;
 }
 
-export function buildInputModalities(model: CodexClientModel): Array<"text" | "image"> {
-	const raw = model.input_modalities ?? [];
-	const input: Array<"text" | "image"> = [];
-	for (const modality of raw) {
-		const value = String(modality).trim().toLowerCase();
-		if ((value === "text" || value === "image") && !input.includes(value)) {
-			input.push(value);
-		}
+/**
+ * Pi's own map of a Claude-format model (the value Pi sends for each level, from Pi's catalog), offering only the levels
+ * providers.dev lists for the model: a level the list lacks is not offered.
+ */
+function listedLevelsOf(map: ThinkingLevelMap | undefined, levels: readonly string[]): ThinkingLevelMap | undefined {
+	if (!map) return undefined;
+	const listed = new Set(levels);
+	const kept: ThinkingLevelMap = {};
+	for (const [level, value] of Object.entries(map) as Array<[keyof ThinkingLevelMap, string | null | undefined]>) {
+		kept[level] = level === "off" || listed.has(level) ? (value ?? null) : null;
 	}
-	if (!input.includes("text")) {
-		input.unshift("text");
-	}
-	return input;
+	return kept;
+}
+
+/** Pi's kinds of input for the kinds providers.dev lists; none listed: text only. */
+export function inputKindsOf(kinds: readonly string[] | null): Array<"text" | "image"> {
+	const input = (kinds ?? []).filter((kind): kind is "text" | "image" => kind === "text" || kind === "image");
+	return input.length > 0 ? [...new Set(input)] : ["text"];
 }
 
 export function codexModelId(model: CodexClientModel): string {
@@ -752,11 +741,40 @@ export function supportsReasoningEffortUpdates(model: CodexClientModel): boolean
 	return model.supports_reasoning_effort_updates === true;
 }
 
+/** Nothing is known of a model: providers.dev's values for a route that names no entry. */
+export const UNKNOWN_VALUES: RegisteredValues = {
+	entries: [],
+	access: null,
+	billing: null,
+	price_from: null,
+	price: { input: null, output: null, cache_read: null, cache_write: null },
+	window: null,
+	max_output: null,
+	reasoning_levels: null,
+	input_kinds: null,
+	from_listing: [],
+};
+
+/** A price as Pi holds it: providers.dev's, with 0 where it gives none. */
+export function piPrice(price: RegisteredValues["price"]): Omit<PiProviderCost, "tiers"> {
+	return {
+		input: price.input ?? 0,
+		output: price.output ?? 0,
+		cacheRead: price.cache_read ?? 0,
+		cacheWrite: price.cache_write ?? 0,
+	};
+}
+
+/**
+ * The model as registered in Pi: its id, name and request format from the gateway (what it serves and how), every value
+ * from providers.dev (`values`, `cost`), 0 where it gives none, and Pi's own adapter switches for a Claude-format model.
+ */
 export function toPiModel(
 	model: CodexClientModel,
-	/** providers.dev's prices; without them every price is 0. */
-	prices?: PriceCatalog,
-	fastMode = false,
+	/** providers.dev's values for the model (registered.ts); without them every value is unknown. */
+	values: RegisteredValues = UNKNOWN_VALUES,
+	/** Its price in Pi's terms (`piCostOf`): without it, the values' base price. */
+	cost: PiProviderCost = piPrice(values.price),
 	claudeFormat?: ClaudeFormatEntry,
 	/** Where the model comes from ("Anthropic sub, fallback api"), added to its name. */
 	source?: string,
@@ -771,46 +789,34 @@ export function toPiModel(
 		return null;
 	}
 
-	const efforts = extractReasoningEfforts(model);
-	const hasReasoning = efforts.some((effort) => effort !== "none");
-	const contextWindow =
-		(typeof model.context_window === "number" && model.context_window > 0 ? model.context_window : undefined) ??
-		(typeof model.max_context_window === "number" && model.max_context_window > 0
-			? model.max_context_window
-			: undefined) ??
-		DEFAULT_CONTEXT_WINDOW;
-
-	// The Fast price only where a speed tier is sent: Claude-format models go to /v1/messages without one.
-	const cost = prices
-		? matchModelPrice(id, prices, fastMode && !claudeFormat && supportsFastServiceTier(model))
-		: { ...ZERO_COST };
-
-	const maxTokens = reportedMaxTokens(model) ?? DEFAULT_MAX_TOKENS;
+	const levels = values.reasoning_levels ?? [];
+	const hasReasoning = levels.some((level) => level !== OFF_LEVEL);
+	const common = {
+		id,
+		name,
+		input: inputKindsOf(values.input_kinds),
+		cost,
+		// Unknown is 0: Pi then compacts by no window.
+		contextWindow: values.window ?? 0,
+		maxTokens: values.max_output ?? 0,
+		entries: [...values.entries],
+	};
 
 	if (claudeFormat) {
+		const thinkingLevelMap = hasReasoning ? listedLevelsOf(claudeFormat.thinkingLevelMap, levels) : undefined;
 		return {
-			id,
-			name,
+			...common,
 			api: ANTHROPIC_MESSAGES_API,
-			reasoning: claudeFormat.reasoning,
-			input: buildInputModalities(model),
-			cost,
-			contextWindow,
-			maxTokens,
-			...(claudeFormat.thinkingLevelMap ? { thinkingLevelMap: { ...claudeFormat.thinkingLevelMap } } : {}),
+			reasoning: hasReasoning,
+			...(thinkingLevelMap ? { thinkingLevelMap } : {}),
 			...(claudeFormat.compat ? { compat: { ...claudeFormat.compat } } : {}),
 		};
 	}
 
 	return {
-		id,
-		name,
+		...common,
 		reasoning: hasReasoning,
-		input: buildInputModalities(model),
-		cost,
-		contextWindow,
-		maxTokens,
-		thinkingLevelMap: buildThinkingLevelMap(efforts),
+		thinkingLevelMap: buildThinkingLevelMap(levels),
 		...(hasReasoning && supportsReasoningEffortUpdates(model) ? { compat: { supportsMidConvoEffort: true } } : {}),
 	};
 }
@@ -904,52 +910,45 @@ function asRecord(value: unknown): Record<string, unknown> | undefined {
 // format lets pi use Anthropic features the Codex format can't express, such as
 // the 1-hour cache tier (PI_CACHE_RETENTION=long → cache_control ttl "1h"), which
 // CPA passes through untouched. A model uses it when CPA lists it as owned by
-// Anthropic and pi's built-in catalog knows the model (its compat flags and
-// thinking levels are copied); anything else stays on the Codex format.
+// Anthropic, pi's built-in catalog has its exact id (its compat flags and the
+// value sent for each thinking level are copied; which levels it has is
+// providers.dev's), and providers.dev gives its output limit; anything else
+// stays on the Codex format.
 // ---------------------------------------------------------------------------
 
 export interface ClaudeFormatEntry {
-	reasoning: boolean;
 	compat?: PiProviderModelCompat;
+	/** The value Pi sends for each of its levels; which levels a model has is providers.dev's (its listing). */
 	thinkingLevelMap?: ThinkingLevelMap;
 }
 
 interface BuiltinAnthropicModel {
 	id?: string;
-	reasoning?: boolean;
 	compat?: Record<string, unknown>;
 	thinkingLevelMap?: ThinkingLevelMap;
 }
 
+/** Pi's adapter switches for its Anthropic models, by exact id. */
 export interface ClaudeFormatCatalog {
 	exact: Map<string, ClaudeFormatEntry>;
-	normalized: Map<string, ClaudeFormatEntry>;
 }
 
 export function buildClaudeFormatCatalog(models: ReadonlyArray<BuiltinAnthropicModel>): ClaudeFormatCatalog {
-	const catalog: ClaudeFormatCatalog = { exact: new Map(), normalized: new Map() };
+	const catalog: ClaudeFormatCatalog = { exact: new Map() };
 	for (const model of models) {
-		const id = model.id?.trim().toLowerCase();
-		if (!id) continue;
-		const entry: ClaudeFormatEntry = {
-			reasoning: model.reasoning === true,
+		const id = model.id?.trim();
+		if (!id || catalog.exact.has(id)) continue;
+		catalog.exact.set(id, {
 			...(model.compat ? { compat: { ...model.compat } } : {}),
 			...(model.thinkingLevelMap ? { thinkingLevelMap: { ...model.thinkingLevelMap } } : {}),
-		};
-		if (!catalog.exact.has(id)) catalog.exact.set(id, entry);
-		const key = normalizeModelKey(id);
-		if (key && !catalog.normalized.has(key)) catalog.normalized.set(key, entry);
+		});
 	}
 	return catalog;
 }
 
+/** Pi's switches for a model with exactly this id; none for any other spelling. */
 export function findClaudeFormatEntry(modelId: string, catalog: ClaudeFormatCatalog): ClaudeFormatEntry | undefined {
-	const rawId = modelId.trim().toLowerCase();
-	return (
-		catalog.exact.get(rawId) ??
-		catalog.exact.get(stripModelNamespace(rawId)) ??
-		catalog.normalized.get(normalizeModelKey(rawId))
-	);
+	return catalog.exact.get(modelId.trim());
 }
 
 /** pi's built-in Anthropic models via the pi-ai peer; empty if they cannot be loaded. */
@@ -967,50 +966,29 @@ export async function loadBuiltinClaudeFormatCatalog(): Promise<ClaudeFormatCata
 export interface ModelSources {
 	/** Model id → owned_by. */
 	owners: Map<string, string>;
-	/** Model id → the credentials that serve it; absent when CPA does not list them. */
+	/** Model id → the accounts that serve it, in the order the gateway tries them; absent when it does not list them. */
 	accounts: Map<string, Account[]>;
 	/** The list was read (HTTP 200 with a list): only then does it say whether CPA lists credentials. */
 	read?: boolean;
-	/** Provimux's prices and cache lifetimes per providers.dev entry, where its list gave them. */
-	figures?: GatewayFigures;
 	/** An account row carries `answered`: a Provimux that names each answer's entry. */
 	answers?: boolean;
-	/** Model id → the entries its first account's recorded answers named, newest first. */
-	firstEntries?: Map<string, string[]>;
 }
 
 /**
- * CPA's plain OpenAI model list with the credentials that serve each model (`?include=accounts`). A CPA that does
- * not know the parameter answers the plain list: owners only. Empty on any failure.
- *
- * `figures`: asks `?include=accounts,figures` (a Provimux known to give figures; one that does not reads it as
- * `accounts`). Asked without, a list whose accounts say what their answers were is from a Provimux that gives figures:
- * it is asked once more, with them.
+ * The gateway's plain OpenAI model list with the accounts that serve each model (`?include=accounts`): for each, the
+ * entries its answers named (Provimux). A CLIProxyAPI that does not know the parameter answers the plain list: owners
+ * only. Empty on any failure.
  */
 export async function fetchModelSources(
 	plainModelsUrl: string,
 	apiKey: string,
 	timeoutMs = MODELS_REQUEST_TIMEOUT_MS,
 	signal?: AbortSignal,
-	figures = false,
-): Promise<ModelSources> {
-	const sources = await readModelSources(plainModelsUrl, apiKey, timeoutMs, signal, figures);
-	if (figures || !sources.answers || signal?.aborted) return sources;
-	const withFigures = await readModelSources(plainModelsUrl, apiKey, timeoutMs, signal, true);
-	return withFigures.read ? withFigures : sources;
-}
-
-async function readModelSources(
-	plainModelsUrl: string,
-	apiKey: string,
-	timeoutMs: number,
-	signal: AbortSignal | undefined,
-	figures: boolean,
 ): Promise<ModelSources> {
 	const sources: ModelSources = { owners: new Map(), accounts: new Map() };
 	try {
 		const timeoutSignal = AbortSignal.timeout(timeoutMs);
-		const response = await fetch(`${plainModelsUrl}?include=accounts${figures ? ",figures" : ""}`, {
+		const response = await fetch(`${plainModelsUrl}?include=accounts`, {
 			headers: { Authorization: `Bearer ${apiKey}`, Accept: "application/json" },
 			signal: signal ? AbortSignal.any([signal, timeoutSignal]) : timeoutSignal,
 		});
@@ -1018,7 +996,7 @@ async function readModelSources(
 		const body: unknown = await response.json();
 		const data = asRecord(body)?.data;
 		if (!Array.isArray(data)) return sources;
-		for (const item of Array.isArray(data) ? data : []) {
+		for (const item of data) {
 			const record = asRecord(item);
 			const id = typeof record?.id === "string" ? record.id.trim() : "";
 			if (!id) continue;
@@ -1026,25 +1004,18 @@ async function readModelSources(
 			if (ownedBy) sources.owners.set(id, ownedBy);
 			const accounts = parseAccounts(record?.accounts);
 			if (accounts.length > 0) sources.accounts.set(id, accounts);
-			// A row that says what its answers were (`answered`): from a Provimux that gives figures.
+			// A row that says what its answers were (`answered`): from a Provimux that names answers' entries.
 			if (Array.isArray(record?.accounts) && record.accounts.some((row) => Array.isArray(asRecord(row)?.answered)))
 				sources.answers = true;
-			const entries = firstAccountEntries(record?.accounts);
-			if (entries.length > 0) {
-				sources.firstEntries ??= new Map();
-				sources.firstEntries.set(id, entries);
-			}
 		}
-		const held = parseFigures(asRecord(body)?.figures);
-		if (held) sources.figures = held;
 		sources.read = true;
 	} catch {
-		// Without the list every model stays on the Codex format, and no name says where a model comes from.
+		// Without the list every model stays on the Codex format, names no entry, and no name says where it comes from.
 	}
 	return sources;
 }
 
-/** The Claude-format entry for a model, or undefined when it stays on the Codex format. */
+/** Pi's switches for a model the gateway lists as Anthropic's and Pi's catalog has by its exact id; else none. */
 export function claudeFormatFor(
 	modelId: string,
 	owners: Map<string, string>,
@@ -1054,91 +1025,99 @@ export function claudeFormatFor(
 	return findClaudeFormatEntry(modelId, catalog);
 }
 
-/** The output limit CLIProxyAPI reports for a model, if any. */
-export function reportedMaxTokens(model: CodexClientModel): number | undefined {
-	for (const value of [model.max_tokens, model.max_output_tokens, model.max_completion_tokens]) {
-		if (typeof value === "number" && Number.isFinite(value) && value > 0) return value;
-	}
-	return undefined;
+/**
+ * The cache lifetime Pi's request carries, as a value of providers.dev's `cache.retention` control: Pi asks a
+ * Claude-format model for the 1-hour cache with PI_CACHE_RETENTION=long (`cache_control.ttl` "1h"), and asks for none
+ * otherwise. Its Codex-format requests carry none.
+ */
+export function requestLifetime(api: string | undefined, env: NodeJS.ProcessEnv = process.env): string | null {
+	return api === ANTHROPIC_MESSAGES_API && env.PI_CACHE_RETENTION === "long" ? "1h" : null;
 }
 
 /**
- * A named entry's price as providers.dev gives it: Provimux's figures for it where they hold it, else providers.dev's
- * API for the same entry (a subscription with no price per token: its API twin's, prices.ts), else 0. Never the price
- * of the name the model is shown by. A model sent with the Fast tier: with providers.dev's rules for
- * that tier, where it states them.
+ * A route's price in Pi's terms for a request like `situation`: providers.dev's price below every size it publishes,
+ * and a tier at each size where it changes (Pi's cost: the rates of the largest size a request is above).
  */
-function entryCost(
-	entry: string,
-	figures: GatewayFigures | undefined,
-	prices: PriceCatalog,
-	fastTier: boolean,
-): PiProviderCost {
-	const record = prices.byEntry.get(entry);
-	if (figures && Object.hasOwn(figures.entries, entry)) {
-		const held = figures.entries[entry] as { price?: { billing?: unknown } };
-		// A subscription with no price per token (the figures give none): its API twin's price, from providers.dev's API.
-		if (record?.twin && held.price?.billing === "unknown") return recordCost(record, fastTier);
-		return recordCost({ cost: figuresCost(held.price), ...(record?.fast ? { fast: record.fast } : {}) }, fastTier);
+export function piCostOf(data: Dataset, route: Route, situation: Situation): PiProviderCost {
+	const values = registeredValues(data, route, situation);
+	const base = piPrice(values.price);
+	const tiers: PiProviderCostTier[] = [];
+	let below: Omit<PiProviderCost, "tiers"> = base;
+	for (const size of priceSizes(data, values.entries)) {
+		const price = piPrice(registeredValues(data, route, { ...situation, input_tokens: size + 1 }).price);
+		if (JSON.stringify(price) === JSON.stringify(below)) continue;
+		tiers.push({ ...price, inputTokensAbove: size });
+		below = price;
 	}
-	return record ? recordCost(record, fastTier) : { ...ZERO_COST };
+	return tiers.length > 0 ? { ...base, tiers } : base;
 }
 
+/**
+ * The gateway's models, each with providers.dev's values for the entries the gateway names for it (registered.ts).
+ * The gateway says which models it serves, their ids, names and request formats, and which entries answered; every
+ * value comes from providers.dev, read by its rules, and is 0 in Pi where providers.dev gives none.
+ */
 export async function loadMappedModels(
 	baseUrlInput: string,
 	apiKey: string,
-	timeoutOrFastMode: number | boolean = MODELS_REQUEST_TIMEOUT_MS,
+	fastMode: FastPreference = false,
 	agentDir?: string,
 	signal?: AbortSignal,
 	claudeMode: ClaudeMessagesMode = "off",
-	/** How the list is read (a shared reader), and whether to ask for figures at once. */
-	list: { readSources?: SourcesReader; figures?: boolean } = {},
+	/** How the list is read (a shared reader); providers.dev's answers where the caller holds them. */
+	list: { readSources?: SourcesReader; dataset?: (refs: string[]) => Promise<Dataset>; timeoutMs?: number } = {},
 ): Promise<MappedModels> {
 	const claudeWanted = claudeMode !== "off";
-	const pricingEnabled = typeof timeoutOrFastMode === "boolean";
-	const effectiveFastMode = typeof timeoutOrFastMode === "boolean" ? timeoutOrFastMode : false;
-	const timeoutMs = typeof timeoutOrFastMode === "number" ? timeoutOrFastMode : MODELS_REQUEST_TIMEOUT_MS;
+	const timeoutMs = list.timeoutMs ?? MODELS_REQUEST_TIMEOUT_MS;
 	const endpoints = resolveEndpoints(baseUrlInput);
-	// One request serves both: the owners decide the Claude format, the credentials say where a model comes from.
-	const [remoteModels, prices, sources, claudeCatalog] = await Promise.all([
+	// One request serves both: the owners decide the Claude format, the accounts name the entries and the route's words.
+	const [remoteModels, sources, claudeCatalog] = await Promise.all([
 		fetchCodexModels(endpoints.modelsUrl, apiKey, timeoutMs, signal),
-		pricingEnabled ? fetchPriceCatalog(agentDir, false, signal) : Promise.resolve(undefined),
-		(list.readSources ?? fetchModelSources)(
-			endpoints.plainModelsUrl,
-			apiKey,
-			timeoutMs,
-			signal,
-			list.figures === true,
-		),
+		(list.readSources ?? fetchModelSources)(endpoints.plainModelsUrl, apiKey, timeoutMs, signal),
 		claudeWanted ? loadBuiltinClaudeFormatCatalog() : Promise.resolve(undefined),
 	]);
-	const owners = claudeWanted ? sources.owners : undefined;
+	const routes = new Map(
+		remoteModels.map((model) => {
+			const id = codexModelId(model);
+			return [id, gatewayRoute(id, sources.accounts.get(id) ?? [])] as const;
+		}),
+	);
+	const refs = [...new Set([...routes.values()].flatMap(namedEntries))];
+	const data =
+		refs.length === 0
+			? { meta: null, summaries: [], listings: [], pi_providers: [] }
+			: await (list.dataset ?? ((named: string[]) => fetchDataset(agentDir, named, signal)))(refs);
+	const at = new Date().toISOString();
 	const claudeFormatIds = new Set<string>();
 	const models = remoteModels
 		.map((model) => {
+			const id = codexModelId(model);
+			const route = routes.get(id) ?? gatewayRoute(id, []);
+			const plain = (api: string | undefined, service_tier: string | null): Situation => ({
+				input_tokens: 0,
+				lifetime: requestLifetime(api),
+				service_tier,
+				at,
+			});
+			const values = registeredValues(data, route, plain(undefined, null));
+			// The Messages format always sends an output limit: only for a model providers.dev gives one for.
 			const claudeFormat =
-				owners && claudeCatalog && (claudeMode === "on" || reportedMaxTokens(model) !== undefined)
-					? claudeFormatFor(codexModelId(model), owners, claudeCatalog)
+				claudeWanted && claudeCatalog && values.max_output !== null
+					? claudeFormatFor(id, sources.owners, claudeCatalog)
 					: undefined;
-			const source = sourceLabel(sources.accounts.get(codexModelId(model)) ?? []);
-			const mapped = toPiModel(model, prices, false, claudeFormat, source);
-			if (mapped && claudeFormat) claudeFormatIds.add(mapped.id);
-			if (!mapped || !prices) return mapped;
-			// The entries the first account answered as: their price, the dearest of several. With the gateway's figures
-			// off, what it answered is not used: the model is priced by the name it is shown by.
-			const priceAt = (fastTier: boolean): PiProviderCost => {
-				const named = matchModelPrice(mapped.id, prices, fastTier);
-				if (sources.figures?.state === "off") return named;
-				const priced = (sources.firstEntries?.get(mapped.id) ?? []).map((entry) => ({
-					entry,
-					cost: entryCost(entry, sources.figures, prices, fastTier),
-				}));
-				return dearest(priced) ?? named;
+			const api = claudeFormat ? ANTHROPIC_MESSAGES_API : undefined;
+			const standardCost = piCostOf(data, route, plain(api, null));
+			const source = sourceLabel(sources.accounts.get(id) ?? []);
+			const mapped = toPiModel(model, values, standardCost, claudeFormat, source);
+			if (!mapped) return null;
+			if (claudeFormat) claudeFormatIds.add(mapped.id);
+			// A tier only where one is sent: Claude-format models go to /v1/messages without one. Each tier its own price.
+			if (claudeFormat || !supportsFastServiceTier(model)) return mapped;
+			const tierCosts: Partial<Record<FastServiceTier, PiProviderCost>> = {
+				priority: piCostOf(data, route, plain(api, "priority")),
+				ultrafast: piCostOf(data, route, plain(api, "ultrafast")),
 			};
-			const standardCost = priceAt(false);
-			// The Fast price only where a speed tier is sent: Claude-format models go to /v1/messages without one.
-			const tiered = !claudeFormat && supportsFastServiceTier(model);
-			return { ...mapped, cost: standardCost, ...(tiered ? { standardCost, fastCost: priceAt(true) } : {}) };
+			return { ...mapped, standardCost, tierCosts };
 		})
 		.filter((model): model is PiProviderModel => model !== null);
 	// Fast mode is a Codex-format service tier; Claude-format models don't use it.
@@ -1157,14 +1136,14 @@ export async function loadMappedModels(
 		fastModelIds,
 		inferenceBaseUrl: endpoints.inferenceBaseUrl,
 		modelsUrl: endpoints.modelsUrl,
-		...(pricingEnabled ? { fastMode: effectiveFastMode } : {}),
+		fastMode,
 		...(claudeWanted ? { claudeMessages: claudeMode } : {}),
 		// Said only by a list that was read: a failed lookup says nothing either way.
 		...(sources.read ? { listsCredentials: sources.accounts.size > 0 } : {}),
-		...(sources.figures ? { listsFigures: true } : {}),
-		prices: PRICES_SOURCE,
+		namesEntries: refs.length > 0,
+		values: VALUES_SOURCE,
 	};
-	return pricingEnabled ? applyFastMode(mappedModels, effectiveFastMode) : mappedModels;
+	return applyFastMode(mappedModels, fastMode);
 }
 
 export const DEFAULT_MODEL_STALE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
@@ -1277,7 +1256,7 @@ export async function resolveMappedModels(
 	options: {
 		forceRefresh?: boolean;
 		replaceCache?: boolean;
-		fastMode?: boolean;
+		fastMode?: FastPreference;
 		claudeMessages?: ClaudeMessagesMode;
 		signal?: AbortSignal;
 		shouldCommit?: () => boolean;
@@ -1288,33 +1267,32 @@ export async function resolveMappedModels(
 		offline?: boolean;
 	} = {},
 ): Promise<ResolvedModelsResult> {
-	const cacheMatchesFastMode = (cache: ModelsCacheFile): boolean =>
-		(options.fastMode === undefined || (cache.fastMode ?? false) === options.fastMode) &&
+	// A saved list holds each model's price with and without each service tier: any Fast mode reads it.
+	const cacheMatches = (cache: ModelsCacheFile): boolean =>
 		claudeMessagesMode(cache.claudeMessages) === (options.claudeMessages ?? "off");
+	const priced = (cache: ModelsCacheFile): ModelsCacheFile =>
+		options.fastMode === undefined ? cache : applyFastMode(cache, options.fastMode);
 
 	const existingCache = loadModelsCache(agentDir, baseUrlInput, apiKey);
 	if (options.offline) {
 		// The saved list, priced for the mode in use as a list just read is.
-		if (existingCache) {
-			const loaded = options.fastMode === undefined ? existingCache : applyFastMode(existingCache, options.fastMode);
-			return { loaded, fromCache: true };
-		}
+		if (existingCache) return { loaded: priced(existingCache), fromCache: true };
 		throw new OfflineNoCacheError(baseUrlInput);
 	}
 	if (!options.forceRefresh) {
-		if (existingCache && cacheMatchesFastMode(existingCache)) {
-			return { loaded: existingCache, fromCache: true };
+		if (existingCache && cacheMatches(existingCache)) {
+			return { loaded: priced(existingCache), fromCache: true };
 		}
 	}
 
 	const fresh = await loadMappedModels(
 		baseUrlInput,
 		apiKey,
-		options.fastMode,
+		options.fastMode ?? false,
 		agentDir,
 		options.signal,
 		options.claudeMessages ?? "off",
-		{ readSources: options.readSources, figures: existingCache?.listsFigures === true },
+		{ readSources: options.readSources },
 	);
 	const { merged } = mergeModelsWithExistingCache(
 		options.replaceCache ? null : existingCache,

@@ -16,6 +16,12 @@ export interface Account {
 	priority: number;
 	/** The host of an API key's base URL. */
 	host?: string;
+	/** The providers.dev entries this account's recorded answers named (Provimux's `answered`), newest first, each once. */
+	answered?: string[];
+	/** The entry the gateway states it expects for the model on this account, where its routing leaves no doubt. */
+	expected?: string;
+	/** What the gateway states it adds to a request on this account, by providers.dev control id: { "cache.retention": "1h" }. */
+	adds?: Record<string, string>;
 }
 
 /** A table's own entry: a name such as `constructor` or `__proto__` finds nothing. */
@@ -26,16 +32,36 @@ export function own<T>(table: Readonly<Record<string, T>>, key: string): T | und
 const isRecord = (value: unknown): value is Record<string, unknown> =>
 	typeof value === "object" && value !== null && !Array.isArray(value);
 
+/** The entries an account's `answered` record names (`[{ entry, day }]`, newest first), each once. */
+function namedEntries(value: unknown): string[] {
+	if (!Array.isArray(value)) return [];
+	const entries = value.map((item) => (isRecord(item) && typeof item.entry === "string" ? item.entry : ""));
+	return [...new Set(entries.filter((entry) => entry !== ""))];
+}
+
+/** What an account says the gateway adds, as given: string values by control id; undefined where it says nothing. */
+function statedAdds(value: unknown): Record<string, string> | undefined {
+	if (!isRecord(value)) return undefined;
+	const adds: Record<string, string> = Object.create(null);
+	for (const [id, setting] of Object.entries(value)) if (typeof setting === "string") adds[id] = setting;
+	return Object.keys(adds).length > 0 ? adds : undefined;
+}
+
 /** The `accounts` of a model list entry; what is not a credential is left out. */
 export function parseAccounts(value: unknown): Account[] {
 	const accounts: Account[] = [];
 	for (const account of Array.isArray(value) ? value : []) {
 		if (!isRecord(account) || typeof account.provider !== "string" || typeof account.kind !== "string") continue;
+		const answered = namedEntries(account.answered);
+		const adds = statedAdds(account.adds);
 		accounts.push({
 			provider: account.provider,
 			kind: account.kind,
 			priority: typeof account.priority === "number" ? account.priority : 0,
 			...(typeof account.host === "string" && account.host ? { host: account.host.toLowerCase() } : {}),
+			...(answered.length > 0 ? { answered } : {}),
+			...(typeof account.expected === "string" && account.expected ? { expected: account.expected } : {}),
+			...(adds ? { adds } : {}),
 		});
 	}
 	return accounts;

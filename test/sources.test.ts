@@ -90,9 +90,11 @@ describe("parseAccounts", () => {
 describe("toPiModel with a source", () => {
 	it("adds it to the name", () => {
 		expect(
-			toPiModel({ slug: "m1", display_name: "Model One" }, undefined, false, undefined, "Anthropic sub")?.name,
+			toPiModel({ slug: "m1", display_name: "Model One" }, undefined, undefined, undefined, "Anthropic sub")?.name,
 		).toBe("Model One · Anthropic sub");
-		expect(toPiModel({ slug: "m1" }, undefined, false, undefined, "Anthropic sub")?.name).toBe("m1 · Anthropic sub");
+		expect(toPiModel({ slug: "m1" }, undefined, undefined, undefined, "Anthropic sub")?.name).toBe(
+			"m1 · Anthropic sub",
+		);
 	});
 
 	it("leaves the name alone without one", () => {

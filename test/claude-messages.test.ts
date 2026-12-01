@@ -11,16 +11,16 @@ import {
 	fetchModelSources,
 	loadBuiltinClaudeFormatCatalog,
 	loadMappedModels,
-	reportedMaxTokens,
 	resolveClaudeMessagesDefault,
 	toPiModel,
+	UNKNOWN_VALUES,
 } from "../extensions/lib.ts";
-import { buildPriceCatalog } from "../extensions/prices.ts";
+import type { RegisteredValues } from "../extensions/registered.ts";
+import { exampleDataset, providersDevAnswer, withEntry } from "./providers-dev-fixture.ts";
 
 const CATALOG = buildClaudeFormatCatalog([
 	{
 		id: "claude-opus-5-5",
-		reasoning: true,
 		compat: { forceAdaptiveThinking: true, supportsTemperature: false },
 		thinkingLevelMap: {
 			off: null,
@@ -79,15 +79,6 @@ describe("claudeMessagesMode", () => {
 	});
 });
 
-describe("reportedMaxTokens", () => {
-	it("takes the first positive output limit CLIProxyAPI reports", () => {
-		expect(reportedMaxTokens({ slug: "m", max_tokens: 64000 })).toBe(64000);
-		expect(reportedMaxTokens({ slug: "m", max_output_tokens: 32000 })).toBe(32000);
-		expect(reportedMaxTokens({ slug: "m", max_tokens: 0, max_completion_tokens: 8000 })).toBe(8000);
-		expect(reportedMaxTokens({ slug: "m" })).toBeUndefined();
-	});
-});
-
 describe("claudeFormatFor", () => {
 	const owners = new Map([
 		["claude-opus-5-5", "anthropic"],
@@ -96,15 +87,16 @@ describe("claudeFormatFor", () => {
 		["claude-unknown-9", "anthropic"],
 	]);
 
-	it("selects models CPA lists as Anthropic and pi's catalog knows", () => {
+	it("selects models the gateway lists as Anthropic and Pi's catalog has by their exact id", () => {
 		expect(claudeFormatFor("claude-opus-5-5", owners, CATALOG)?.compat?.forceAdaptiveThinking).toBe(true);
-		expect(claudeFormatFor("anthropic/claude-opus-5.5", owners, CATALOG)).toBeDefined();
 	});
 
-	it("keeps other owners and unknown Claude models on the Codex format", () => {
+	it("keeps other owners, unknown Claude models and another spelling of a known id on the Codex format", () => {
 		expect(claudeFormatFor("gpt-6.1-sol", owners, CATALOG)).toBeUndefined();
 		expect(claudeFormatFor("claude-unknown-9", owners, CATALOG)).toBeUndefined();
 		expect(claudeFormatFor("claude-opus-5-5", new Map(), CATALOG)).toBeUndefined();
+		// No namespace taken off, no name normalised: an exact id only.
+		expect(claudeFormatFor("anthropic/claude-opus-5.5", owners, CATALOG)).toBeUndefined();
 	});
 });
 
@@ -117,36 +109,33 @@ describe("toPiModel with the Claude format", () => {
 		supports_reasoning_effort_updates: true,
 	};
 	const entry = claudeFormatFor("claude-opus-5-5", new Map([["claude-opus-5-5", "anthropic"]]), CATALOG);
+	const values: RegisteredValues = {
+		...UNKNOWN_VALUES,
+		entries: ["claude-subscription/claude-opus-5-5"],
+		window: 200_000,
+		max_output: 64_000,
+		reasoning_levels: ["low", "medium", "high", "max"],
+	};
 
-	it("uses anthropic-messages with pi's compat and thinking levels", () => {
-		const mapped = toPiModel(model, undefined, false, entry);
+	it("uses anthropic-messages with Pi's compat and its value for each level providers.dev lists", () => {
+		const mapped = toPiModel(model, values, undefined, entry);
 		expect(mapped).toMatchObject({
 			id: "claude-opus-5-5",
 			api: ANTHROPIC_MESSAGES_API,
 			reasoning: true,
-			contextWindow: 1_000_000,
+			contextWindow: 200_000,
+			maxTokens: 64_000,
 			compat: { forceAdaptiveThinking: true, supportsTemperature: false },
 		});
 		expect(mapped?.thinkingLevelMap?.max).toBe("max");
+		// xhigh: Pi has a value for it, providers.dev lists no such level: not offered.
+		expect(mapped?.thinkingLevelMap?.xhigh).toBeNull();
 	});
 
 	it("stays on the Codex format without an entry", () => {
-		const mapped = toPiModel(model);
+		const mapped = toPiModel(model, values);
 		expect(mapped?.api).toBeUndefined();
 		expect(mapped?.compat).toEqual({ supportsMidConvoEffort: true });
-	});
-
-	it("keeps the standard price under a speed preference, since no speed tier is sent", () => {
-		const fastCapable: CodexClientModel = { ...model, service_tiers: [{ id: "priority" }] };
-		const standard = { input: 5, output: 25, cacheRead: 0.5, cacheWrite: 6.25 };
-		const fast = { input: 15, output: 75, cacheRead: 1.5, cacheWrite: 18.75 };
-		const record = { cost: standard, fast: [{ field: "*" as const, op: "multiply" as const, amount: 3 }] };
-		const costs = buildPriceCatalog({ anthropic: { "claude-opus-5-5": record } });
-		expect(fast).toEqual({ input: 15, output: 75, cacheRead: 1.5, cacheWrite: 18.75 });
-		expect(toPiModel(fastCapable, costs, true, entry)?.cost.input).toBe(5);
-		expect(toPiModel(fastCapable, costs, false, entry)?.cost.input).toBe(5);
-		// On the Codex format the speed tier is sent, and the Fast price applies.
-		expect(toPiModel(fastCapable, costs, true)?.cost.input).toBe(15);
 	});
 });
 
@@ -165,30 +154,41 @@ describe("fetchModelSources owners", () => {
 });
 
 describe("loadMappedModels with claudeMessages", () => {
-	function mockCpa(claudeMaxTokens?: number) {
+	/** providers.dev: claude-opus-5-5's entry with an output limit (acme/acme-large's values); gpt-6.1-sol's likewise. */
+	const dataset = (withOutputLimit: boolean) => {
+		const data = withEntry(withEntry(exampleDataset(), "anthropic/claude-opus-5-5"), "openai/gpt-6.1-sol");
+		if (!withOutputLimit) {
+			const summary = data.summaries.find((one) => one.ref === "anthropic/claude-opus-5-5")!;
+			summary.safe.max_output.value = null;
+			data.listings = data.listings.filter((one) => one.provider !== "anthropic");
+		}
+		return data;
+	};
+	function mockCpa(withOutputLimit = true) {
+		const data = dataset(withOutputLimit);
 		return vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
 			const url = String(input);
+			const answer = providersDevAnswer(data, url);
+			if (answer) return answer;
 			if (url.includes("client_version")) {
 				return new Response(
 					JSON.stringify({
 						models: [
-							{
-								slug: "claude-opus-5-5",
-								supported_reasoning_levels: ["high"],
-								service_tiers: ["priority"],
-								...(claudeMaxTokens ? { max_tokens: claudeMaxTokens } : {}),
-							},
-							{ slug: "gpt-6.1-sol", supported_reasoning_levels: ["high"], service_tiers: ["priority"] },
+							{ slug: "claude-opus-5-5", service_tiers: ["priority"], max_tokens: 64_000 },
+							{ slug: "gpt-6.1-sol", service_tiers: ["priority"] },
 						],
 					}),
 				);
 			}
 			if (url.endsWith("/v1/models?include=accounts")) {
+				const account = (entry: string) => [
+					{ provider: "x", kind: "apikey", answered: [{ entry, on: "2027-01-09" }] },
+				];
 				return new Response(
 					JSON.stringify({
 						data: [
-							{ id: "claude-opus-5-5", owned_by: "anthropic" },
-							{ id: "gpt-6.1-sol", owned_by: "openai" },
+							{ id: "claude-opus-5-5", owned_by: "anthropic", accounts: account("anthropic/claude-opus-5-5") },
+							{ id: "gpt-6.1-sol", owned_by: "openai", accounts: account("openai/gpt-6.1-sol") },
 						],
 					}),
 				);
@@ -199,7 +199,7 @@ describe("loadMappedModels with claudeMessages", () => {
 
 	it("switches Claude models only, drops them from Fast, and marks the result", async () => {
 		mockCpa();
-		const loaded = await loadMappedModels("http://127.0.0.1:8317", "key", false, agentDir(), undefined, "on");
+		const loaded = await loadMappedModels("http://cpa.invalid", "key", false, agentDir(), undefined, "on");
 		const claude = loaded.models.find((m) => m.id === "claude-opus-5-5");
 		const gpt = loaded.models.find((m) => m.id === "gpt-6.1-sol");
 		expect(claude?.api).toBe(ANTHROPIC_MESSAGES_API);
@@ -208,25 +208,29 @@ describe("loadMappedModels with claudeMessages", () => {
 		expect(loaded.claudeMessages).toBe("on");
 	});
 
-	it("in auto, switches a Claude model only when CLIProxyAPI reports its output limit", async () => {
-		mockCpa(64000);
-		const withLimit = await loadMappedModels("http://127.0.0.1:8317", "key", false, agentDir(), undefined, "auto");
+	it("in auto and on, switches a Claude model only when providers.dev gives its output limit (the gateway's is not read)", async () => {
+		mockCpa(true);
+		const withLimit = await loadMappedModels("http://cpa.invalid", "key", false, agentDir(), undefined, "auto");
 		expect(withLimit.models.find((m) => m.id === "claude-opus-5-5")).toMatchObject({
 			api: ANTHROPIC_MESSAGES_API,
-			maxTokens: 64000,
+			maxTokens: 64_000,
 		});
 		expect(withLimit.claudeMessages).toBe("auto");
 		vi.restoreAllMocks();
 
-		mockCpa();
-		const withoutLimit = await loadMappedModels("http://127.0.0.1:8317", "key", false, agentDir(), undefined, "auto");
-		expect(withoutLimit.models.find((m) => m.id === "claude-opus-5-5")?.api).toBeUndefined();
-		expect(withoutLimit.fastModelIds).toContain("claude-opus-5-5");
+		for (const mode of ["auto", "on"] as const) {
+			mockCpa(false);
+			const withoutLimit = await loadMappedModels("http://cpa.invalid", "key", false, agentDir(), undefined, mode);
+			expect(withoutLimit.models.find((m) => m.id === "claude-opus-5-5")).toMatchObject({ maxTokens: 0 });
+			expect(withoutLimit.models.find((m) => m.id === "claude-opus-5-5")?.api).toBeUndefined();
+			expect(withoutLimit.fastModelIds).toContain("claude-opus-5-5");
+			vi.restoreAllMocks();
+		}
 	});
 
-	it("changes no format when off, though the list is still read for where models come from", async () => {
-		const fetchMock = mockCpa(64000);
-		const loaded = await loadMappedModels("http://127.0.0.1:8317", "key", false, agentDir());
+	it("changes no format when off, though the list is still read for the entries and where models come from", async () => {
+		const fetchMock = mockCpa();
+		const loaded = await loadMappedModels("http://cpa.invalid", "key", false, agentDir());
 		expect(loaded.models.every((m) => m.api === undefined)).toBe(true);
 		expect(fetchMock.mock.calls.filter(([input]) => String(input).includes("include=accounts"))).toHaveLength(1);
 		expect(loaded).not.toHaveProperty("claudeMessages");

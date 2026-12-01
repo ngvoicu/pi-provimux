@@ -1,0 +1,168 @@
+/**
+ * The gateway's model list with its accounts (`/v1/models?include=accounts`), shared by everything in this extension
+ * that reads it: the model loads, and the routes told to other extensions.
+ *
+ * A Provimux that names its answers' entries says, per account, which providers.dev entries its recorded answers named
+ * (`answered`), and every answer names its own entry (`X-Provimux-Entry`, or `provimux_entry` on a Codex WebSocket
+ * turn's response.created), read by the gateway from the request it really sent. Those entries are how this extension
+ * reaches providers.dev's values (registered.ts). Nothing here guesses an entry from a model's name or an account's kind.
+ *
+ * An answer that names an entry the list held does not name for its model brings one more read of the list, once per
+ * entry, so that the model's values are read for it (index.ts registers the models again when a read names new
+ * entries). A read that failed is tried again by the next such answer.
+ */
+import type { Account } from "./sources.ts";
+
+/** What a model list read gave: the list's model owners and accounts. */
+export interface ListedSources {
+	owners: Map<string, string>;
+	/** Model id → its accounts in the order the gateway tries them, each with the entries its answers named. */
+	accounts: Map<string, Account[]>;
+	/** Any account row carries `answered`: a gateway that names answers' entries. */
+	answers?: boolean;
+	read?: boolean;
+}
+
+/**
+ * A value of an answer's statement as the gateway writes it: a byte outside printable ASCII, a space or `%` as `%` and
+ * two hex digits. Undefined where it is not that form or not UTF-8.
+ */
+export function decodeWireValue(value: string): string | undefined {
+	if (!value.includes("%")) return value;
+	const bytes: number[] = [];
+	for (let i = 0; i < value.length; i++) {
+		const char = value.charCodeAt(i);
+		if (value[i] === "%") {
+			const hex = value.slice(i + 1, i + 3);
+			if (!/^[0-9A-Fa-f]{2}$/.test(hex)) return undefined;
+			bytes.push(Number.parseInt(hex, 16));
+			i += 2;
+		} else if (char < 0x80) {
+			bytes.push(char);
+		} else {
+			return undefined;
+		}
+	}
+	try {
+		return new TextDecoder("utf-8", { fatal: true }).decode(Uint8Array.from(bytes));
+	} catch {
+		return undefined;
+	}
+}
+
+/** Reads the model list with its accounts. */
+export type SourcesReader = (
+	plainModelsUrl: string,
+	apiKey: string,
+	timeoutMs: number,
+	signal: AbortSignal | undefined,
+) => Promise<ListedSources>;
+
+/** Every entry a list names, for any model and account. */
+export function entriesNamed(sources: ListedSources | undefined): Set<string> {
+	const named = new Set<string>();
+	for (const accounts of sources?.accounts.values() ?? []) {
+		for (const account of accounts) {
+			for (const entry of account.answered ?? []) named.add(entry);
+			if (account.expected) named.add(account.expected);
+		}
+	}
+	return named;
+}
+
+/**
+ * What the gateway's model list last said, shared by everything in this extension that reads it: the model loads and
+ * the routes told to other extensions. One read in flight at a time; a second asker shares it.
+ */
+export class GatewayList {
+	/** The gateway names its answers' entries: its list had `answered`, or an answer named one. Undefined: not known. */
+	namesEntries: boolean | undefined;
+	private latest: ListedSources | undefined;
+	private inflight: { key: string; promise: Promise<ListedSources> } | undefined;
+	/** The entries whose answers already brought a read of their own. */
+	private readFor = new Set<string>();
+	private listeners = new Set<(sources: ListedSources) => void>();
+
+	constructor(
+		private readonly reader: SourcesReader,
+		/** Where the list is, for a read an answer brings. */
+		private readonly connection: () => { plainModelsUrl: string; apiKey: string } | null,
+		private readonly timeoutMs = 10_000,
+	) {}
+
+	/**
+	 * Reads the list and keeps what it said. `share`: a read already on its way for the same gateway and key serves this
+	 * one too (the routes, the read an answer brings); a model load always reads for itself.
+	 */
+	read(
+		plainModelsUrl: string,
+		apiKey: string,
+		timeoutMs = this.timeoutMs,
+		signal?: AbortSignal,
+		share = true,
+	): Promise<ListedSources> {
+		const key = `${plainModelsUrl}\n${apiKey}`;
+		if (share && this.inflight?.key === key) return this.inflight.promise;
+		const promise = this.reader(plainModelsUrl, apiKey, timeoutMs, signal)
+			.then((sources) => {
+				this.take(sources);
+				return sources;
+			})
+			.finally(() => {
+				if (this.inflight?.promise === promise) this.inflight = undefined;
+			});
+		this.inflight = { key, promise };
+		return promise;
+	}
+
+	private take(sources: ListedSources): void {
+		// A list that was not read says nothing, either way.
+		if (!sources.read) return;
+		if (sources.answers) this.namesEntries = true;
+		else if (this.namesEntries === undefined) this.namesEntries = false;
+		this.latest = sources;
+		for (const listener of this.listeners) {
+			try {
+				listener(sources);
+			} catch {
+				// A listener never stops the others.
+			}
+		}
+	}
+
+	/** Called after each list read that was read, with what it said. Returns what removes it. */
+	onChange(listener: (sources: ListedSources) => void): () => void {
+		this.listeners.add(listener);
+		return () => this.listeners.delete(listener);
+	}
+
+	/** What the list last said. */
+	sources(): ListedSources | undefined {
+		return this.latest;
+	}
+
+	/**
+	 * An answer named this entry: where the list last read names it for no account, the list is read once more, once per
+	 * entry. A read that failed counts as not done: the next such answer reads again.
+	 */
+	noteAnswer(entry: string): void {
+		this.namesEntries = true;
+		if (entriesNamed(this.latest).has(entry)) return;
+		if (this.readFor.has(entry)) return;
+		this.readFor.add(entry);
+		const connection = this.connection();
+		if (!connection) {
+			this.readFor.delete(entry);
+			return;
+		}
+		const failed = () => this.readFor.delete(entry);
+		void this.read(connection.plainModelsUrl, connection.apiKey).then((sources) => {
+			if (!sources.read) failed();
+		}, failed);
+	}
+
+	/** A list read by hand (`/provimux-refresh`): every answer may bring its one read again. */
+	forgetReads(): void {
+		this.readFor.clear();
+	}
+}

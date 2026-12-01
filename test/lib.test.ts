@@ -1,22 +1,19 @@
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import {
 	AUTH_FILE_NAME,
-	buildInputModalities,
 	buildThinkingLevelMap,
 	CONFIG_FILE_NAME,
 	type CodexClientModel,
 	DEFAULT_BASE_URL,
-	DEFAULT_CONTEXT_WINDOW,
-	DEFAULT_MAX_TOKENS,
 	DEFAULT_PROVIDER_ID,
 	DEFAULT_PROVIDER_NAME,
 	decodeRefreshMeta,
 	encodeRefreshMeta,
-	extractReasoningEfforts,
 	firstNonEmpty,
+	inputKindsOf,
 	isModelReferencedAsDefault,
 	isUnauthorizedModelsError,
 	loadAuthConnection,
@@ -33,10 +30,10 @@ import {
 	supportsFastServiceTier,
 	supportsReasoningEffortUpdates,
 	toPiModel,
+	UNKNOWN_VALUES,
 	ZERO_COST,
 } from "../extensions/lib.ts";
-import { fetchPriceCatalog, matchModelPrice } from "../extensions/prices.ts";
-import { providersDevCatalog } from "./providers-dev-catalog.ts";
+import type { RegisteredValues } from "../extensions/registered.ts";
 
 const tempDirs: string[] = [];
 
@@ -54,6 +51,9 @@ function tempAgentDir(): string {
 	tempDirs.push(dir);
 	return dir;
 }
+
+/** providers.dev's values for a model, as registered.ts gives them; unknown where not given. */
+const values = (given: Partial<RegisteredValues>): RegisteredValues => ({ ...UNKNOWN_VALUES, ...given });
 
 describe("firstNonEmpty", () => {
 	it("returns the first non-empty trimmed string", () => {
@@ -121,34 +121,23 @@ describe("refresh meta codec", () => {
 });
 
 describe("model mapping helpers", () => {
-	it("extracts unique reasoning efforts from objects and strings", () => {
-		expect(
-			extractReasoningEfforts({
-				supported_reasoning_levels: [{ effort: "High" }, { effort: "high" }, { effort: "" }],
-			}),
-		).toEqual(["high"]);
-		expect(
-			extractReasoningEfforts({
-				supported_reasoning_levels: ["Low", "low", ""],
-			}),
-		).toEqual(["low"]);
-	});
-
-	it("builds thinking level map with unsupported levels as null", () => {
+	it("builds Pi's level map from providers.dev's levels: none is off, a level Pi has and the list lacks is not offered", () => {
 		expect(buildThinkingLevelMap([])).toBeUndefined();
-		expect(buildThinkingLevelMap(["none", "medium", "high"])).toMatchObject({
+		expect(buildThinkingLevelMap(["none", "medium", "high", "ultra"])).toEqual({
 			off: "none",
 			minimal: null,
 			low: null,
 			medium: "medium",
 			high: "high",
 			xhigh: null,
+			max: null,
 		});
 	});
 
-	it("builds input modalities and always includes text", () => {
-		expect(buildInputModalities({ input_modalities: ["image", "IMAGE", "audio"] })).toEqual(["text", "image"]);
-		expect(buildInputModalities({})).toEqual(["text"]);
+	it("takes providers.dev's kinds of input that Pi has; none listed is text only", () => {
+		expect(inputKindsOf(["text", "image", "audio"])).toEqual(["text", "image"]);
+		expect(inputKindsOf(null)).toEqual(["text"]);
+		expect(inputKindsOf([])).toEqual(["text"]);
 	});
 
 	it("detects Fast support from any non-empty service_tiers array", () => {
@@ -165,229 +154,70 @@ describe("model mapping helpers", () => {
 		expect(supportsFastServiceTier({ service_tiers: {} } as unknown as CodexClientModel)).toBe(false);
 	});
 
-	it("maps codex catalog entries to pi models", () => {
-		const model = toPiModel({
-			slug: "gpt-5",
-			display_name: "GPT-5",
-			context_window: 200000,
-			input_modalities: ["text", "image"],
-			supported_reasoning_levels: [{ effort: "high" }, { effort: "none" }],
-		});
+	it("maps a gateway's model to Pi's: its id and name from the gateway, every value from providers.dev", () => {
+		const model = toPiModel(
+			{
+				slug: "gpt-5",
+				display_name: "GPT-5",
+				context_window: 200000,
+				max_tokens: 16384,
+				input_modalities: ["text"],
+				supported_reasoning_levels: [{ effort: "minimal" }],
+			},
+			values({
+				entries: ["openai/gpt-5"],
+				price: { input: 1.25, output: 10, cache_read: 0.125, cache_write: null },
+				window: 272000,
+				max_output: 128000,
+				reasoning_levels: ["none", "high"],
+				input_kinds: ["text", "image"],
+			}),
+		);
 
 		expect(model).toEqual({
 			id: "gpt-5",
 			name: "GPT-5",
 			reasoning: true,
 			input: ["text", "image"],
-			cost: { ...ZERO_COST },
-			contextWindow: 200000,
-			maxTokens: DEFAULT_MAX_TOKENS,
+			cost: { input: 1.25, output: 10, cacheRead: 0.125, cacheWrite: 0 },
+			contextWindow: 272000,
+			maxTokens: 128000,
 			thinkingLevelMap: buildThinkingLevelMap(["high", "none"]),
+			entries: ["openai/gpt-5"],
 		});
 	});
 
-	it("maps supports_reasoning_effort_updates to compat.supportsMidConvoEffort", () => {
+	it("unknown is 0: no default window or output limit stands in, and the gateway's are not read", () => {
+		const model = toPiModel({ id: "m1", context_window: 400000, max_tokens: 128000 });
+		expect(model?.contextWindow).toBe(0);
+		expect(model?.maxTokens).toBe(0);
+		expect(model?.cost).toEqual({ ...ZERO_COST });
+		expect(model?.reasoning).toBe(false);
+		expect(model?.input).toEqual(["text"]);
+	});
+
+	it("maps supports_reasoning_effort_updates to compat.supportsMidConvoEffort, for a model with levels", () => {
 		expect(supportsReasoningEffortUpdates({ supports_reasoning_effort_updates: true })).toBe(true);
 		expect(supportsReasoningEffortUpdates({ supports_reasoning_effort_updates: false })).toBe(false);
 		expect(supportsReasoningEffortUpdates({})).toBe(false);
+		const levels = values({ reasoning_levels: ["high"] });
 
-		const capable = toPiModel({
-			slug: "gpt-6-sol",
-			supported_reasoning_levels: [{ effort: "high" }],
-			supports_reasoning_effort_updates: true,
-		});
+		const capable = toPiModel({ slug: "gpt-6-sol", supports_reasoning_effort_updates: true }, levels);
 		expect(capable?.compat).toEqual({ supportsMidConvoEffort: true });
 
-		const flagged = toPiModel({
-			slug: "gpt-5.6-sol",
-			supported_reasoning_levels: [{ effort: "high" }],
-			supports_reasoning_effort_updates: false,
-		});
+		const flagged = toPiModel({ slug: "gpt-5.6-sol", supports_reasoning_effort_updates: false }, levels);
 		expect(flagged?.compat).toBeUndefined();
 
-		const unflagged = toPiModel({
-			slug: "gpt-5.5",
-			supported_reasoning_levels: [{ effort: "high" }],
-		});
+		const unflagged = toPiModel({ slug: "gpt-5.5" }, levels);
 		expect(unflagged?.compat).toBeUndefined();
 
-		const nonReasoning = toPiModel({
-			slug: "plain-model",
-			supports_reasoning_effort_updates: true,
-		});
+		const nonReasoning = toPiModel({ slug: "plain-model", supports_reasoning_effort_updates: true });
 		expect(nonReasoning?.compat).toBeUndefined();
 	});
 
 	it("skips hide visibility and missing ids", () => {
 		expect(toPiModel({ slug: "x", visibility: "hide" })).toBeNull();
 		expect(toPiModel({ display_name: "no-id" })).toBeNull();
-	});
-
-	it("falls back to default context window", () => {
-		const model = toPiModel({ id: "m1" });
-		expect(model?.contextWindow).toBe(DEFAULT_CONTEXT_WINDOW);
-		expect(model?.reasoning).toBe(false);
-	});
-
-	it("derives maxTokens from max_tokens, max_output_tokens, max_completion_tokens or defaults", () => {
-		expect(toPiModel({ id: "m-max-tokens", max_tokens: 128000 })?.maxTokens).toBe(128000);
-		expect(toPiModel({ id: "m-max-output", max_output_tokens: 64000 })?.maxTokens).toBe(64000);
-		expect(toPiModel({ id: "m-max-completion", max_completion_tokens: 32000 })?.maxTokens).toBe(32000);
-		expect(toPiModel({ id: "m-precedence", max_tokens: 128000, max_output_tokens: 64000 })?.maxTokens).toBe(128000);
-		expect(
-			toPiModel({ id: "m-precedence-2", max_output_tokens: 64000, max_completion_tokens: 32000 })?.maxTokens,
-		).toBe(64000);
-		expect(toPiModel({ id: "m-fallback-from-invalid", max_tokens: 0, max_output_tokens: 64000 })?.maxTokens).toBe(
-			64000,
-		);
-		expect(toPiModel({ id: "m-invalid", max_tokens: 0 })?.maxTokens).toBe(DEFAULT_MAX_TOKENS);
-		expect(toPiModel({ id: "m-negative", max_tokens: -100 })?.maxTokens).toBe(DEFAULT_MAX_TOKENS);
-		expect(toPiModel({ id: "m-nan", max_tokens: Number.NaN })?.maxTokens).toBe(DEFAULT_MAX_TOKENS);
-		expect(toPiModel({ id: "m-infinity", max_tokens: Number.POSITIVE_INFINITY })?.maxTokens).toBe(DEFAULT_MAX_TOKENS);
-		expect(toPiModel({ id: "m-default" })?.maxTokens).toBe(DEFAULT_MAX_TOKENS);
-		expect(
-			toPiModel({
-				slug: "claude-sonnet-5",
-				display_name: "Claude Sonnet 5",
-				context_window: 1000000,
-				max_tokens: 128000,
-			})?.maxTokens,
-		).toBe(128000);
-	});
-});
-
-describe("providers.dev price mapping", () => {
-	const answer = (catalog: unknown) =>
-		new Response(JSON.stringify(catalog), { status: 200, headers: { "Content-Type": "application/json" } });
-
-	it("uses the model's own provider's price, its tiers as published, and its priority tier for Fast mode", async () => {
-		const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
-			expect(String(input)).toBe("https://providers.dev/api.json");
-			return answer(
-				providersDevCatalog({
-					"openai/gpt-5.6-sol": {
-						price: {
-							input: 5,
-							output: 30,
-							cache_read: 0.5,
-							cache_write_lifetimes: [
-								{ lifetime_s: 43200, price: 12.5 },
-								{ lifetime_s: 1800, price: 6.25 },
-							],
-							tiers: [{ input_tokens_above: 272000, input: 10, output: 45, cache_read: 1, cache_write: 12.5 }],
-						},
-						priority: 2,
-					},
-					// A reseller at another price: not the model's own provider.
-					"xpersona/gpt-5.6-sol": { price: { input: 1.5, output: 12, cache_read: 0.15 } },
-				}),
-			);
-		});
-
-		try {
-			const catalog = await fetchPriceCatalog(tempAgentDir(), true);
-			expect(matchModelPrice("gpt-5.6-sol", catalog)).toEqual({
-				input: 5,
-				output: 30,
-				cacheRead: 0.5,
-				cacheWrite: 6.25,
-				tiers: [{ input: 10, output: 45, cacheRead: 1, cacheWrite: 12.5, inputTokensAbove: 272000 }],
-			});
-			expect(matchModelPrice("gpt-5.6-sol", catalog, true)).toEqual({
-				input: 10,
-				output: 60,
-				cacheRead: 1,
-				cacheWrite: 12.5,
-				tiers: [{ input: 20, output: 90, cacheRead: 2, cacheWrite: 25, inputTokensAbove: 272000 }],
-			});
-		} finally {
-			fetchMock.mockRestore();
-		}
-	});
-
-	it("resolves confirmed proxy aliases to canonical model prices", async () => {
-		const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValue(
-			answer(
-				providersDevCatalog({
-					"google/gemini-3.1-pro-preview": {
-						price: {
-							input: 2,
-							output: 12,
-							cache_read: 0.2,
-							tiers: [{ input_tokens_above: 200000, input: 4, output: 18 }],
-						},
-						priority: 2,
-					},
-					"google/gemini-3.5-flash": { price: { input: 1.5, output: 9, cache_read: 0.15 } },
-					"google/gemini-3.6-flash": { price: { input: 1.5, output: 7.5, cache_read: 0.15 } },
-					"xai/grok-4.3": {
-						price: { input: 1.25, output: 2.5, tiers: [{ input_tokens_above: 200000, input: 2.5, output: 5 }] },
-					},
-					"xai/xai/grok-3-mini": { price: { input: 0.3, output: 0.5 } },
-				}),
-			),
-		);
-
-		try {
-			const catalog = await fetchPriceCatalog(tempAgentDir(), true);
-			expect(matchModelPrice("gemini-pro-agent", catalog)).toMatchObject({ input: 2, output: 12 });
-			expect(matchModelPrice("gemini-pro-agent", catalog, true)).toMatchObject({ input: 4, output: 24 });
-			expect(matchModelPrice("gemini-3.1-pro-low", catalog).input).toBe(2);
-			expect(matchModelPrice("gemini-3.6-flash-high", catalog).output).toBe(7.5);
-			expect(matchModelPrice("gemini-3-flash-agent", catalog).output).toBe(9);
-			expect(matchModelPrice("grok-composer-2.5-fast", catalog).tiers?.[0]?.inputTokensAbove).toBe(200000);
-			expect(matchModelPrice("grok-3-mini", catalog)).toEqual({
-				input: 0.3,
-				output: 0.5,
-				cacheRead: 0,
-				cacheWrite: 0,
-			});
-		} finally {
-			fetchMock.mockRestore();
-		}
-	});
-
-	it("keeps providers.dev's prices on disk and serves later calls from there", async () => {
-		const tempDir = tempAgentDir();
-		let fetchCount = 0;
-		const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async () => {
-			fetchCount++;
-			return answer(providersDevCatalog({ "openai/gpt-5.6-sol": { price: { input: 5, output: 30 } } }));
-		});
-
-		try {
-			const catalog1 = await fetchPriceCatalog(tempDir);
-			expect(fetchCount).toBe(1);
-			expect(matchModelPrice("gpt-5.6-sol", catalog1).input).toBe(5);
-			expect(readFileSync(join(tempDir, "tmp", "providers-dev-prices.json"), "utf8")).toContain('"gpt-5.6-sol"');
-
-			// Within 24 hours the copy on disk serves, without a request.
-			const catalog2 = await fetchPriceCatalog(tempDir);
-			expect(fetchCount).toBe(1);
-			expect(matchModelPrice("gpt-5.6-sol", catalog2).input).toBe(5);
-		} finally {
-			fetchMock.mockRestore();
-		}
-	});
-
-	it("falls back to the copy on disk, however old, when providers.dev cannot be reached; else 0", async () => {
-		const tempDir = tempAgentDir();
-		let shouldFail = false;
-		const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async () => {
-			if (shouldFail) throw new Error("Network offline");
-			return answer(providersDevCatalog({ "openai/gpt-5.6-sol": { price: { input: 5, output: 30 } } }));
-		});
-
-		try {
-			await fetchPriceCatalog(tempDir);
-			shouldFail = true;
-			const catalog = await fetchPriceCatalog(tempDir, true);
-			expect(matchModelPrice("gpt-5.6-sol", catalog).input).toBe(5);
-			const none = await fetchPriceCatalog(tempAgentDir(), true);
-			expect(matchModelPrice("gpt-5.6-sol", none)).toEqual({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0 });
-		} finally {
-			fetchMock.mockRestore();
-		}
 	});
 });
 

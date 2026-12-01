@@ -1,25 +1,26 @@
 /**
- * Where each CLIProxyAPI model really comes from, told to other extensions.
+ * Which providers.dev entries each gateway model is, and which entry answered each request, told to other extensions.
  *
- * Through CLIProxyAPI pi sees one provider, but a model can be served by a subscription login or an API key, and the
- * two can differ in window, prompt-cache lifetime and price (a Claude login keeps a cache for an hour, a Claude API key
- * for 5 minutes by default). A CLIProxyAPI that lists its credentials (`/v1/models?include=accounts`) says which serve
- * each model; every response names the kind that answered (`X-CPA-AUTH-KIND`) and, from a CLIProxyAPI that says it,
- * the credential's provider (`X-CPA-AUTH-PROVIDER`) and an API key's host (`X-CPA-AUTH-HOST`).
+ * Through the gateway Pi sees one provider, but a model can be served by a subscription login or an API key, and the
+ * two can differ in window, prompt-cache lifetime and price. A Provimux names, per model, the accounts that serve it in
+ * the order it tries them, and for each the providers.dev entries its answers named (`/v1/models?include=accounts`,
+ * `answered`); every answer names its own entry (`X-Provimux-Entry`, `provimux_entry`). Those entries are all this file
+ * tells: never an entry or a provider worked out from a model's name, its owner, a credential's kind or a host.
  *
- * This file turns that into the `model-upstreams` events other extensions read (pi-cache-keeper fills windows,
- * lifetimes and prices from providers.dev with them):
+ * This file turns that into the `model-upstreams` events other extensions read (pi-cache-keeper reads providers.dev's
+ * values for the entries named):
  *
- * - `model-upstreams:request` (sent by an extension that wants them): CLIProxyAPI is asked, and the answer follows.
+ * - `model-upstreams:request` (sent by an extension that wants them): the gateway is asked, and the answer follows.
  * - `model-upstreams`: `{ provider, models: { [id]: { upstreams, fallbacks? } } }`, after a request and, once one came,
- *   after `/provimux-refresh`. `upstreams` are what may serve the model (several: not known which), `fallbacks` what may
- *   answer when those fail.
- * - `model-upstreams:answered`: `{ provider, model, upstreams }`, once per answer, while the request is out. Over HTTP
- *   and SSE only the response headers (`X-CPA-AUTH-*`) count; over the Codex WebSocket, which has no headers per turn,
- *   only the `cpa_auth_*` fields the proxy puts on response.created. When the answer gives the kind and the provider
- *   (Provimux 8.1.1-pmx.1 or newer): the credential it names, from the response alone. An answer that names nobody,
- *   from a proxy that names answers (one that lists its credentials, or named an answer before): `upstreams: []`,
- *   answered by something the proxy would not name. A proxy that names no answer (plain CLIProxyAPI): nothing.
+ *   after `/provimux-refresh` and after a list read that names other entries. `upstreams` are the entries the accounts
+ *   the gateway tries first named (several: not known which), `fallbacks` those of the accounts that may answer when
+ *   those fail. An account that named no entry makes its model's `upstreams` empty: not known.
+ * - `model-upstreams:answered`: `{ provider, model, upstreams }`, once per answer, while the request is out: the entry
+ *   the answer named. Over HTTP and SSE only the response headers count; over the Codex WebSocket, which has no headers
+ *   per turn, only the fields the gateway puts on response.created. An answer that names no entry, from a gateway that
+ *   names answers: `upstreams: []`, not known. A gateway that names no answer (plain CLIProxyAPI): nothing.
+ * - `model-upstreams:answered-entry` (ENTRY_EVENT) is told just before an answer's `model-upstreams:answered`, with the
+ *   entry the answer names (`null` where it names its account and no entry) and its account's marker.
  *
  * Requests overlap (pi's cache warmer next to the turn it warms, an extension's own call with the session's callbacks),
  * and pi's events say nothing of which request they belong to. So what a request's answer says is kept by that request
@@ -27,22 +28,12 @@
  * one report, and mark the stream event it is told with. The session's handler only reads that mark. They also keep
  * what the answer said with the message the request ends with (`answerOf`), for the footer (answered-footer.ts).
  *
- * An upstream is `{ provider, model?, subscription? }`: the pi provider the model would come from if used directly
- * (anthropic, openai-codex, openai, meta, openrouter, google) or a providers.dev provider pi has none for (devin,
- * antigravity); the model's id there when it differs; a subscription login (true) or an API key (false).
- *
- * From a Provimux that gives prices and cache lifetimes per providers.dev entry (figures.ts), and only from one:
- * - `model-upstreams:answered-entry` (ENTRY_EVENT) is told just before an answer's `model-upstreams:answered`, with the
- *   entry the answer names (`X-Provimux-Entry`, `provimux_entry`; `null` where it names its account and no entry) and
- *   its account's marker. `model-upstreams:answered` itself is unchanged.
- * - `model-upstreams` also carries `figures`: the gateway's figures object (its `state`, `dataset_version`,
- *   `generated_at`, `fetched_at`, and `entries`: entry → price, cache, input_window, max_output, as the gateway gives
- *   them). Where a later list read brings other figures (an answer named an entry not held), the event is told again
- *   with the routes last told, unchanged, and the new figures: routes are read only when told, as 105.0.8 reads them.
- * Readers that know none of this (pi-cache-keeper 0.10.8) read the routes and the answers as before.
+ * An upstream is `{ provider, model, subscription?, entry }`: the providers.dev entry (`entry`, split at its first slash
+ * into `provider` and `model`), and whether the account that named it is a subscription login (true) or an API key
+ * (false), as the gateway lists the account. No values are told: a reader looks the entry up on providers.dev.
  */
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { decodeWireValue, type GatewayList, handOnFigures, type ListedSources } from "./figures.ts";
+import { decodeWireValue, type GatewayList, type ListedSources } from "./gateway-list.ts";
 import { resolveEndpoints } from "./lib.ts";
 import { type Account, likelyAccounts, own, parseAccounts } from "./sources.ts";
 
@@ -52,10 +43,9 @@ export const REQUEST_EVENT = "model-upstreams:request";
 export const UPSTREAMS_EVENT = "model-upstreams";
 export const ANSWERED_EVENT = "model-upstreams:answered";
 /**
- * From a Provimux with figures: the providers.dev entry of an answer and its account's marker, told just before that
- * answer's `model-upstreams:answered` (`{ provider, model, entry, account? }`, `entry` null where the answer named its
- * account and no entry). An event of its own, so `model-upstreams:answered` stays as it was for readers that know none
- * of it.
+ * The providers.dev entry of an answer and its account's marker, told just before that answer's
+ * `model-upstreams:answered` (`{ provider, model, entry, account? }`, `entry` null where the answer named its account
+ * and no entry).
  */
 export const ENTRY_EVENT = "model-upstreams:answered-entry";
 export const AUTH_KIND_HEADER = "x-cpa-auth-kind";
@@ -75,15 +65,13 @@ export const ENTRY_FIELD = "provimux_entry";
 const REQUEST_TIMEOUT_MS = 10_000;
 
 export interface Upstream {
+	/** The entry's provider on providers.dev. */
 	provider: string;
+	/** The entry's model id on providers.dev. */
 	model?: string;
 	subscription?: boolean;
-	/**
-	 * `true`: `provider` is not a pi or providers.dev provider id but what the proxy named the credential by (its host for
-	 * an API key, else the proxy's provider name), because it leads to a service not known. No providers.dev entry exists
-	 * under it. Absent on every other upstream. A reader that does not know the field reads the rest as before.
-	 */
-	unmapped?: true;
+	/** The providers.dev entry the gateway named, `<provider>/<model>`. */
+	entry?: string;
 }
 
 export interface Route {
@@ -92,169 +80,64 @@ export interface Route {
 }
 
 export interface ModelAccounts {
-	/** Model id → the lab CLIProxyAPI names as its owner. */
+	/** Model id → the lab the gateway names as its owner. */
 	owners: Record<string, string>;
-	/** Model id → the credentials that serve it; empty when CLIProxyAPI does not list them. */
+	/** Model id → the accounts that serve it, in the order the gateway tries them; empty when it does not list them. */
 	accounts: Record<string, Account[]>;
-	/** Provimux's figures, where its list gave them: told with the routes. */
-	figures?: Record<string, unknown>;
 }
 
-/** Where a CLIProxyAPI credential leads, by its provider and kind: pi's provider id, or providers.dev's. */
-const CREDENTIALS: Record<string, { oauth?: string; apikey?: string }> = {
-	claude: { oauth: "anthropic", apikey: "anthropic" },
-	codex: { oauth: "openai-codex", apikey: "openai" },
-	meta: { oauth: "meta", apikey: "meta" },
-	devin: { oauth: "devin", apikey: "devin" },
-	antigravity: { oauth: "antigravity" },
-	gemini: { oauth: "google", apikey: "google" },
-	vertex: { oauth: "google-vertex", apikey: "google-vertex" },
-	xai: { oauth: "xai", apikey: "xai" },
-	// The kimi.com login is Kimi Code (api.kimi.com/coding): pi's kimi-coding. The kimi.ai login (`kimi-ai`, `kimi.ai`)
-	// goes to api.kimi.ai, which pi has no provider for.
-	kimi: { oauth: "kimi-coding" },
-	// Without a host, an OpenAI-compatible entry is only known by the name the operator gave it.
-	"openai-compatible-openrouter": { apikey: "openrouter" },
-};
-
-/** Where an API key leads, by the host it is sent to: whatever its entry is called, and wherever a Claude key goes. */
-const API_HOSTS: Record<string, string> = {
-	"openrouter.ai": "openrouter",
-	"api.openai.com": "openai",
-	"api.anthropic.com": "anthropic",
-	"generativelanguage.googleapis.com": "google",
-	// pi's providers whose host serves only them, with their API's own prices.
-	"api.x.ai": "xai",
-	"api.meta.ai": "meta",
-	"api.kimi.com": "kimi-coding",
-	"api.moonshot.ai": "moonshotai",
-	"api.moonshot.cn": "moonshotai-cn",
-	"api.deepseek.com": "deepseek",
-	"api.mistral.ai": "mistral",
-	"api.groq.com": "groq",
-	"api.cerebras.ai": "cerebras",
-	"api.fireworks.ai": "fireworks",
-	"api.together.ai": "together",
-	"integrate.api.nvidia.com": "nvidia",
-	"api.xiaomimimo.com": "xiaomi",
-};
-
-/** Without the credential list: the lab CLIProxyAPI names as the owner, reached by login or key. */
-const OWNERS: Record<string, Upstream[]> = {
-	anthropic: [{ provider: "anthropic" }],
-	openai: [
-		{ provider: "openai-codex", subscription: true },
-		{ provider: "openai", subscription: false },
-	],
-	meta: [{ provider: "meta" }],
-};
-
-/** A provider's model ids as pi's catalog has them; undefined when the catalog has none for it. */
-export type Catalog = (provider: string) => ReadonlySet<string> | undefined;
-
-/**
- * Without a catalog: how many of a model id's last `/`-parts are the provider's own id, by the shape all its ids have
- * (`openai/gpt-5`, `Qwen/Qwen3.6-Plus`, `google/gemma-3-12b-it`, `accounts/fireworks/models/…`); one for everyone else.
- */
-const ID_PARTS: Record<string, number> = { openrouter: 2, together: 2, nvidia: 2, fireworks: 4 };
-
-const partsOf = (id: string) => id.split("/").length;
-
-/**
- * A model's id at a provider, as pi's catalog has it: the proxy's id without a prefix (the proxy's own or one an
- * operator configured). A prefix is left out unless what is left is not in the catalog and the id with it is: of the
- * id and what is left after each `/`, the shortest the catalog has. When the catalog has none of them (a model newer
- * than it), the parts the provider's ids have, if nearly all have as many; else the last part. Without a catalog for the
- * provider, the shape its ids are known to have.
- */
-export function ownModelId(provider: string, modelId: string, catalog?: Catalog): string {
-	const parts = modelId.split("/");
-	const tails = parts.map((_, index) => parts.slice(index).join("/"));
-	const ids = catalog?.(provider);
-	let count = own(ID_PARTS, provider) ?? 1;
-	if (ids && ids.size > 0) {
-		for (const tail of [...tails].reverse()) if (ids.has(tail)) return tail;
-		const counts = new Map<number, number>();
-		for (const id of ids) counts.set(partsOf(id), (counts.get(partsOf(id)) ?? 0) + 1);
-		const [common, many] = [...counts].sort((a, b) => b[1] - a[1])[0]!;
-		count = many * 10 >= ids.size * 9 ? common : 1;
-	}
-	return parts.slice(-count).join("/");
+/** An entry named by the gateway as an upstream; none where it is not `<provider>/<model>`. */
+export function entryUpstream(entry: string, subscription?: boolean): Upstream | undefined {
+	const slash = entry.indexOf("/");
+	if (slash <= 0 || slash === entry.length - 1) return undefined;
+	return {
+		provider: entry.slice(0, slash),
+		model: entry.slice(slash + 1),
+		...(subscription !== undefined ? { subscription } : {}),
+		entry,
+	};
 }
 
-/** A credential's upstream for a model; undefined when it leads somewhere not known. */
-export function upstreamOf(account: Account, modelId: string, catalog?: Catalog): Upstream | undefined {
-	const provider =
-		account.kind === "apikey" && account.host
-			? own(API_HOSTS, account.host)
-			: own(own(CREDENTIALS, account.provider) ?? {}, account.kind);
-	if (!provider) return undefined;
-	const model = ownModelId(provider, modelId, catalog);
-	return { provider, ...(model !== modelId ? { model } : {}), subscription: account.kind !== "apikey" };
+/** The entries an account names: those its answers named, else the one the gateway expects for it. */
+export function accountEntries(account: Account): string[] {
+	if (account.answered && account.answered.length > 0) return account.answered;
+	return account.expected ? [account.expected] : [];
 }
 
 const unique = (upstreams: Upstream[]): Upstream[] => {
 	const seen = new Set<string>();
 	return upstreams.filter((upstream) => {
-		const key = JSON.stringify([upstream.provider, upstream.model, upstream.subscription]);
+		const key = JSON.stringify([upstream.entry, upstream.subscription]);
 		return !seen.has(key) && seen.add(key);
 	});
 };
 
-/** The upstreams of some credentials; empty when one of them leads somewhere not known (it may answer). */
-function upstreamsOf(accounts: Account[], modelId: string, catalog?: Catalog): Upstream[] {
-	const upstreams = accounts.map((account) => upstreamOf(account, modelId, catalog));
-	return upstreams.every((upstream) => upstream !== undefined) ? unique(upstreams as Upstream[]) : [];
-}
-
-/** A model's route: from its credentials when CLIProxyAPI lists them, else from its owner and CLIProxyAPI's own prefix. */
-export function routeOf(modelId: string, listed: ModelAccounts, catalog?: Catalog): Route {
-	const accounts = own(listed.accounts, modelId);
-	if (accounts && accounts.length > 0) {
-		const likely = likelyAccounts(accounts);
-		const upstreams = upstreamsOf(likely, modelId, catalog);
-		const main = new Set(upstreams.map((upstream) => JSON.stringify(upstream)));
-		const fallbacks = unique(
-			accounts
-				.filter((account) => !likely.includes(account))
-				.map((account) => upstreamOf(account, modelId, catalog))
-				.filter((upstream): upstream is Upstream => upstream !== undefined && !main.has(JSON.stringify(upstream))),
-		);
-		return { upstreams, ...(fallbacks.length > 0 ? { fallbacks } : {}) };
-	}
-	if (modelId.startsWith("devin/"))
-		return { upstreams: [{ provider: "devin", model: modelId.slice("devin/".length) }] };
-	// Any OpenAI-compatible entry can use `lab/model`: the name says nothing about who serves it.
-	const owner = own(listed.owners, modelId);
-	if (modelId.includes("/") || !owner) return { upstreams: [] };
-	return { upstreams: own(OWNERS, owner) ?? [{ provider: owner }] };
-}
-
-/** What a response says answered it: the credential's provider and kind and, for an API key with a base URL, its host. */
-export interface StatedCredential {
-	provider: string;
-	kind: string;
-	/** Absent: the credential has none. */
-	host?: string;
+/** The upstreams of an account: its named entries. */
+function upstreamsOfAccount(account: Account): Upstream[] {
+	return accountEntries(account)
+		.map((entry) => entryUpstream(entry, account.kind !== "apikey"))
+		.filter((upstream): upstream is Upstream => upstream !== undefined);
 }
 
 /**
- * What answered a request to a model, when CLIProxyAPI names the credential: from the response alone, the credential
- * list is not consulted (it may be older than the proxy). The provider is matched without regard to letter case. A
- * credential that leads to a service not known is still named, so a change of route is seen: by its host for an API
- * key that has one, else by its provider as the response gives it, and marked `unmapped` (no providers.dev id).
+ * A model's route: the entries its accounts named. `upstreams`, those of the accounts the gateway tries first (empty
+ * where one of them named none: it may answer, as something not known); `fallbacks`, those of the others. A gateway
+ * that lists no account for the model names nothing: no upstream.
  */
-export function statedUpstream(modelId: string, stated: StatedCredential, catalog?: Catalog): Upstream {
-	const account: Account = {
-		provider: stated.provider.toLowerCase(),
-		kind: stated.kind,
-		priority: 0,
-		...(stated.host ? { host: stated.host.toLowerCase() } : {}),
-	};
-	const known = upstreamOf(account, modelId, catalog);
-	if (known) return known;
-	const provider = stated.kind === "apikey" && account.host ? account.host : stated.provider;
-	return { provider, subscription: stated.kind !== "apikey", unmapped: true };
+export function routeOf(modelId: string, listed: ModelAccounts): Route {
+	const accounts = own(listed.accounts, modelId);
+	if (!accounts || accounts.length === 0) return { upstreams: [] };
+	const likely = likelyAccounts(accounts);
+	const named = likely.map(upstreamsOfAccount);
+	const upstreams = named.every((one) => one.length > 0) ? unique(named.flat()) : [];
+	const main = new Set(upstreams.map((upstream) => JSON.stringify(upstream)));
+	const fallbacks = unique(
+		accounts
+			.filter((account) => !likely.includes(account))
+			.flatMap(upstreamsOfAccount)
+			.filter((upstream) => !main.has(JSON.stringify(upstream))),
+	);
+	return { upstreams, ...(fallbacks.length > 0 ? { fallbacks } : {}) };
 }
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
@@ -286,12 +169,11 @@ export async function fetchModelAccounts(
 	return listed;
 }
 
-/** A list the extension read (the model load's) in the form of `fetchModelAccounts`, with the gateway's figures. */
+/** A list the extension read (the model load's) in the form of `fetchModelAccounts`. */
 export function routesOfSources(sources: ListedSources): ModelAccounts {
 	const listed: ModelAccounts = { owners: Object.create(null), accounts: Object.create(null) };
 	for (const [id, owner] of sources.owners) listed.owners[id] = owner;
 	for (const [id, accounts] of sources.accounts) listed.accounts[id] = accounts;
-	if (sources.figures) listed.figures = handOnFigures(sources.figures);
 	return listed;
 }
 
@@ -570,13 +452,8 @@ export function answeredClaudeMessages(
 	};
 }
 
-/** The session's models, as pi's `ctx.modelRegistry` lists them. */
-interface ModelList {
-	getAll(): Array<{ provider: string; id: string }>;
-}
-
 /**
- * Tells other extensions where this provider's models come from, and what answered each request.
+ * Tells other extensions which entries this provider's models are, and what answered each request.
  *
  * Everything it says belongs to the session it was loaded in. pi disposes of an extension's `pi` when its session
  * shuts down (quit, `/reload`, a new or resumed session), and `pi.events.emit` then throws: from a lookup's `await`,
@@ -592,71 +469,28 @@ export class UpstreamsAnnouncer {
 	private wanted = false;
 	/** Whether the proxy named what answered a request in this session: it is one that names answers. */
 	private namedBefore = false;
-	/** The routes last told, and the figures told with them (as JSON). */
-	private told: { models: Record<string, Route>; figures?: string } | undefined;
-	/** The session's models (pi's catalog with its updates and models.json), from the context pi gives handlers. */
-	private registry: ModelList | undefined;
-	/** The catalog pi-ai is built with, once loaded: when the session's models have none of a provider. */
-	private builtin: ((provider: string) => Array<{ id: string }>) | undefined;
-	private builtinLoading: Promise<void> | undefined;
+	/** The routes last told (as JSON, to tell them again only when they change). */
+	private told: string | undefined;
 
 	constructor(
 		private readonly pi: ExtensionAPI,
 		private readonly providerId: string,
 		private readonly connection: () => { baseUrlInput: string; apiKey: string } | null,
 		private readonly fetchAccounts: typeof fetchModelAccounts = fetchModelAccounts,
-		/** pi's catalog, as a test gives it; else the session's models, else pi-ai's own. */
-		private readonly givenCatalog?: Catalog,
-		/** The gateway's list as the extension last read it: whether it gives figures, and the read an answer brings. */
+		/** The gateway's list as the extension last read it: the read an answer with a new entry brings. */
 		private readonly gateway?: GatewayList,
 	) {}
-
-	/** A provider's model ids as pi's catalog has them, for the model ids said (`ownModelId`). */
-	readonly catalog: Catalog = (provider) => {
-		if (this.givenCatalog) return this.givenCatalog(provider);
-		let ids: string[] = [];
-		try {
-			ids = (this.registry?.getAll() ?? []).filter((model) => model.provider === provider).map((model) => model.id);
-		} catch {
-			// A context from before a reload: pi-ai's own catalog.
-			this.registry = undefined;
-		}
-		if (ids.length === 0) {
-			try {
-				ids = (this.builtin?.(provider) ?? []).map((model) => model.id);
-			} catch {
-				ids = [];
-			}
-		}
-		return ids.length > 0 ? new Set(ids) : undefined;
-	};
-
-	private loadBuiltin(): Promise<void> {
-		this.builtinLoading ??= import("@earendil-works/pi-ai/providers/all")
-			.then((module: { getBuiltinModels: unknown }) => {
-				this.builtin = module.getBuiltinModels as (provider: string) => Array<{ id: string }>;
-			})
-			.catch(() => {});
-		return this.builtinLoading;
-	}
-
-	private keepRegistry(ctx: unknown): void {
-		const registry = (ctx as { modelRegistry?: ModelList } | undefined)?.modelRegistry;
-		if (registry && typeof registry.getAll === "function") this.registry = registry;
-	}
 
 	register(): void {
 		// No bus between extensions (a test's stand-in): nobody to tell.
 		if (!this.pi.events) return;
-		void this.loadBuiltin();
-		this.pi.on("session_start", (_event, ctx) => {
+		this.pi.on("session_start", () => {
 			// A session after one that shut down, with this same copy: a new start, with nothing of the last one's.
 			if (this.session.signal.aborted) this.session = new AbortController();
-			this.keepRegistry(ctx);
 		});
 		this.pi.on("session_shutdown", () => this.shutdown());
-		// The list read again (a model load, or the read an answer with a new entry brought): its figures only.
-		this.gateway?.onChange(() => this.figuresRead());
+		// The list read again (a model load, or the read an answer with a new entry brought): its routes, where they changed.
+		this.gateway?.onChange((sources) => this.listRead(sources));
 		this.pi.events.on(REQUEST_EVENT, () => {
 			this.wanted = true;
 			void this.announce();
@@ -664,12 +498,11 @@ export class UpstreamsAnnouncer {
 		// The event a request's answer is told with, marked by that request's own callbacks (`answeredOptions`); its
 		// model is the one the request was sent to, not the session's selection (a virtual model, or another provider's).
 		// pi's events name no request, so nothing else here is read from them.
-		this.pi.on("provider_stream_event", (event, ctx) => {
+		this.pi.on("provider_stream_event", (event) => {
 			if (event.provider !== this.providerId || !isRecord(event.data)) return;
 			const stated = statements().get(event.data);
 			if (!stated) return;
 			statements().delete(event.data);
-			this.keepRegistry(ctx);
 			this.answered(event.model, stated);
 		});
 	}
@@ -683,36 +516,26 @@ export class UpstreamsAnnouncer {
 	private answered(modelId: string, stated: Statement): void {
 		const text = (value: unknown) => (typeof value === "string" && value.trim() ? value.trim() : undefined);
 		const kind = text(stated.kind)?.toLowerCase();
-		const provider = text(stated.provider);
-		const host = text(stated.host);
-		let upstreams: Upstream[] | undefined;
-		if ((kind !== "oauth" && kind !== "apikey") || !provider) {
-			// Named nobody: from a proxy that names answers, one it would not name (plugin code took part); said as
-			// `[]`, so that nobody keeps the last credential's values. From plain CLIProxyAPI: nothing, as ever.
-			if (!this.wanted || !this.namesAnswers()) return;
-			upstreams = [];
-		} else {
-			// Named: from the response alone, without waiting for the credential list; only once an extension asked.
-			this.namedBefore = true;
-			const upstream = statedUpstream(modelId, { provider, kind, ...(host ? { host } : {}) }, this.catalog);
-			const named = this.namedEntry(stated);
-			if (!this.wanted) return;
-			if (named) this.emit(ENTRY_EVENT, { provider: this.providerId, model: modelId, ...named });
-			upstreams = [upstream];
-		}
-		if (upstreams) this.emit(ANSWERED_EVENT, { provider: this.providerId, model: modelId, upstreams });
+		const named = this.namedEntry(stated);
+		if (kind === "oauth" || kind === "apikey" || named) this.namedBefore = true;
+		// From plain CLIProxyAPI, or before an extension asked: nothing, as ever.
+		if (!this.wanted || !this.namesAnswers()) return;
+		if (named) this.emit(ENTRY_EVENT, { provider: this.providerId, model: modelId, ...named });
+		// The entry the answer named; none named: `[]`, so that nobody keeps the last entry's values.
+		const subscription = kind === "oauth" ? true : kind === "apikey" ? false : undefined;
+		const upstream = named?.entry ? entryUpstream(named.entry, subscription) : undefined;
+		this.emit(ANSWERED_EVENT, { provider: this.providerId, model: modelId, upstreams: upstream ? [upstream] : [] });
 	}
 
 	/**
 	 * What an answer says of its account and entry, for ENTRY_EVENT: from an answer that names its entry, or from a
-	 * gateway known to give figures (an answer there that names its account and no entry has none: `entry: null`).
-	 * Nothing from any other (Provimux 8.1.7-pmx.3 names the account only). An entry new to what the extension holds
-	 * brings one more read of the list.
+	 * gateway known to name entries (an answer there that names its account and no entry has none: `entry: null`).
+	 * Nothing from any other. An entry new to the list held brings one more read of the list.
 	 */
 	private namedEntry(stated: Statement): { entry: string | null; account?: string } | undefined {
 		const account = typeof stated.account === "string" && stated.account.trim() ? stated.account.trim() : undefined;
 		const entry = statedEntry(stated);
-		if (entry === undefined && !(account && this.gateway?.supports === true)) return undefined;
+		if (entry === undefined && !(account && this.gateway?.namesEntries === true)) return undefined;
 		if (entry) this.gateway?.noteAnswer(entry);
 		return { entry: entry ?? null, ...(account ? { account } : {}) };
 	}
@@ -725,7 +548,6 @@ export class UpstreamsAnnouncer {
 		this.namedBefore = false;
 		this.listed = undefined;
 		this.told = undefined;
-		this.registry = undefined;
 	}
 
 	/** Tells the session's listeners; nothing once it shut down, and never a throw from a disposed `pi`. */
@@ -744,25 +566,29 @@ export class UpstreamsAnnouncer {
 		return this.wanted ? this.announce() : Promise.resolve();
 	}
 
-	/**
-	 * A list read brought figures other than those told: the routes last told, as they were, with the new figures. Routes
-	 * are never read here; before any routes were told, nothing is said (the routes, when told, carry the figures).
-	 */
-	private figuresRead(): void {
-		if (this.running) {
-			void this.running.then(() => this.figuresRead());
-			return;
-		}
-		const told = this.told;
-		const held = this.gateway?.figures();
-		if (!this.wanted || !told || !held) return;
-		const figures = handOnFigures(held);
-		if (JSON.stringify(figures) === told.figures) return;
-		told.figures = JSON.stringify(figures);
-		this.emit(UPSTREAMS_EVENT, { provider: this.providerId, models: told.models, figures });
+	/** Tells the routes of a list, where an extension asked and they are not those last told. */
+	private tell(listed: ModelAccounts, signal: AbortSignal = this.session.signal): void {
+		this.listed = listed;
+		const ids = new Set([...Object.keys(listed.owners), ...Object.keys(listed.accounts)]);
+		// fromEntries: a model called `__proto__` is an entry, not the object's prototype.
+		const models: Record<string, Route> = Object.fromEntries([...ids].map((id) => [id, routeOf(id, listed)]));
+		const text = JSON.stringify(models);
+		if (text === this.told) return;
+		this.told = text;
+		this.emit(UPSTREAMS_EVENT, { provider: this.providerId, models }, signal);
 	}
 
-	/** Asks CLIProxyAPI for its credentials and tells the routes. When it does not answer, nothing is said. */
+	/** A list read (a model load, or one an answer brought): its routes, once routes were told and where they changed. */
+	private listRead(sources: ListedSources): void {
+		if (this.running) {
+			void this.running.then(() => this.listRead(sources));
+			return;
+		}
+		if (!this.wanted || this.told === undefined || this.session.signal.aborted) return;
+		this.tell(routesOfSources(sources));
+	}
+
+	/** Asks the gateway for its accounts and tells the routes. When it does not answer, nothing is said. */
 	announce(): Promise<void> {
 		if (this.running) return this.running;
 		const signal = this.session.signal;
@@ -772,24 +598,15 @@ export class UpstreamsAnnouncer {
 			if (!connection) return;
 			let listed: ModelAccounts;
 			try {
-				[listed] = await Promise.all([
-					this.fetchAccounts(connection.baseUrlInput, connection.apiKey, signal),
-					this.givenCatalog ? undefined : this.loadBuiltin(),
-				]);
+				listed = await this.fetchAccounts(connection.baseUrlInput, connection.apiKey, signal);
 			} catch {
 				return;
 			}
 			// The session shut down while the list was on its way: a late answer, for nobody.
 			if (signal.aborted) return;
-			this.listed = listed;
-			const ids = new Set([...Object.keys(listed.owners), ...Object.keys(listed.accounts)]);
-			// fromEntries: a model called `__proto__` is an entry, not the object's prototype.
-			const models: Record<string, Route> = Object.fromEntries(
-				[...ids].map((id) => [id, routeOf(id, listed, this.catalog)]),
-			);
-			const figures = listed.figures;
-			this.told = { models, ...(figures ? { figures: JSON.stringify(figures) } : {}) };
-			this.emit(UPSTREAMS_EVENT, { provider: this.providerId, models, ...(figures ? { figures } : {}) }, signal);
+			// Asked for: told, whether or not they changed.
+			this.told = undefined;
+			this.tell(listed, signal);
 		})()
 			.catch(() => {
 				// Nothing said: a lookup never ends pi.

@@ -1,12 +1,15 @@
+// The providers.dev entries a Provimux names (its accounts' `answered`, each answer's `X-Provimux-Entry`): read from its
+// list and its answers, told to other extensions as they are, with no value and no figures, and never worked out from a
+// model's name, a credential or a host.
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
 	decodeWireValue,
+	entriesNamed,
 	GatewayList,
 	type ListedSources,
-	parseFigures,
 	type SourcesReader,
-} from "../extensions/figures.ts";
+} from "../extensions/gateway-list.ts";
 import { fetchModelSources } from "../extensions/lib.ts";
 import { parseAccounts } from "../extensions/sources.ts";
 import {
@@ -27,30 +30,10 @@ afterEach(() => {
 	vi.restoreAllMocks();
 });
 
-/** One entry of a gateway's figures, contract 1 (prices-and-cache/openapi.yaml, Entry), as the gateway gives it. */
-function entry(price: Record<string, unknown> = {}) {
-	return {
-		provider: "openrouter",
-		model: "anthropic/claude-fable-5.2",
-		price: {
-			billing: "per_use",
-			reference: null,
-			input: 10,
-			output: 50,
-			cache_read: 0.5,
-			cache_write: [],
-			tiers: [],
-			...price,
-		},
-		cache: { short: { rely_on_s: 300, basis: "measured" }, long: { rely_on_s: 3600, basis: "measured" } },
-		input_window: { tokens: 1_000_000, at_least: false },
-		max_output: { tokens: 128_000, at_least: false },
-	};
-}
-
 const OPENROUTER = "openrouter/anthropic/claude-fable-5.2";
 const LOGIN_ENTRY = "claude-subscription/claude-fable-5-2";
-const held = (entries: Record<string, unknown>) => ({ contract: 1, state: "held", dataset_version: "d1", entries });
+const LOGIN = { provider: "claude-subscription", model: "claude-fable-5-2", subscription: true, entry: LOGIN_ENTRY };
+const KEY = { provider: "openrouter", model: "anthropic/claude-fable-5.2", subscription: false, entry: OPENROUTER };
 
 describe("an answer's entry as it is written on the wire", () => {
 	it("is percent-decoded as UTF-8; a form that can't be read is none", () => {
@@ -62,152 +45,139 @@ describe("an answer's entry as it is written on the wire", () => {
 	});
 });
 
-describe("the gateway's figures", () => {
-	it("are held entries only while the gateway holds them", () => {
-		expect(parseFigures(held({ [OPENROUTER]: entry() }))?.entries[OPENROUTER]).toBeDefined();
-		expect(parseFigures({ state: "off", entries: { [OPENROUTER]: entry() } })?.entries).toEqual({});
-		expect(parseFigures({ state: "none", entries: {} })?.state).toBe("none");
-		expect(parseFigures(undefined)).toBeUndefined();
-		expect(parseFigures([])).toBeUndefined();
-	});
-});
-
-const row = (answered?: unknown) => ({
+const row = (answered?: unknown, extra: Record<string, unknown> = {}) => ({
 	provider: "claude",
 	kind: "oauth",
 	priority: 5,
 	account: "a.aaaaaaaaaaaaaaaaaaaa",
 	...(answered === undefined ? {} : { answered }),
+	...extra,
 });
 
-describe("the model list, from a gateway with figures", () => {
-	it("is asked once as before; a list whose accounts record answers is asked again, with the figures", async () => {
+describe("the model list", () => {
+	it("is asked once, with its accounts only: every account's named entries, newest first, each once", async () => {
 		const urls: string[] = [];
 		vi.stubGlobal(
 			"fetch",
 			vi.fn(async (url: string) => {
 				urls.push(url);
-				const figures = url.endsWith(",figures") ? { figures: held({ [LOGIN_ENTRY]: entry() }) } : {};
+				const answered = [{ entry: LOGIN_ENTRY }, { entry: null }, { entry: LOGIN_ENTRY }, { entry: OPENROUTER }];
 				return new Response(
 					JSON.stringify({
-						data: [{ id: "claude-fable-5-2", owned_by: "anthropic", accounts: [row([])] }],
-						...figures,
+						data: [
+							{
+								id: "claude-fable-5-2",
+								owned_by: "anthropic",
+								accounts: [
+									row(answered),
+									row([], { kind: "apikey", expected: OPENROUTER, adds: { "cache.retention": "1h", x: 1 } }),
+								],
+							},
+						],
 					}),
 				);
 			}),
 		);
 		const sources = await fetchModelSources("http://gw/v1/models", "k");
-		expect(urls).toEqual(["http://gw/v1/models?include=accounts", "http://gw/v1/models?include=accounts,figures"]);
-		expect(sources.figures?.entries[LOGIN_ENTRY]).toBeDefined();
+		expect(urls).toEqual(["http://gw/v1/models?include=accounts"]);
 		expect(sources.answers).toBe(true);
-		expect(sources.accounts.get("claude-fable-5-2")).toEqual([{ provider: "claude", kind: "oauth", priority: 5 }]);
-		// Known to give figures: one read, with them.
-		urls.length = 0;
-		await fetchModelSources("http://gw/v1/models", "k", 1000, undefined, true);
-		expect(urls).toEqual(["http://gw/v1/models?include=accounts,figures"]);
+		expect(sources.accounts.get("claude-fable-5-2")).toEqual([
+			{ provider: "claude", kind: "oauth", priority: 5, answered: [LOGIN_ENTRY, OPENROUTER] },
+			// What the gateway states it expects and adds, where it states it (D2).
+			{ provider: "claude", kind: "apikey", priority: 5, expected: OPENROUTER, adds: { "cache.retention": "1h" } },
+		]);
+		expect([...entriesNamed(sources)].sort()).toEqual([LOGIN_ENTRY, OPENROUTER]);
 	});
 
-	it("a list whose accounts record nothing (Provimux 8.1.7-pmx.3, plain CLIProxyAPI) is read once, as before", async () => {
-		const urls: string[] = [];
+	it("a list whose accounts record nothing (plain CLIProxyAPI) names no entry", async () => {
 		vi.stubGlobal(
 			"fetch",
-			vi.fn(async (url: string) => {
-				urls.push(url);
-				return new Response(JSON.stringify({ data: [{ id: "opus", accounts: [row()] }] }));
-			}),
+			vi.fn(async () => new Response(JSON.stringify({ data: [{ id: "opus", accounts: [row()] }] }))),
 		);
 		const sources = await fetchModelSources("http://gw/v1/models", "k");
-		expect(urls).toEqual(["http://gw/v1/models?include=accounts"]);
-		expect(sources.figures).toBeUndefined();
 		expect(sources.answers).toBeUndefined();
+		expect(entriesNamed(sources).size).toBe(0);
 	});
 });
 
 describe("routes", () => {
-	// The rows as the gateway lists them, read as pi-provimux reads them.
-	const account = (answered?: unknown[]) => ({
-		provider: "claude",
-		kind: "oauth",
-		priority: 5,
-		account: "a.cccccccccccccccccccc",
-		...(answered ? { answered } : {}),
-	});
 	const route = (rows: unknown[]) =>
 		routeOf("claude-fable-5-2", {
 			owners: { "claude-fable-5-2": "anthropic" },
 			accounts: { "claude-fable-5-2": parseAccounts(rows) },
 		});
+	const openrouter = (answered?: unknown[]) => ({
+		provider: "openai-compatible-openrouter",
+		kind: "apikey",
+		priority: 0,
+		host: "openrouter.ai",
+		...(answered ? { answered } : {}),
+	});
 
-	it("are 105.0.8's whatever the accounts' records say: no entry and no marker is told with them", () => {
-		const openrouter = {
-			provider: "openai-compatible-openrouter",
-			kind: "apikey",
-			priority: 0,
-			host: "openrouter.ai",
-		};
-		const before = route([account(), { ...openrouter }]);
-		expect(before).toEqual({
-			upstreams: [{ provider: "anthropic", subscription: true }],
-			fallbacks: [{ provider: "openrouter", subscription: false }],
+	it("are the entries the accounts named: those tried first, then the fallbacks", () => {
+		expect(route([row([{ entry: LOGIN_ENTRY }]), openrouter([{ entry: OPENROUTER }])])).toEqual({
+			upstreams: [LOGIN],
+			fallbacks: [KEY],
 		});
-		for (const records of [
-			[[{ entry: LOGIN_ENTRY }], [{ entry: OPENROUTER }]],
-			[[], [{ entry: null }]],
-		] as unknown[][][]) {
-			expect(route([account(records[0]), { ...openrouter, answered: records[1] }])).toEqual(before);
-		}
-		const elsewhere = {
-			provider: "openai-compatible-x",
-			kind: "apikey",
-			priority: 0,
-			host: "relay.example.test",
-			answered: [{ entry: OPENROUTER }],
-		};
-		expect(route([elsewhere])).toEqual({ upstreams: [] });
+	});
+
+	it("never from a credential, a host or an owner: an account that named nothing makes the route unknown", () => {
+		expect(route([row(), openrouter()])).toEqual({ upstreams: [] });
+		expect(route([row([]), openrouter([{ entry: OPENROUTER }])])).toEqual({ upstreams: [], fallbacks: [KEY] });
+		// No account listed (plain CLIProxyAPI): nothing, whatever the owner.
+		expect(routeOf("claude-fable-5-2", { owners: { "claude-fable-5-2": "anthropic" }, accounts: {} })).toEqual({
+			upstreams: [],
+		});
+	});
+
+	it("the entry the gateway expects for an account (D2), where its answers named none", () => {
+		expect(route([row([], { expected: LOGIN_ENTRY })])).toEqual({ upstreams: [LOGIN] });
 	});
 });
 
 describe("the read an answer brings", () => {
-	const sources = (figures: Record<string, unknown>): ListedSources => ({
+	const sources = (entries: string[]): ListedSources => ({
 		owners: new Map(),
-		accounts: new Map([["claude-fable-5-2", [{ provider: "x", kind: "apikey", priority: 0 }]]]),
-		figures: parseFigures(held(figures)),
+		accounts: new Map([
+			[
+				"claude-fable-5-2",
+				[{ provider: "x", kind: "apikey", priority: 0, ...(entries.length > 0 ? { answered: entries } : {}) }],
+			],
+		]),
 		answers: true,
 		read: true,
 	});
 	const failedRead = (): ListedSources => ({ owners: new Map(), accounts: new Map() });
 	const settle = () => new Promise((resolve) => setTimeout(resolve, 10));
 
-	it("is one read for an entry the figures lack, never one per answer", async () => {
-		const reader = vi.fn(async (..._args: Parameters<SourcesReader>) => sources({}));
+	it("is one read for an entry the list names for no account, never one per answer", async () => {
+		const reader = vi.fn(async (..._args: Parameters<SourcesReader>) => sources([]));
 		const gateway = new GatewayList(reader, () => ({ plainModelsUrl: "http://gw/v1/models", apiKey: "k" }));
 		await gateway.read("http://gw/v1/models", "k");
-		expect(gateway.supports).toBe(true);
+		expect(gateway.namesEntries).toBe(true);
 		reader.mockClear();
+		reader.mockResolvedValue(sources([OPENROUTER]));
 		gateway.noteAnswer(OPENROUTER);
 		gateway.noteAnswer(OPENROUTER);
 		await vi.waitFor(() => expect(reader).toHaveBeenCalledTimes(1));
-		expect(reader.mock.calls[0]?.[4]).toBe(true);
-		// Held: nothing to read.
-		reader.mockResolvedValue(sources({ [OPENROUTER]: entry() }));
-		await gateway.read("http://gw/v1/models", "k", undefined, undefined, false);
+		await settle();
+		// Named by the list: nothing to read.
 		reader.mockClear();
+		gateway.forgetReads();
 		gateway.noteAnswer(OPENROUTER);
 		await settle();
 		expect(reader).not.toHaveBeenCalled();
-		expect(gateway.figures()?.entries[OPENROUTER]).toBeDefined();
 	});
 
-	// The review's two cases (2026-11-27): the read an answer brought failed; the list could not be read at the start.
 	it("a read that failed is not remembered as done: the next answer naming the entry reads again", async () => {
-		const reader = vi.fn(async (..._args: Parameters<SourcesReader>) => sources({}));
+		const reader = vi.fn(async (..._args: Parameters<SourcesReader>) => sources([]));
 		const gateway = new GatewayList(reader, () => ({ plainModelsUrl: "http://gw/v1/models", apiKey: "k" }));
 		await gateway.read("http://gw/v1/models", "k");
 		reader.mockClear();
 		reader.mockResolvedValueOnce(failedRead());
 		gateway.noteAnswer("openrouter/x");
 		await settle();
-		reader.mockResolvedValue(sources({ "openrouter/x": entry() }));
+		reader.mockResolvedValue(sources(["openrouter/x"]));
 		for (let i = 0; i < 4; i++) {
 			gateway.noteAnswer("openrouter/x");
 			await settle();
@@ -223,31 +193,28 @@ describe("the read an answer brings", () => {
 		expect(reader).toHaveBeenCalledTimes(2);
 	});
 
-	it("a list that could not be read at the start: an answer that names an entry brings the read, with the figures", async () => {
-		const reader = vi.fn(async (..._args: Parameters<SourcesReader>) => failedRead());
+	it("tells whoever listens what the read said: the models are then registered again for the new entries", async () => {
+		const reader = vi.fn(async (..._args: Parameters<SourcesReader>) => sources([]));
 		const gateway = new GatewayList(reader, () => ({ plainModelsUrl: "http://gw/v1/models", apiKey: "k" }));
+		const heard: string[][] = [];
+		gateway.onChange((listed) => heard.push([...entriesNamed(listed)]));
 		await gateway.read("http://gw/v1/models", "k");
-		expect(gateway.supports).toBeUndefined();
-		reader.mockClear();
-		reader.mockResolvedValue(sources({ "openai/gpt-6.1-sol": entry() }));
-		for (let i = 0; i < 4; i++) gateway.noteAnswer("openai/gpt-6.1-sol");
-		await settle();
-		expect(reader).toHaveBeenCalledTimes(1);
-		expect(reader.mock.calls[0]?.[4]).toBe(true);
-		expect(gateway.figures()?.entries["openai/gpt-6.1-sol"]).toBeDefined();
+		reader.mockResolvedValue(sources([LOGIN_ENTRY]));
+		gateway.noteAnswer(LOGIN_ENTRY);
+		await vi.waitFor(() => expect(heard).toEqual([[], [LOGIN_ENTRY]]));
 	});
 
-	it("nothing from a gateway whose answers name no entry", async () => {
+	it("a gateway whose list names no entry is not known to name entries", async () => {
 		const reader = vi.fn(
 			async (): Promise<ListedSources> => ({ owners: new Map(), accounts: new Map(), read: true }),
 		);
 		const gateway = new GatewayList(reader, () => ({ plainModelsUrl: "http://gw/v1/models", apiKey: "k" }));
 		await gateway.read("http://gw/v1/models", "k");
-		expect(gateway.supports).toBe(false);
+		expect(gateway.namesEntries).toBe(false);
 	});
 });
 
-describe("the events, from a gateway with figures", () => {
+describe("the events", () => {
 	/** pi as the tests of upstreams.test.ts stand it in: each call is a request of its own, with its own callbacks. */
 	function fakePi() {
 		const registered = new Map<string, (event: unknown, ctx: unknown) => unknown>();
@@ -287,33 +254,40 @@ describe("the events, from a gateway with figures", () => {
 		return { pi, listeners, emitted, respond, created };
 	}
 
-	const routes: ModelAccounts = routesOfSources({
+	const listed = (loginPriority: number, loginEntries: string[], keyEntries: string[]): ListedSources => ({
 		owners: new Map([["claude-fable-5-2", "anthropic"]]),
 		accounts: new Map([
 			[
 				"claude-fable-5-2",
 				[
-					{ provider: "claude", kind: "oauth", priority: 5 },
-					{ provider: "openai-compatible-openrouter", kind: "apikey", priority: 0, host: "openrouter.ai" },
+					{ provider: "claude", kind: "oauth", priority: loginPriority, answered: loginEntries },
+					{
+						provider: "openai-compatible-openrouter",
+						kind: "apikey",
+						priority: 1,
+						host: "openrouter.ai",
+						answered: keyEntries,
+					},
 				],
 			],
 		]),
-		figures: parseFigures(held({ [OPENROUTER]: entry() })),
 		answers: true,
 		read: true,
 	});
 
-	async function announcer(supports: boolean | undefined) {
+	async function announcer(
+		namesEntries: boolean | undefined,
+		routes: ModelAccounts = routesOfSources(listed(5, [LOGIN_ENTRY], [OPENROUTER])),
+	) {
 		const fake = fakePi();
 		const reader = vi.fn(async (): Promise<ListedSources> => ({ owners: new Map(), accounts: new Map() }));
 		const gateway = new GatewayList(reader, () => null);
-		gateway.supports = supports;
+		gateway.namesEntries = namesEntries;
 		const it = new UpstreamsAnnouncer(
 			fake.pi,
 			"provimux",
 			() => ({ baseUrlInput: "x", apiKey: "k" }),
 			async () => routes,
-			undefined,
 			gateway,
 		);
 		it.register();
@@ -322,21 +296,16 @@ describe("the events, from a gateway with figures", () => {
 		return fake;
 	}
 
-	it("the routes are told as before, with the figures beside them", async () => {
+	it("the routes are the named entries, with no figures and no value", async () => {
 		const { emitted } = await announcer(true);
-		const told = emitted.find(([channel]) => channel === UPSTREAMS_EVENT)?.[1] as {
-			models: Record<string, unknown>;
-			figures: { state: string; entries: Record<string, unknown> };
-		};
-		expect(told.models["claude-fable-5-2"]).toEqual({
-			upstreams: [{ provider: "anthropic", subscription: true }],
-			fallbacks: [{ provider: "openrouter", subscription: false }],
+		const told = emitted.find(([channel]) => channel === UPSTREAMS_EVENT)?.[1] as Record<string, unknown>;
+		expect(told).toEqual({
+			provider: "provimux",
+			models: { "claude-fable-5-2": { upstreams: [LOGIN], fallbacks: [KEY] } },
 		});
-		expect(told.figures.state).toBe("held");
-		expect(Object.keys(told.figures.entries)).toEqual([OPENROUTER]);
 	});
 
-	it("an answer's entry and account are told on their own, just before the answer, which is told as before", async () => {
+	it("an answer's entry and account are told on their own, just before the answer, which is told as that entry", async () => {
 		const { emitted, respond, created } = await announcer(true);
 		emitted.length = 0;
 		respond({
@@ -357,30 +326,16 @@ describe("the events, from a gateway with figures", () => {
 				ENTRY_EVENT,
 				{ provider: "provimux", model: "claude-fable-5-2", entry: OPENROUTER, account: "a.dddddddddddddddddddd" },
 			],
-			[
-				ANSWERED_EVENT,
-				{
-					provider: "provimux",
-					model: "claude-fable-5-2",
-					upstreams: [{ provider: "openrouter", subscription: false }],
-				},
-			],
+			[ANSWERED_EVENT, { provider: "provimux", model: "claude-fable-5-2", upstreams: [KEY] }],
 			[
 				ENTRY_EVENT,
 				{ provider: "provimux", model: "claude-fable-5-2", entry: LOGIN_ENTRY, account: "a.cccccccccccccccccccc" },
 			],
-			[
-				ANSWERED_EVENT,
-				{
-					provider: "provimux",
-					model: "claude-fable-5-2",
-					upstreams: [{ provider: "anthropic", subscription: true }],
-				},
-			],
+			[ANSWERED_EVENT, { provider: "provimux", model: "claude-fable-5-2", upstreams: [LOGIN] }],
 		]);
 	});
 
-	it("an answer that names its account and no entry has none; one whose entry can't be read has none", async () => {
+	it("an answer that names its account and no entry, or one that can't be read: no entry, and the answer is unknown", async () => {
 		const { emitted, respond } = await announcer(true);
 		emitted.length = 0;
 		const named = {
@@ -390,80 +345,17 @@ describe("the events, from a gateway with figures", () => {
 		};
 		respond({ ...named, "X-Provimux-Account": "a.eeeeeeeeeeeeeeeeeeee" });
 		respond({ ...named, "X-Provimux-Account": "a.eeeeeeeeeeeeeeeeeeee", "X-Provimux-Entry": "lab/%ZZ" });
-		expect(emitted.filter(([channel]) => channel === ENTRY_EVENT).map(([, data]) => data)).toEqual([
-			{ provider: "provimux", model: "claude-fable-5-2", entry: null, account: "a.eeeeeeeeeeeeeeeeeeee" },
-			{ provider: "provimux", model: "claude-fable-5-2", entry: null, account: "a.eeeeeeeeeeeeeeeeeeee" },
+		const none = { provider: "provimux", model: "claude-fable-5-2", entry: null, account: "a.eeeeeeeeeeeeeeeeeeee" };
+		const unknown = { provider: "provimux", model: "claude-fable-5-2", upstreams: [] };
+		expect(emitted).toEqual([
+			[ENTRY_EVENT, none],
+			[ANSWERED_EVENT, unknown],
+			[ENTRY_EVENT, none],
+			[ANSWERED_EVENT, unknown],
 		]);
 	});
 
-	// The review's case (2026-11-27): while Pi is open, the operator puts an API key above the login on the gateway; an
-	// answer then names an entry the figures held lack. The read it brings hands on its figures only: the routes are
-	// those last told, as 105.0.8 tells them, until the next /provimux-refresh.
-	it("a read an answer brings tells its figures with the routes last told, unchanged; nothing where they are the same", async () => {
-		const fake = fakePi();
-		const listed = (login: number, figures: Record<string, unknown>): ListedSources => ({
-			owners: new Map([["claude-fable-5-2", "anthropic"]]),
-			accounts: new Map([
-				[
-					"claude-fable-5-2",
-					[
-						{ provider: "claude", kind: "oauth", priority: login },
-						{ provider: "openai-compatible-openrouter", kind: "apikey", priority: 1, host: "openrouter.ai" },
-					],
-				],
-			]),
-			figures: parseFigures(held(figures)),
-			answers: true,
-			read: true,
-		});
-		const reader = vi.fn(async (..._args: Parameters<SourcesReader>) => listed(5, { [LOGIN_ENTRY]: entry() }));
-		const gateway = new GatewayList(reader, () => ({ plainModelsUrl: "http://gw/v1/models", apiKey: "k" }));
-		const announcer = new UpstreamsAnnouncer(
-			fake.pi,
-			"provimux",
-			() => ({ baseUrlInput: "x", apiKey: "k" }),
-			async () => routesOfSources(await gateway.read("http://gw/v1/models", "k")),
-			undefined,
-			gateway,
-		);
-		announcer.register();
-		fake.listeners.get(REQUEST_EVENT)!({});
-		await announcer.announce();
-		const told = () => fake.emitted.filter(([channel]) => channel === UPSTREAMS_EVENT).map(([, data]) => data);
-		const first = told()[0] as { models: Record<string, unknown>; figures: { entries: Record<string, unknown> } };
-		expect(first.models["claude-fable-5-2"]).toEqual({
-			upstreams: [{ provider: "anthropic", subscription: true }],
-			fallbacks: [{ provider: "openrouter", subscription: false }],
-		});
-		// The API key now first on the gateway, and its entry new.
-		reader.mockResolvedValue(listed(0, { [LOGIN_ENTRY]: entry(), [OPENROUTER]: entry() }));
-		fake.respond({
-			"X-CPA-AUTH-KIND": "apikey",
-			"X-CPA-AUTH-PROVIDER": "openai-compatible-openrouter",
-			"X-CPA-AUTH-HOST": "openrouter.ai",
-			"X-Provimux-Account": "a.dddddddddddddddddddd",
-			"X-Provimux-Entry": OPENROUTER,
-		});
-		await vi.waitFor(() => expect(told()).toHaveLength(2));
-		const second = told()[1] as typeof first;
-		expect(second.models).toEqual(first.models);
-		expect(Object.keys(second.figures.entries).sort()).toEqual([LOGIN_ENTRY, OPENROUTER].sort());
-		// A read whose figures are those told says nothing.
-		gateway.forgetReads();
-		reader.mockResolvedValue(listed(0, { [LOGIN_ENTRY]: entry(), [OPENROUTER]: entry() }));
-		await gateway.read("http://gw/v1/models", "k");
-		await new Promise((resolve) => setTimeout(resolve, 10));
-		expect(told()).toHaveLength(2);
-		// /provimux-refresh reads the routes again, as 105.0.8 does.
-		await announcer.refreshed();
-		const third = told()[2] as typeof first;
-		expect(third.models["claude-fable-5-2"]).toEqual({
-			upstreams: [{ provider: "openrouter", subscription: false }],
-			fallbacks: [{ provider: "anthropic", subscription: true }],
-		});
-	});
-
-	it("from a gateway that names the account only (8.1.7-pmx.3), only the answer is told, as before", async () => {
+	it("a gateway that names the credential and no entry (Provimux 8.1.7-pmx.3): the answer is unknown, not a guess from it", async () => {
 		const { emitted, respond } = await announcer(false);
 		emitted.length = 0;
 		respond({
@@ -472,15 +364,46 @@ describe("the events, from a gateway with figures", () => {
 			"X-CPA-AUTH-HOST": "openrouter.ai",
 			"X-Provimux-Account": "a.dddddddddddddddddddd",
 		});
-		expect(emitted).toEqual([
-			[
-				ANSWERED_EVENT,
-				{
-					provider: "provimux",
-					model: "claude-fable-5-2",
-					upstreams: [{ provider: "openrouter", subscription: false }],
-				},
-			],
-		]);
+		expect(emitted).toEqual([[ANSWERED_EVENT, { provider: "provimux", model: "claude-fable-5-2", upstreams: [] }]]);
+	});
+
+	// While Pi is open the operator puts an API key above the login on the gateway; an answer names an entry the list
+	// held names for no account. The read it brings tells the routes again, as they now are; one that changes nothing
+	// says nothing.
+	it("a read an answer brings tells the routes again where they changed; nothing where they are the same", async () => {
+		const fake = fakePi();
+		const reader = vi.fn(async (..._args: Parameters<SourcesReader>) => listed(5, [LOGIN_ENTRY], []));
+		const gateway = new GatewayList(reader, () => ({ plainModelsUrl: "http://gw/v1/models", apiKey: "k" }));
+		const announcer = new UpstreamsAnnouncer(
+			fake.pi,
+			"provimux",
+			() => ({ baseUrlInput: "x", apiKey: "k" }),
+			async () => routesOfSources(await gateway.read("http://gw/v1/models", "k")),
+			gateway,
+		);
+		announcer.register();
+		fake.listeners.get(REQUEST_EVENT)!({});
+		await announcer.announce();
+		const told = () =>
+			fake.emitted
+				.filter(([channel]) => channel === UPSTREAMS_EVENT)
+				.map(([, data]) => (data as { models: Record<string, unknown> }).models["claude-fable-5-2"]);
+		expect(told()).toEqual([{ upstreams: [LOGIN] }]);
+		// The API key now first on the gateway, and its entry new.
+		reader.mockResolvedValue(listed(0, [LOGIN_ENTRY], [OPENROUTER]));
+		fake.respond({
+			"X-CPA-AUTH-KIND": "apikey",
+			"X-CPA-AUTH-PROVIDER": "openai-compatible-openrouter",
+			"X-CPA-AUTH-HOST": "openrouter.ai",
+			"X-Provimux-Account": "a.dddddddddddddddddddd",
+			"X-Provimux-Entry": OPENROUTER,
+		});
+		await vi.waitFor(() => expect(told()).toHaveLength(2));
+		expect(told()[1]).toEqual({ upstreams: [KEY], fallbacks: [LOGIN] });
+		// A read whose routes are those told says nothing.
+		gateway.forgetReads();
+		await gateway.read("http://gw/v1/models", "k");
+		await new Promise((resolve) => setTimeout(resolve, 10));
+		expect(told()).toHaveLength(2);
 	});
 });

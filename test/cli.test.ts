@@ -21,7 +21,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { gunzipSync, zstdDecompressSync } from "node:zlib";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { PRICES_CACHE_SCHEMA, pricesCachePath } from "../extensions/prices.ts";
+import { DATA_CACHE_SCHEMA, dataCachePath } from "../extensions/providers-dev.ts";
 import { FellBack as FELL_BACK } from "./session-route-contract.ts";
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
@@ -198,9 +198,13 @@ function modelsBody(url: URL) {
 			object: "model",
 			owned_by: m.owner,
 			accounts: [
-				m.provider
-					? { provider: m.provider, kind: "oauth", priority: 0 }
-					: { provider: "openai-compatibility", kind: "apikey", host: m.host, priority: 0 },
+				{
+					...(m.provider
+						? { provider: m.provider, kind: "oauth", priority: 0 }
+						: { provider: "openai-compatibility", kind: "apikey", host: m.host, priority: 0 }),
+					// The providers.dev entry its answers named: the model's values are read for it.
+					answered: [{ entry: `fixture/${m.slug}`, on: "2026-12-01" }],
+				},
 			],
 		})),
 	};
@@ -455,12 +459,6 @@ beforeEach(() => {
 		join(agentDir, "provimux.json"),
 		JSON.stringify({ baseUrl: origin, apiKey: "fixture-only", apiKeyFor: origin, claudeMessages: "auto" }),
 	);
-	// providers.dev's prices, fresh on disk (none): an online pi has no reason to ask providers.dev.
-	mkdirSync(join(agentDir, "tmp"), { recursive: true });
-	writeFileSync(
-		pricesCachePath(agentDir),
-		JSON.stringify({ schema: PRICES_CACHE_SCHEMA, timestamp: Date.now(), records: {} }),
-	);
 	models = MODELS.map((m) => ({ ...m, levels: [...m.levels] }));
 	requests = [];
 	atA = [];
@@ -485,6 +483,54 @@ interface Run {
 	refused: string[];
 }
 
+/**
+ * providers.dev's answers for the fixture's entries (`fixture/<slug>`), fresh on disk as the extension keeps them: an
+ * online Pi has no reason to ask providers.dev. Each entry: a window of 160,000, an output limit of 2,000, no price, and
+ * the fixture's levels as its listing's.
+ */
+function writeProvidersDev(): void {
+	const summary = (m: FixtureModel) => ({
+		ref: `fixture/${m.slug}`,
+		provider: "fixture",
+		model: m.slug,
+		access: "api",
+		price_from: null,
+		pricing: { billing: "unknown" },
+		price_at_publication: { rates: [], next_change: null },
+		safe: {
+			input_window: { value: 160_000 },
+			max_output: { value: 2000 },
+			cache_short: { value: null },
+			cache_long: { value: null },
+			price: { source: null, sources: [] },
+		},
+		cache_lifetime: { lifetimes: [] },
+		request_controls: { items: [] },
+		pi: null,
+	});
+	const listing = {
+		provider: "fixture",
+		models: models.map((m) => ({
+			id: m.slug,
+			entry: { provider: "fixture", model: m.slug },
+			context_window: null,
+			max_input: null,
+			max_output: null,
+			input_modalities: ["text"],
+			reasoning: { supported: m.levels.length > 0, levels: m.levels },
+		})),
+	};
+	mkdirSync(join(agentDir, "tmp"), { recursive: true });
+	writeFileSync(
+		dataCachePath(agentDir),
+		JSON.stringify({
+			schema: DATA_CACHE_SCHEMA,
+			meta: { dataset_version: "fixture", generated_at: "2026-12-01T00:00:00.000Z" },
+			providers: { fixture: { fetchedAt: Date.now(), summaries: models.map(summary), listing } },
+		}),
+	);
+}
+
 /** One pi CLI run, with this extension and the observer, in the test's agent directory and home. */
 async function pi(
 	args: string[],
@@ -495,6 +541,7 @@ async function pi(
 		rpc?: Array<Record<string, unknown>>;
 	} = {},
 ): Promise<Run> {
+	writeProvidersDev();
 	const label = `run${Math.random().toString(36).slice(2, 8)}`;
 	run = { events: join(root, `${label}.events`), released: join(root, `${label}.released`) };
 	const refusedFile = join(root, `${label}.refused`);

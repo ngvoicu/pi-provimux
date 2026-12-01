@@ -33,6 +33,7 @@ import providerExtension from "../extensions/index.ts";
 import { MODELS_CACHE_FILE_NAME, resolveMappedModels } from "../extensions/lib.ts";
 import type { Account } from "../extensions/sources.ts";
 import { ANSWERED_EVENT, REQUEST_EVENT, UPSTREAMS_EVENT } from "../extensions/upstreams.ts";
+import { exampleDataset, providersDevAnswer, withEntry as withExampleEntry } from "./providers-dev-fixture.ts";
 import { acceptWebSocket } from "./websocket-fixture.ts";
 
 const PROVIDER = "provimux";
@@ -70,6 +71,33 @@ interface Held {
 	sendFirst: () => void;
 	/** What is left of the answer. */
 	sendBody: () => void;
+}
+
+/**
+ * The providers.dev entry the fixture proxy names with each credential it names (`X-Provimux-Entry`,
+ * `provimux_entry`), as Provimux does; a credential it has no entry for: none.
+ */
+function entryOf(kind: unknown, provider: unknown, host?: unknown): string | undefined {
+	const named = `${String(kind)} ${String(provider).toLowerCase()}`;
+	if (named === "oauth claude") return "claude-subscription/claude-opus-5-5";
+	if (named === "apikey claude") return "anthropic/claude-opus-5-5";
+	if (named === "oauth codex") return "openai-codex/gpt-6.1-sol";
+	if (named === "apikey codex") return "openai/gpt-6.1-sol";
+	if (named === "oauth devin") return "devin/gpt-6.1-sol";
+	if (named === "apikey openai-compatible-openrouter" && host === "openrouter.ai")
+		return "openrouter/openai/gpt-6.1-sol";
+	return undefined;
+}
+/** Headers that name a credential, with its entry. */
+function withEntry(headers: Record<string, string> | undefined): Record<string, string> {
+	const entry =
+		headers && entryOf(headers["X-CPA-AUTH-KIND"], headers["X-CPA-AUTH-PROVIDER"], headers["X-CPA-AUTH-HOST"]);
+	return { ...headers, ...(entry && !headers?.["X-Provimux-Entry"] ? { "X-Provimux-Entry": entry } : {}) };
+}
+/** Fields of a response.created that name a credential, with its entry. */
+function createdWithEntry(created: Record<string, unknown>): Record<string, unknown> {
+	const entry = entryOf(created.cpa_auth_kind, created.cpa_auth_provider, created.cpa_auth_host);
+	return { ...created, ...(entry && created.provimux_entry === undefined ? { provimux_entry: entry } : {}) };
 }
 
 const login = (provider: string) => ({ "X-CPA-AUTH-KIND": "oauth", "X-CPA-AUTH-PROVIDER": provider });
@@ -111,17 +139,25 @@ const attempt = (id: string) => {
 const immediate = new Set<string>();
 
 /** The credentials the proxy lists for its models, as an install configured them; "plain": it lists none. */
-type Listing = { claude: Account[]; codex: Account[] } | "plain";
+type Listing = { claude: unknown[]; codex: unknown[] } | "plain";
+const named = (entry: string) => ({ answered: [{ entry, on: "2026-12-01" }] });
 const DEFAULT_LISTING = {
 	claude: [
-		{ provider: "claude", kind: "oauth", priority: 0 },
-		{ provider: "claude", kind: "apikey", priority: 0 },
+		{ provider: "claude", kind: "oauth", priority: 0, ...named("claude-subscription/claude-opus-5-5") },
+		{ provider: "claude", kind: "apikey", priority: 0, ...named("anthropic/claude-opus-5-5") },
 	],
 	codex: [
-		{ provider: "codex", kind: "oauth", priority: 0 },
-		{ provider: "codex", kind: "apikey", priority: 0 },
+		{ provider: "codex", kind: "oauth", priority: 0, ...named("openai-codex/gpt-6.1-sol") },
+		{ provider: "codex", kind: "apikey", priority: 0, ...named("openai/gpt-6.1-sol") },
 	],
 };
+/** providers.dev's answers for the entries the fixture names: each with acme/acme-large's values (an output limit). */
+const PROVIDERS_DEV = [
+	"claude-subscription/claude-opus-5-5",
+	"anthropic/claude-opus-5-5",
+	"openai-codex/gpt-6.1-sol",
+	"openai/gpt-6.1-sol",
+].reduce((data, ref) => withExampleEntry(data, ref), exampleDataset());
 let listing: Listing = DEFAULT_LISTING;
 
 function claudeFrames(id: string) {
@@ -222,7 +258,7 @@ function serveHttp(req: IncomingMessage, res: ServerResponse) {
 					return;
 				}
 				res.writeHead(200, { "content-type": "application/json" });
-				const accounts = (list: Account[]) => (listing === "plain" ? {} : { accounts: list });
+				const accounts = (list: unknown[]) => (listing === "plain" ? {} : { accounts: list });
 				const { claude, codex } = listing === "plain" ? DEFAULT_LISTING : listing;
 				res.end(
 					JSON.stringify({
@@ -242,7 +278,7 @@ function serveHttp(req: IncomingMessage, res: ServerResponse) {
 			res.writeHead(200, { "content-type": "application/json" });
 			if (url.searchParams.get("include") === "accounts") {
 				// A plain CLIProxyAPI does not know the parameter: its plain list, with no credentials.
-				const accounts = (list: Account[]) => (listing === "plain" ? {} : { accounts: list });
+				const accounts = (list: unknown[]) => (listing === "plain" ? {} : { accounts: list });
 				const { claude, codex } = listing === "plain" ? DEFAULT_LISTING : listing;
 				res.end(
 					JSON.stringify({
@@ -285,7 +321,7 @@ function serveHttp(req: IncomingMessage, res: ServerResponse) {
 			res.writeHead(id === "refused" ? 400 : 429, {
 				"content-type": "application/json",
 				...(id === "refused" ? {} : { "retry-after-ms": "1" }),
-				...login("devin"),
+				...withEntry(login("devin")),
 			});
 			res.end(JSON.stringify({ error: { message: `fixture: ${id}` } }));
 			return;
@@ -314,7 +350,7 @@ function serveHttp(req: IncomingMessage, res: ServerResponse) {
 					"content-type": "text/event-stream",
 					"cache-control": "no-cache",
 					"x-fixture-request": id,
-					...plan.headers,
+					...withEntry(plan.headers),
 				});
 				res.flushHeaders();
 			},
@@ -350,6 +386,7 @@ beforeAll(async () => {
 						response,
 						cpa_auth_kind: "oauth",
 						cpa_auth_provider: "devin",
+						provimux_entry: "devin/gpt-6.1-sol",
 					}),
 				);
 				send(
@@ -365,7 +402,7 @@ beforeAll(async () => {
 				return;
 			}
 			const plan = plans.get(id);
-			const frames = codexFrames(id, plan?.created ?? {});
+			const frames = codexFrames(id, createdWithEntry(plan?.created ?? {}));
 			hold({
 				id,
 				kind: "codex-ws",
@@ -502,12 +539,12 @@ async function startPi(options: StartOptions = {}): Promise<Harness> {
 				providers: { [PROVIDER]: { modelOverrides: { [CLAUDE]: { promptCache: { short: 11 } } } } },
 			}),
 		);
-	// Nothing leaves the machine: providers.dev answers empty, the owner's proxy is never reached.
+	// Nothing leaves the machine: providers.dev answers from the fixture, the owner's proxy is never reached.
 	globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
 		const url = new URL(input instanceof Request ? input.url : String(input));
 		if (FORBIDDEN_PORTS.has(url.port)) throw new Error(`refused: ${url.href}`);
 		if (url.hostname === "providers.dev")
-			return new Response("{}", { headers: { "content-type": "application/json" } });
+			return providersDevAnswer(PROVIDERS_DEV, url.href) ?? Response.json({}, { status: 404 });
 		if (url.hostname !== "127.0.0.1") throw new Error(`refused: ${url.href}`);
 		return realFetch(input, init);
 	}) as typeof fetch;
@@ -675,10 +712,16 @@ const context = (marker: string): Context => ({
 });
 
 const report = (model: string, upstreams: unknown[]) => ({ provider: PROVIDER, model, upstreams });
-const CLAUDE_LOGIN = { provider: "anthropic", subscription: true };
-const CLAUDE_KEY = { provider: "anthropic", subscription: false };
-const CODEX_LOGIN = { provider: "openai-codex", subscription: true };
-const OPENAI_KEY = { provider: "openai", subscription: false };
+/** What an answer is told as: the entry it named, from a login (subscription) or a key. */
+const named_ = (entry: string, subscription: boolean) => {
+	const [provider, ...model] = entry.split("/");
+	return { provider, model: model.join("/"), subscription, entry };
+};
+const CLAUDE_LOGIN = named_("claude-subscription/claude-opus-5-5", true);
+const CLAUDE_KEY = named_("anthropic/claude-opus-5-5", false);
+const CODEX_LOGIN = named_("openai-codex/gpt-6.1-sol", true);
+const OPENAI_KEY = named_("openai/gpt-6.1-sol", false);
+const DEVIN_LOGIN = named_("devin/gpt-6.1-sol", true);
 
 /** Sends one request with the session's callbacks, as an extension's own call does; resolves with its end. */
 async function send(pi: Harness, model: Model<Api>, marker: string, extra: Partial<SimpleStreamOptions> = {}) {
@@ -1353,7 +1396,7 @@ describe("the footer only ever shows the route that produced the answer the user
 		const pi = await startPi({ copier: true, transport: "sse" });
 		try {
 			await turn(pi, CLAUDE, "copied", { headers: devinLogin() });
-			expect(pi.reports).toEqual([report(CLAUDE, [{ provider: "devin", subscription: true }])]);
+			expect(pi.reports).toEqual([report(CLAUDE, [DEVIN_LOGIN])]);
 			expect(footer(pi)).toBe("answered: Devin sub");
 			await turn(pi, GPT, "copiedgpt", { headers: openRouterKey() });
 			expect(footer(pi)).toBe("answered: OpenRouter api");
@@ -1362,8 +1405,31 @@ describe("the footer only ever shows the route that produced the answer the user
 		}
 	});
 
+	it("a model no answer named has no values; its first answer's entry brings them, by one read of the list", async () => {
+		// The accounts name nothing yet: every value of the model is unknown.
+		listing = {
+			claude: [{ provider: "claude", kind: "oauth", priority: 0 }],
+			codex: DEFAULT_LISTING.codex,
+		};
+		const pi = await startPi({ ask: false, transport: "sse" });
+		try {
+			expect(pi.model(CLAUDE)).toMatchObject({ contextWindow: 0, maxTokens: 0, cost: { input: 0 } });
+			// The server records the answer: its list now names the entry, and the answer names it.
+			listing = DEFAULT_LISTING;
+			await turn(pi, CLAUDE, "firstanswer", { headers: login("claude") });
+			// providers.dev's values for claude-subscription/claude-opus-5-5 (the fixture's acme/acme-large).
+			await until("the model registered again", () => pi.model(CLAUDE).contextWindow === 400_000);
+			expect(pi.model(CLAUDE)).toMatchObject({ maxTokens: 64_000, cost: { input: 2, output: 10 } });
+		} finally {
+			await pi.dispose();
+		}
+	});
+
 	describe("the startup model list says whether the proxy names answers", () => {
 		it("credentials listed: the very first unnamed answer is unknown, with no other extension", async () => {
+			// A read an earlier case's answer brought may still be on its way: not this case's.
+			await pause(100);
+			listHits = 0;
 			const pi = await startPi({ ask: false, transport: "sse" });
 			try {
 				const shown: Array<string | undefined> = [];
@@ -1373,8 +1439,11 @@ describe("the footer only ever shows the route that produced the answer the user
 				shown.push(footer(pi));
 				await turn(pi, CLAUDE, "third", { headers: {} });
 				shown.push(footer(pi));
-				// Only the startup list was asked for: nobody asked for the routes.
-				expect(listHits).toBe(1);
+				// The startup list, and the one read the answer naming an entry the list names for no account brought
+				// (devin/gpt-6.1-sol): nobody asked for the routes.
+				await until("the read the answer brought", () => listHits === 2);
+				await pause(50);
+				expect(listHits).toBe(2);
 				expect(pi.reports).toEqual([]);
 				expect(shown).toEqual(["answered: unknown", "answered: Devin sub", "answered: unknown"]);
 			} finally {

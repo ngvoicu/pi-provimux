@@ -4,6 +4,70 @@ To update an installed pi-provimux to any version below: `pi update --extension 
 `pi update --extension git:github.com/ngvoicu/pi-provimux` for a Git install), then `/reload` in each Pi that is open,
 or start Pi again. A bare `pi update` updates Pi itself, not this extension.
 
+## Unreleased
+
+**Every value Pi registers for a model now comes from providers.dev, as published.** That covers the price, the
+context window, the output limit, the thinking levels and the kinds of input. Each value is read for the
+providers.dev entry your server names, by providers.dev's own reading rules
+([Reading the data as a client](https://providers.dev/docs/api/#reading)). Where providers.dev has no value, the
+value is unknown, and Pi gets 0. Nothing is taken from the server's list, Pi's catalog or the model's name, and no
+default stands in.
+
+What you will see:
+
+- **Context windows are providers.dev's.** On the Codex login, `gpt-6.2-sol` goes from 500,000 to 922,000 tokens and
+  `gpt-6.2-astra` from 272,000 to 922,000, so compaction comes later. Those two are models.dev's figures, not measured
+  yet. The GPT-6 and GPT-6.1 models measured on the login at about 921,000 go there from 272,000 or 500,000.
+- **Output limits are providers.dev's.** `chat-latest` and the four healthcare models go from 16,384 to 128,000. A
+  model with no published output limit gets 0 instead of 16,384, and is not sent in Claude's format, which must send
+  one.
+- **Ultra Fast is priced as Ultra Fast,** not as Fast. On `gpt-6.1-sol` it counts 6 times the base price (Fast is 2).
+  On `gpt-6.2-*` it counts 3 times until 2027-03-01. Each tier has the price providers.dev publishes for it. A tier
+  with no published price counts 0, never the base price or the other tier's. The shown cost rises; your bill does
+  not.
+- **Cache writes are counted at the lifetime asked for.** On Claude models with the 1-hour cache, a write is 2 times
+  the input price, not 1.25.
+- **A model the server names no entry for shows $0, window 0 and no thinking levels.** That covers plain
+  CLIProxyAPI, and a model no answer has named yet. Pi's log says so once. When an answer names its entry, the models
+  are registered again with that entry's values. Models that were priced only by their name, or by an alias such as
+  `gemini-pro-agent`, lose that price.
+- **Thinking levels and kinds of input are the provider listing's.** A level providers.dev does not list, or that Pi
+  has no slot for (`ultra` on `gpt-6.2-*`, `default` on Groq's Qwen), is not offered.
+- **A subscription is counted at the reference price providers.dev publishes in its own entry.** There are no
+  guessed API twins any more.
+- **The first start after updating loads the model list from the server again.** A list saved by 105.0.12 or older
+  is not used. Offline with only such a list, no models load until Pi is online once.
+
+The details:
+
+- **Removed:** the 128,000 and 16,384 defaults. Also gone: the server's windows, output limits, levels and kinds of
+  input used as model values, and the whole price derivation of `prices.ts` (the shortest cache write, the Fast rule
+  reader, Ultra Fast priced as Fast, the dearest of several entries, the twin by name prefix, and the name lookup with
+  its aliases). Provimux's figures are no longer read, so no values are taken from them or handed on to other
+  extensions. Routes worked out from credentials, hosts, owners and Pi's catalog are gone too, and so is the match of
+  Claude models to Pi's catalog by a normalised name: the id must be exact.
+- **Added:** `extensions/reading.ts`, providers.dev's reference reader (R1 to R8) with its shapes, and
+  `extensions/providers-dev.ts`, which reads `/api/v1/entries?provider=…`, `/api/v1/listings/{provider}` and
+  `/api/v1/meta` for the providers of the named entries only. The answers are kept a day at
+  `~/.pi/agent/tmp/providers-dev-data.json`, and the copy on disk is used when providers.dev cannot be reached.
+- **`registeredValues(data, route, situation)`** (`extensions/registered.ts`) gives what pi-provimux registers for a
+  route, with no side effect. The model load uses it, and providers.dev's consistency check (`npm run check:clients`)
+  calls it.
+- **Which entry:** for each account the server lists for a model, in its order, the entries its answers named
+  (`answered`). Where an account has none, the entry the server says it expects (`expected`) counts, and what the
+  server says it adds to a request (`adds`) counts for the lifetime asked for. With several entries: the smallest
+  window and output limit, and the dearest entry's whole price.
+- **Events for other extensions** carry entries only. In `model-upstreams` and `model-upstreams:answered`, an
+  upstream is `{ provider, model, subscription?, entry }`, the entry split at its first slash. An answer with no
+  entry is `upstreams: []`, whatever credential it names. `model-upstreams` no longer carries `figures`. It is told
+  again when a list read brought by an answer changes the routes.
+- **Kept, because the server decides them:** which models exist, their ids, names and request format; which models
+  take a service tier (`service_tiers`); `supports_reasoning_effort_updates`; and the words in a model's name and in
+  the footer. Pi's compat flags, and the value Pi sends for each level of a Claude-format model, still come from Pi's
+  catalog, for a model with that exact id.
+- **Tests:** providers.dev's 25 worked examples (`test/fixtures/reading-examples.json`) run through the reader and
+  through `registeredValues`. Every test that loads models now reads providers.dev's answers from a fixture.
+
 ## 105.0.12
 
 - **Security:** the file that holds your key is now readable by you alone, and your key is sent only to the gateway

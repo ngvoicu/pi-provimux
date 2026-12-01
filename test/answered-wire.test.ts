@@ -5,8 +5,9 @@
  * each request with its own callbacks over those, as the provider's stream gives them.
  *
  * Three kinds of answer:
- * - named: Provimux names the credential (`X-CPA-AUTH-*` headers; `cpa_auth_*` on the WebSocket's response.created);
- * - named nobody: Provimux withdrew the name (plugin code took part in the bytes), so the three are absent;
+ * - named: Provimux names the credential and the providers.dev entry (`X-CPA-AUTH-*` and `X-Provimux-Entry` headers;
+ *   `cpa_auth_*` and `provimux_entry` on the WebSocket's response.created);
+ * - named nobody: Provimux withdrew the name (plugin code took part in the bytes), so they are absent;
  * - plain CLIProxyAPI, which never sends them.
  * The last two look the same on the wire. The extension tells them apart by the proxy: Provimux lists its credentials,
  * so its unnamed answer is reported as `upstreams: []`; plain CLIProxyAPI's is not reported.
@@ -29,6 +30,7 @@ import {
 	ANSWERED_EVENT,
 	answeredOptions,
 	answeredStream,
+	ENTRY_EVENT,
 	type ModelAccounts,
 	REQUEST_EVENT,
 	UpstreamsAnnouncer,
@@ -43,11 +45,18 @@ let naming: Naming = "named";
 let answerEnded = true;
 /** Which way each answer went: "sse" or "ws". */
 const served: string[] = [];
+const CLAUDE_ENTRY = "claude-subscription/claude-opus-5-5";
+const CODEX_ENTRY = "openai-codex/gpt-6.1-sol";
 const NAMED_HEADERS = {
 	"X-CPA-AUTH-KIND": "oauth",
 	"X-CPA-AUTH-PROVIDER": "claude",
+	"X-Provimux-Entry": CLAUDE_ENTRY,
 };
-const CODEX_NAMED_HEADERS = { "X-CPA-AUTH-KIND": "oauth", "X-CPA-AUTH-PROVIDER": "codex" };
+const CODEX_NAMED_HEADERS = {
+	"X-CPA-AUTH-KIND": "oauth",
+	"X-CPA-AUTH-PROVIDER": "codex",
+	"X-Provimux-Entry": CODEX_ENTRY,
+};
 /** What an inner gateway says on its own response.created, passed through in an SSE body. */
 const INNER_GATEWAY = {
 	cpa_auth_kind: "apikey",
@@ -143,7 +152,10 @@ beforeAll(async () => {
 		acceptWebSocket(req, socket, async (send) => {
 			served.push("ws");
 			answerEnded = false;
-			const created = naming === "named" ? { cpa_auth_kind: "oauth", cpa_auth_provider: "codex" } : {};
+			const created =
+				naming === "named"
+					? { cpa_auth_kind: "oauth", cpa_auth_provider: "codex", provimux_entry: CODEX_ENTRY }
+					: {};
 			const [first, ...rest] = codexFrames(created);
 			send(JSON.stringify(first));
 			await pause(40);
@@ -250,24 +262,24 @@ async function run(events: AsyncIterable<AssistantMessageEvent>) {
 	return types;
 }
 
-const claudeLogin = {
-	channel: ANSWERED_EVENT,
-	data: {
-		provider: "provimux",
-		model: "claude-opus-5-5",
-		upstreams: [{ provider: "anthropic", subscription: true }],
-	},
-	answerEnded: false,
+/** What a named answer tells: its entry, then the answer, as that entry, from a login. */
+const named = (model: string, entry: string) => {
+	const [provider, ...rest] = entry.split("/");
+	return {
+		entry: { channel: ENTRY_EVENT, data: { provider: "provimux", model, entry }, answerEnded: false },
+		answer: {
+			channel: ANSWERED_EVENT,
+			data: {
+				provider: "provimux",
+				model,
+				upstreams: [{ provider, model: rest.join("/"), subscription: true, entry }],
+			},
+			answerEnded: false,
+		},
+	};
 };
-const codexLogin = {
-	channel: ANSWERED_EVENT,
-	data: {
-		provider: "provimux",
-		model: "gpt-6.1-sol",
-		upstreams: [{ provider: "openai-codex", subscription: true }],
-	},
-	answerEnded: false,
-};
+const claudeLogin = named("claude-opus-5-5", CLAUDE_ENTRY);
+const codexLogin = named("gpt-6.1-sol", CODEX_ENTRY);
 
 describe("what answered, over the wire", () => {
 	const transports = [
@@ -306,7 +318,7 @@ describe("what answered, over the wire", () => {
 	];
 
 	for (const transport of transports) {
-		const unnamed = { ...transport.expected, data: { ...transport.expected.data, upstreams: [] } };
+		const unnamed = { ...transport.expected.answer, data: { ...transport.expected.answer.data, upstreams: [] } };
 		it(`${transport.name}: once per answer while it is out; named nobody, []; plain CLIProxyAPI, nothing`, async () => {
 			const provimux = await announcer(true);
 			const plain = await announcer(false);
@@ -324,11 +336,11 @@ describe("what answered, over the wire", () => {
 				told.push(said.splice(0));
 			}
 			expect(told).toEqual([
-				// Named: one report, from the proxy's own statement, sent before the answer ended.
-				[transport.expected],
+				// Named: its entry, then one report, from the proxy's own statement, sent before the answer ended.
+				[transport.expected.entry, transport.expected.answer],
 				// Named nobody (plugin code took part): said as `[]`, answered by what the proxy would not name.
 				[unnamed],
-				[transport.expected],
+				[transport.expected.entry, transport.expected.answer],
 				// Plain CLIProxyAPI: none of the three, quiet as before.
 				[],
 			]);
