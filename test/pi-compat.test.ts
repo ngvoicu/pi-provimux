@@ -19,6 +19,7 @@ import * as codexStream from "../extensions/codex-stream.ts";
 import providerExtension, { COMPAT_SOURCE_ID, resetCompatCoordinator } from "../extensions/index.ts";
 import { AUTH_FILE_NAME } from "../extensions/lib.ts";
 import { exampleDataset, providersDevAnswer, withServiceTiers } from "./providers-dev-fixture.ts";
+import { served } from "./provimux-fixture.ts";
 
 const PROVIMUX_ENV_NAMES = [
 	"PROVIMUX_API_KEY",
@@ -165,13 +166,14 @@ describe("pi 0.82.0 compatibility", () => {
 				if (answer) return answer;
 				if (String(input).endsWith("include=entries")) {
 					const answered = [{ entry: "openai/gpt-5.6-sol", on: "2026-12-01" }];
-					return Response.json({
-						contract: 2,
-						data: [
-							{ id: "gpt-5.6-sol", accounts: [{ provider: "codex", kind: "apikey", answered }] },
-							{ id: "custom-model" },
-						],
-					});
+					return Response.json(
+						served({
+							data: [
+								{ id: "gpt-5.6-sol", accounts: [{ provider: "codex", kind: "apikey", answered }] },
+								{ id: "custom-model" },
+							],
+						}),
+					);
 				}
 				return new Response(
 					JSON.stringify({

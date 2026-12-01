@@ -25,6 +25,7 @@ import {
 } from "../extensions/lib.ts";
 import { dataCachePath, fetchDataset } from "../extensions/providers-dev.ts";
 import { exampleDataset, providersDevAnswer, withEntry, withServiceTiers } from "./providers-dev-fixture.ts";
+import { provimuxList, served } from "./provimux-fixture.ts";
 
 const ENV_NAMES = [
 	"PI_CODING_AGENT_DIR",
@@ -448,14 +449,19 @@ describe("8. Fast pricing offline", () => {
 		const tiered = { ...codexModel("gpt-x"), service_tiers: [{ id: "priority", name: "Fast" }] };
 		const listed = {
 			data: [
-				{ id: "gpt-x", accounts: [{ provider: "codex", kind: "apikey", answered: [{ entry: "openai/gpt-x" }] }] },
+				{
+					id: "gpt-x",
+					accounts: [
+						{ provider: "codex", kind: "apikey", answered: [{ entry: "openai/gpt-x", on: "2026-12-01" }] },
+					],
+				},
 			],
 		};
 		recordFetch(
 			() => new Response(JSON.stringify({ models: [tiered] })),
 			(url) =>
 				providersDevAnswer(data, url) ??
-				(url.includes("include=entries") ? Response.json({ contract: 2, ...listed }) : undefined),
+				(url.includes("include=entries") ? Response.json(served(listed)) : undefined),
 		);
 		const online = await resolveMappedModels(agentDir, A, "sk-a", {
 			forceRefresh: true,
@@ -545,15 +551,9 @@ describe("10. prices at their published instant (R4), and providers.dev's copy o
 		return data;
 	}
 	const sol = { ...codexModel("gpt-6.2-sol"), service_tiers: [{ id: "priority" }] };
-	const listed = {
-		contract: 2,
-		data: [
-			{
-				id: "gpt-6.2-sol",
-				accounts: [{ provider: "codex", kind: "oauth", answered: [{ entry: "openai-codex/gpt-6.2-sol" }] }],
-			},
-		],
-	};
+	const listed = provimuxList([
+		{ id: "gpt-6.2-sol", accounts: [{ provider: "codex", answered: ["openai-codex/gpt-6.2-sol"] }] },
+	]);
 	const serve = (data: ReturnType<typeof dated>) =>
 		recordFetch(
 			() => new Response(JSON.stringify({ models: [sol] })),

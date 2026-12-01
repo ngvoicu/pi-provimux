@@ -18,6 +18,7 @@ import {
 } from "../extensions/lib.ts";
 import type { RegisteredValues } from "../extensions/registered.ts";
 import { exampleDataset, providersDevAnswer, withEntry } from "./providers-dev-fixture.ts";
+import { served } from "./provimux-fixture.ts";
 
 const CATALOG = buildClaudeFormatCatalog([
 	{
@@ -204,13 +205,18 @@ describe("loadMappedModels with claudeMessages", () => {
 					{ provider: "x", kind: "apikey", answered: [{ entry, on: "2027-01-09" }] },
 				];
 				return new Response(
-					JSON.stringify({
-						contract: 2,
-						data: [
-							{ id: "claude-opus-5-5", owned_by: "anthropic", accounts: account("anthropic/claude-opus-5-5") },
-							{ id: "gpt-6.1-sol", owned_by: "openai", accounts: account("openai/gpt-6.1-sol") },
-						],
-					}),
+					JSON.stringify(
+						served({
+							data: [
+								{
+									id: "claude-opus-5-5",
+									owned_by: "anthropic",
+									accounts: account("anthropic/claude-opus-5-5"),
+								},
+								{ id: "gpt-6.1-sol", owned_by: "openai", accounts: account("openai/gpt-6.1-sol") },
+							],
+						}),
+					),
 				);
 			}
 			return new Response("{}");

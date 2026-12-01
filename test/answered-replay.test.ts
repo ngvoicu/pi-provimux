@@ -32,6 +32,7 @@ import providerExtension from "../extensions/index.ts";
 import { MODELS_CACHE_FILE_NAME, resolveMappedModels } from "../extensions/lib.ts";
 import type { Account } from "../extensions/sources.ts";
 import { ANSWERED_EVENT, ENTRY_EVENT, REQUEST_EVENT, UPSTREAMS_EVENT } from "../extensions/upstreams.ts";
+import { served } from "./provimux-fixture.ts";
 import { acceptWebSocket } from "./websocket-fixture.ts";
 
 const PROVIDER = "provimux";
@@ -223,16 +224,19 @@ function serveHttp(req: IncomingMessage, res: ServerResponse) {
 				const accounts = (list: Account[]) => (listing === "plain" ? {} : { accounts: list });
 				const { claude, codex } = listing === "plain" ? DEFAULT_LISTING : listing;
 				res.end(
-					JSON.stringify({
-						object: "list",
-						// Provimux's contract 2 (include=entries).
-						...(include === "entries" ? { contract: 2 } : {}),
-						data: [
-							{ id: CLAUDE, object: "model", owned_by: "anthropic", ...accounts(claude) },
-							{ id: GPT, object: "model", owned_by: "openai", ...accounts(codex) },
-							{ id: GPT_HELPER, object: "model", owned_by: "openai", ...accounts(codex) },
-						],
-					}),
+					JSON.stringify(
+						// Provimux's contract 2 (include=entries), or its accounts list.
+						served(
+							{
+								data: [
+									{ id: CLAUDE, owned_by: "anthropic", ...accounts(claude) },
+									{ id: GPT, owned_by: "openai", ...accounts(codex) },
+									{ id: GPT_HELPER, owned_by: "openai", ...accounts(codex) },
+								],
+							},
+							include === "entries" ? "entries" : "accounts",
+						),
+					),
 				);
 				_accountsAnswered++;
 			})();

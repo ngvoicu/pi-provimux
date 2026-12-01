@@ -1,9 +1,11 @@
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { fetchModelSources, loadMappedModels, toPiModel } from "../extensions/lib.ts";
+import { gatewayRoute } from "../extensions/registered.ts";
 import { type Account, parseAccounts, sourceLabel } from "../extensions/sources.ts";
+import { includeOf, provimuxList } from "./provimux-fixture.ts";
 
 const login = (provider: string, priority = 0): Account => ({ provider, kind: "oauth", priority });
 const key = (provider: string, priority = 0, host?: string): Account => ({
@@ -195,5 +197,98 @@ describe("fetchModelSources", () => {
 		const sources = await fetchModelSources("http://cpa/v1/models", "key");
 		expect(sources.owners.size).toBe(0);
 		expect(sources.accounts.size).toBe(0);
+	});
+});
+
+describe("Provimux's contract 2, as it is landed (prices-and-cache.md 5.2)", () => {
+	const example = JSON.parse(
+		readFileSync(new URL("./fixtures/provimux-contract-2.json", import.meta.url), "utf8"),
+	) as ReturnType<typeof provimuxList>;
+
+	it("reads the design's own example: the entries named, the entry expected and what is added, per account", async () => {
+		const asked: string[] = [];
+		vi.stubGlobal("fetch", async (input: unknown) => {
+			asked.push(String(input));
+			return Response.json(example);
+		});
+		const sources = await fetchModelSources("http://gw/v1/models", "k");
+		expect(asked).toEqual(["http://gw/v1/models?include=entries"]);
+		expect(sources.contract).toBe(2);
+		const accounts = sources.accounts.get("opus")!;
+		expect(accounts).toEqual([
+			{
+				provider: "claude",
+				kind: "oauth",
+				priority: 5,
+				account: "a.jvwtubr4vdp5dfnhj7jm",
+				answered: ["claude-subscription/claude-opus-5-5"],
+				expected: "claude-subscription/claude-opus-5-5",
+				adds: { "cache.retention": "1h" },
+			},
+			{ provider: "devin", kind: "oauth", priority: 1, account: "a.vymubsbmffkad6cmardq" },
+		]);
+		// The route the reader gets: the login named and expected, with the hour it adds; Devin's login names nothing
+		// (expected null: its variant is chosen per request), a candidate of which nothing is known (R8).
+		expect(gatewayRoute("opus", accounts)).toEqual({
+			kind: "provimux",
+			model: "opus",
+			accounts: [
+				{
+					access: "login",
+					answered: ["claude-subscription/claude-opus-5-5"],
+					expected: "claude-subscription/claude-opus-5-5",
+					adds: { "cache.retention": "1h" },
+				},
+				{ access: "login", answered: [], expected: null, adds: {} },
+			],
+		});
+	});
+
+	it("the test fixture serves that shape: every marked row with answered, expected and adds; none on include=accounts", () => {
+		const list = provimuxList([
+			{
+				id: "opus",
+				owned_by: "anthropic",
+				accounts: [
+					{
+						provider: "claude",
+						answered: ["claude-subscription/claude-opus-5-5"],
+						adds: { "cache.retention": "1h" },
+					},
+					{ provider: "devin" },
+					{ provider: "claude", account: null },
+				],
+			},
+		]);
+		expect(Object.keys(list)).toEqual(["object", "contract", "data"]);
+		const [login, devin, unmarked] = list.data[0]!.accounts as Array<Record<string, unknown>>;
+		expect(Object.keys(login!).sort()).toEqual(Object.keys(example.data[0]!.accounts[0]!).sort());
+		expect(login!.account).toMatch(/^[as]\.[a-z2-7]{20}$/);
+		expect(login!.answered).toEqual([{ entry: "claude-subscription/claude-opus-5-5", on: "2026-12-01" }]);
+		expect(devin).toMatchObject({ answered: [], expected: null, adds: {} });
+		expect(unmarked).toEqual({ provider: "claude", kind: "oauth", priority: 0 });
+		const accountsOnly = provimuxList([{ id: "opus", accounts: [{ provider: "claude" }] }], "accounts");
+		expect(accountsOnly).not.toHaveProperty("contract");
+		expect(accountsOnly.data[0]!.accounts[0]).not.toHaveProperty("expected");
+		expect(accountsOnly.data[0]!.accounts[0]).not.toHaveProperty("adds");
+		expect(includeOf("http://gw/v1/models?include=Accounts,ENTRIES")).toBe("entries");
+	});
+
+	it("an answer to include=entries that is not contract 2 is not read for expected or adds: include=accounts is asked", async () => {
+		const asked: string[] = [];
+		vi.stubGlobal("fetch", async (input: unknown) => {
+			const url = String(input);
+			asked.push(url);
+			// An older Provimux ignores the value it does not know and answers its plain list.
+			if (includeOf(url) === "entries") return Response.json({ object: "list", data: [{ id: "opus" }] });
+			return Response.json(
+				provimuxList([{ id: "opus", accounts: [{ provider: "claude", answered: ["anthropic/x"] }] }], "accounts"),
+			);
+		});
+		const sources = await fetchModelSources("http://gw/v1/models", "k");
+		expect(asked).toEqual(["http://gw/v1/models?include=entries", "http://gw/v1/models?include=accounts"]);
+		expect(sources.contract).toBeUndefined();
+		expect(sources.accounts.get("opus")?.[0]).toMatchObject({ answered: ["anthropic/x"] });
+		expect(sources.accounts.get("opus")?.[0]).not.toHaveProperty("expected");
 	});
 });

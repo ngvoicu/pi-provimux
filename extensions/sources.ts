@@ -35,7 +35,7 @@ export function own<T>(table: Readonly<Record<string, T>>, key: string): T | und
 const isRecord = (value: unknown): value is Record<string, unknown> =>
 	typeof value === "object" && value !== null && !Array.isArray(value);
 
-/** The entries an account's `answered` record names (`[{ entry, day }]`, newest first), each once. */
+/** The entries an account's `answered` record names (`[{ entry, on }]`, newest first, at most four; an item whose entry is null names none), each once. */
 function namedEntries(value: unknown): string[] {
 	if (!Array.isArray(value)) return [];
 	const entries = value.map((item) => (isRecord(item) && typeof item.entry === "string" ? item.entry : ""));

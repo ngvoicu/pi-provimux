@@ -16,6 +16,7 @@ import {
 import { fetchDataset } from "../extensions/providers-dev.ts";
 import { gatewayRoute, priceSizes, registeredValues } from "../extensions/registered.ts";
 import { exampleDataset, providersDevAnswer, type WorkedExamples } from "./providers-dev-fixture.ts";
+import { includeOf, served } from "./provimux-fixture.ts";
 
 beforeEach(() => {
 	// The examples' instant: before acme/acme-large's dated change of 2027-02-01.
@@ -87,26 +88,24 @@ async function load(
 		const answer = providersDevAnswer(data, url, asked, 200, init);
 		if (answer) return answer;
 		if (url.includes("client_version")) return Response.json(CODEX_LIST);
-		const include = url.match(/\/v1\/models\?include=(entries|accounts)$/)?.[1];
+		const include = includeOf(url);
 		if (include) {
 			// Plain CLIProxyAPI: its plain list, whatever is asked.
 			if (accounts === null) return Response.json({ data: CODEX_LIST.models.map((model) => ({ id: model.slug })) });
 			// Provimux, as it serves contract 2 (include=entries): expected and adds on a row with a marker, on
 			// include=entries only; include=accounts without them.
-			const rows = (list: unknown[]) =>
-				list.map((row, index) => {
-					const { expected, adds, ...rest } = row as Record<string, unknown>;
-					const marked = { account: `a.row${index}`, ...rest };
-					return include === "entries" ? { ...marked, expected: expected ?? null, adds: adds ?? {} } : marked;
-				});
-			return Response.json({
-				...(include === "entries" ? { contract: 2 } : {}),
-				data: CODEX_LIST.models.map((model) => ({
-					id: model.slug,
-					owned_by: options.owners?.[model.slug] ?? "acme",
-					accounts: rows(accounts[model.slug] ?? []),
-				})),
-			});
+			return Response.json(
+				served(
+					{
+						data: CODEX_LIST.models.map((model) => ({
+							id: model.slug,
+							owned_by: options.owners?.[model.slug] ?? "acme",
+							accounts: accounts[model.slug] ?? [],
+						})),
+					},
+					include,
+				),
+			);
 		}
 		throw new Error(`not answered: ${url}`);
 	});

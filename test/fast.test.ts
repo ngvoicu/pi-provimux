@@ -18,6 +18,7 @@ import { FastFooterController, formatFastModelStatus } from "../extensions/fast-
 import { loadMappedModels } from "../extensions/lib.ts";
 import { PauseController } from "../extensions/pause.ts";
 import { exampleDataset, providersDevAnswer, withEntry, withServiceTiers } from "./providers-dev-fixture.ts";
+import { served } from "./provimux-fixture.ts";
 
 const model = {
 	id: "gpt-5.4",
@@ -352,13 +353,14 @@ describe("Fast catalog mapping", () => {
 			const answer = providersDevAnswer(data, String(input));
 			if (answer) return answer;
 			if (String(input).endsWith("include=entries")) {
-				return Response.json({
-					contract: 2,
-					data: [
-						{ id: "gpt-5.4", accounts: named("openai/gpt-5.4") },
-						{ id: "gpt-5.5", accounts: named("openai/gpt-5.5") },
-					],
-				});
+				return Response.json(
+					served({
+						data: [
+							{ id: "gpt-5.4", accounts: named("openai/gpt-5.4") },
+							{ id: "gpt-5.5", accounts: named("openai/gpt-5.5") },
+						],
+					}),
+				);
 			}
 			return new Response(
 				JSON.stringify({
@@ -403,10 +405,9 @@ describe("Fast pricing mapping", () => {
 			if (answer) return answer;
 			if (String(input).endsWith("include=entries")) {
 				const answered = [{ entry: "openai/gpt-5.6-sol", on: "2026-12-01" }];
-				return Response.json({
-					contract: 2,
-					data: [{ id: "gpt-5.6-sol", accounts: [{ provider: "codex", kind: "apikey", answered }] }],
-				});
+				return Response.json(
+					served({ data: [{ id: "gpt-5.6-sol", accounts: [{ provider: "codex", kind: "apikey", answered }] }] }),
+				);
 			}
 			return new Response(
 				JSON.stringify({

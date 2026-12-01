@@ -1,0 +1,15 @@
+{
+  "object": "list",
+  "contract": 2,
+  "data": [
+    { "id": "opus", "object": "model", "owned_by": "anthropic",
+      "accounts": [
+        { "provider": "claude", "kind": "oauth", "priority": 5, "account": "a.jvwtubr4vdp5dfnhj7jm",
+          "answered": [ { "entry": "claude-subscription/claude-opus-5-5", "on": "2026-11-26" } ],
+          "expected": "claude-subscription/claude-opus-5-5",
+          "adds": { "cache.retention": "1h" } },
+        { "provider": "devin", "kind": "oauth", "priority": 1, "account": "a.vymubsbmffkad6cmardq",
+          "answered": [], "expected": null, "adds": {} }
+      ] }
+  ]
+}
