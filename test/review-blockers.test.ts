@@ -197,8 +197,8 @@ describe("2. a key is sent only to the address it was given for", () => {
 		expect(resolveConnectionStatus(agentDir, "provimux").connection).toBeNull();
 	});
 
-	/** What a 105.0.11 login left: the key in provimux.json and auth.json, both naming A, no apiKeyFor. */
-	function oldLogin(): void {
+	/** A key in provimux.json and auth.json, both naming A, with no apiKeyFor. */
+	function unboundLogin(): void {
 		writeFileSync(config(), JSON.stringify({ baseUrl: A, apiKey: "sk-old", providerId: "provimux" }));
 		writeFileSync(
 			join(agentDir, "auth.json"),
@@ -208,15 +208,15 @@ describe("2. a key is sent only to the address it was given for", () => {
 		);
 	}
 
-	it("upgrade from 105.0.11: a saved key with no apiKeyFor is unbound, its address inferred from neither baseUrl nor auth.json", () => {
-		oldLogin();
+	it("a saved key with no apiKeyFor is unbound, its address inferred from neither baseUrl nor auth.json", () => {
+		unboundLogin();
 		expect(resolveConnectionStatus(agentDir, "provimux")).toMatchObject({ connection: null, unboundKey: true });
 		rmSync(config());
 		expect(resolveConnectionStatus(agentDir, "provimux")).toMatchObject({ connection: null, unboundKey: true });
 	});
 
-	it("the review's migration case: a 105.0.11 login, then only baseUrl edited to B: no key is sent, to B or A, and the warning says to /login once", async () => {
-		oldLogin();
+	it("a key with no apiKeyFor, then only baseUrl edited to B: no key is sent, to B or A, and the warning says to /login once", async () => {
+		unboundLogin();
 		for (const edited of [false, true]) {
 			if (edited) writeFileSync(config(), JSON.stringify({ baseUrl: B, apiKey: "sk-old", providerId: "provimux" }));
 			const { sent, spy } = recordFetch(() => new Response(JSON.stringify({ models: [codexModel("m1")] })));
@@ -227,7 +227,7 @@ describe("2. a key is sent only to the address it was given for", () => {
 			expect(sent).toEqual([]);
 			expect(mock.lastModels()).toEqual([]);
 			expect(warn).toHaveBeenCalledWith(
-				expect.stringContaining("pi-provimux 105.0.12: run /login once to bind your key to its gateway"),
+				expect.stringContaining("Your saved key is not bound to a gateway: run /login once to bind it"),
 			);
 			spy.mockRestore();
 			warn.mockRestore();
@@ -398,7 +398,7 @@ describe("5. a new key's list replaces the old one", () => {
 		expect(loadModelsCache(agentDir, A, "sk-b")?.models).toEqual([]);
 	});
 
-	it("the review's three offline starts under A, B and C: a 105.0.11 list (no keyId) registers nothing, and nothing is sent", async () => {
+	it("the review's three offline starts under A, B and C: a list with no keyId registers nothing, and nothing is sent", async () => {
 		const endpoints = resolveEndpoints(A);
 		writeFileSync(
 			cache(),

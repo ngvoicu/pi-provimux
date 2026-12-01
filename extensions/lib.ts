@@ -251,8 +251,8 @@ export interface MappedModels {
 	/** The first instant at which a price of these models changes (R4): they are priced again then. */
 	nextPriceChange?: string;
 	/**
-	 * Where the models' values come from: providers.dev as published, read by its rules. A saved list without it (105.0.12
-	 * or older: the gateway's windows, prices matched by name) is not used.
+	 * Where the models' values come from: providers.dev as published, read by its rules. A saved list without it is not
+	 * used.
 	 */
 	values?: typeof VALUES_SOURCE;
 }
@@ -262,7 +262,7 @@ export const VALUES_SOURCE = "providers.dev as published, 2";
 
 export interface ModelsCacheFile extends MappedModels {
 	fetchedAt: number;
-	/** Which key read this list (`keyFingerprint`): another key's saved list is not used. Absent in 105.0.11 or older. */
+	/** Which key read this list (`keyFingerprint`): another key's saved list is not used. */
 	keyId?: string;
 }
 
@@ -482,8 +482,7 @@ export function saveConfigFile(agentDir: string, config: ProvimuxConfigFile): Pr
 }
 
 /**
- * The saved model list for this address. Given the key, a list another key read is not used (a list from 105.0.11 or
- * older, which does not say, still is).
+ * The saved model list for this address. Given the key, a list another key read, or one that does not say, is not used.
  */
 export function loadModelsCache(agentDir: string, baseUrlInput: string, apiKey?: string): ModelsCacheFile | null {
 	const cachePath = join(agentDir, MODELS_CACHE_FILE_NAME);
@@ -500,7 +499,7 @@ export function loadModelsCache(agentDir: string, baseUrlInput: string, apiKey?:
 			return null;
 		}
 		const cache = parsed as ModelsCacheFile;
-		// A list that does not say which key read it (105.0.11 or older) is never used; nor another key's.
+		// A list that does not say which key read it is never used; nor another key's.
 		if (apiKey !== undefined && cache.keyId !== keyFingerprint(apiKey)) {
 			return null;
 		}
@@ -649,7 +648,7 @@ export interface ConnectionStatus {
 	baseUrlInput: string;
 	/** A saved key exists, but for this other address: it is not sent to the one in use. */
 	keyHeldFor?: string;
-	/** A saved key with no `apiKeyFor` (saved by 105.0.11 or older, or by hand): sent nowhere until /login binds it. */
+	/** A saved key with no `apiKeyFor` (written by hand): sent nowhere until /login binds it. */
 	unboundKey?: boolean;
 	/** The address in use is not one Pi can read (its error). */
 	invalidAddress?: string;
@@ -722,7 +721,7 @@ export function describeMissingConnection(status: ConnectionStatus, providerName
 		return `The ${providerName} address "${status.baseUrlInput}" is not one Pi can use (${status.invalidAddress}). Fix PROVIMUX_BASE_URL or ${CONFIG_FILE_NAME}, or type ${login} and enter the address as host:port.`;
 	}
 	if (status.unboundKey) {
-		return `pi-provimux 105.0.12: run /login once to bind your key to its gateway (type ${login}). Until then the saved key is sent nowhere, and no models are loaded.`;
+		return `Your saved key is not bound to a gateway: run /login once to bind it (type ${login}). Until then the saved key is sent nowhere, and no models are loaded.`;
 	}
 	if (status.keyHeldFor) {
 		return `The ${providerName} address is now ${status.baseUrlInput}, and the saved key was given for ${status.keyHeldFor}, so Pi sends it nowhere else. Type ${login} and enter this server's key, or set PROVIMUX_API_KEY.`;

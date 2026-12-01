@@ -103,6 +103,8 @@ What you will see:
   ones arrive in between.
 - **The first start after updating loads the model list from the server again.** A list saved by 105.0.12 or older
   is not used. Offline with only such a list, no models load until Pi is online once.
+- **A saved key not bound to a gateway** (no `apiKeyFor`) is still sent nowhere. Pi now says `Your saved key is not
+  bound to a gateway: run /login once to bind it`, without naming 105.0.12.
 
 The details:
 
