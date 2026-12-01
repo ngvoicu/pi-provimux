@@ -1,5 +1,43 @@
 # Changelog
 
+To update an installed pi-provimux to any version below: `pi update --extension npm:pi-provimux` (or
+`pi update --extension git:github.com/ngvoicu/pi-provimux` for a Git install), then `/reload` in each Pi that is open,
+or start Pi again. A bare `pi update` updates Pi itself, not this extension.
+
+## Unreleased
+
+**The client key stays private and goes only to the address it was given for; `pi --offline` sends nothing; a login
+must read a model list; a new key's list replaces the old one.** To get it: `pi update --extension npm:pi-provimux`,
+then `/reload`.
+
+- **The key file is the owner's alone.** `provimux.json` (which holds the client key after `/login`) and the saved
+  model list are written 0600, whatever the umask, through a temporary file renamed over them. An existing file
+  readable by others (written 0644 by 105.0.11 or older) is made 0600 when the extension starts, and by every write.
+- **A key is bound to its address.** `/login` saves `apiKeyFor`, the address the key is for. When only the address
+  changes (`PROVIMUX_BASE_URL`, or `baseUrl` edited in `provimux.json`), Pi no longer sends the old key to the new
+  server, not even for the model list: it loads no models and asks for `/login`. The login's own key is bound to the
+  login's address the same way. `PROVIMUX_API_KEY` is used with whatever address is in use, as before.
+- **`pi --offline` (or `PI_OFFLINE`) sends nothing at start or in the background**, neither to the server nor to
+  providers.dev: the saved list for this address and key, or no models with a message that says so. Commands you
+  type and your model requests still reach the server.
+- **A login checks that it read a model list.** HTTP 200 with a page that is not a model list (HTML, an empty body,
+  JSON without a list) or any status but 200 is an error: nothing is saved, and the questions come back. An address Pi
+  cannot read is asked again before the key, instead of ending the login; in `PROVIMUX_BASE_URL` or `provimux.json`
+  it no longer stops the extension from loading. A genuinely empty list is still a successful login.
+- **A new key's list replaces the old one.** A login replaces the saved list instead of merging it; the saved list
+  records a fingerprint of its key (`keyId`), so another key's list is never used; and the start's background reload
+  replaces it too, so with Provimux's Serve only my names `/model` shows only your names after a restart. A model
+  missing from the server's list is still kept for a while only on a reload during a session (after `/fast` or
+  `/ultrafast`).
+- **The README** gives the update command, the Pi version, `/reload` and choosing `provimux/<model>` in its first
+  steps; says to type `/provimux-refresh` or `/reload` once the server answers after a failed first load; names
+  `/provimux-route` as the one part that needs Provimux; and no longer says Pi never counts too little for a name
+  with several entries (one entry's whole price can be less than another entry would cost).
+- **Tests:** the CLI tests run Pi online behind a guard that refuses every connection but the fixtures' ports, and
+  fail on any refused attempt; new tests cover each item above.
+- **Removed:** the unreachable second implementation of `/provimux-refresh`; the maintainer document's personal
+  migration notes, replaced with the update steps.
+
 ## 105.0.11
 
 **Prices come only from providers.dev: from Provimux's figures, or providers.dev's API when the gateway gives

@@ -1,0 +1,357 @@
+/**
+ * The release review's blockers: the key file's mode, a key bound to its address, Pi's offline mode, a login that
+ * checks it read a model list, and a new key's list replacing the old one.
+ */
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import providerExtension from "../extensions/index.ts";
+import {
+	CONFIG_FILE_NAME,
+	encodeRefreshMeta,
+	fetchCodexModels,
+	loadModelsCache,
+	MODELS_CACHE_FILE_NAME,
+	NotAModelListError,
+	type PiProviderModel,
+	resolveConnectionStatus,
+	resolveEndpoints,
+	saveConfigFile,
+	saveModelsCache,
+} from "../extensions/lib.ts";
+import { fetchPriceCatalog } from "../extensions/prices.ts";
+
+const ENV_NAMES = [
+	"PI_CODING_AGENT_DIR",
+	"PI_OFFLINE",
+	"PROVIMUX_API_KEY",
+	"PROVIMUX_BASE_URL",
+	"PROVIMUX_FAST",
+	"PROVIMUX_PROVIDER_ID",
+	"PROVIMUX_PROVIDER_NAME",
+	"PROVIMUX_CLAUDE_MESSAGES",
+] as const;
+
+const A = "http://127.0.0.1:18401";
+const B = "http://127.0.0.1:18402";
+
+let agentDir: string;
+let savedEnv: Map<string, string | undefined>;
+let savedUmask: number;
+
+beforeEach(() => {
+	savedEnv = new Map(ENV_NAMES.map((name) => [name, process.env[name]]));
+	for (const name of ENV_NAMES) delete process.env[name];
+	// The review's case: a user whose umask lets group and others read new files.
+	savedUmask = process.umask(0o022);
+	agentDir = join(mkdtempSync(join(tmpdir(), "pi-provimux-blockers-")), "agent");
+	// As Pi leaves it: 0755 under this umask, so the file's own mode is all that keeps the key private.
+	mkdirSync(agentDir);
+	process.env.PI_CODING_AGENT_DIR = agentDir;
+	process.env.PROVIMUX_CLAUDE_MESSAGES = "off";
+});
+
+afterEach(() => {
+	vi.restoreAllMocks();
+	process.umask(savedUmask);
+	rmSync(join(agentDir, ".."), { recursive: true, force: true });
+	for (const [name, value] of savedEnv) {
+		if (value === undefined) delete process.env[name];
+		else process.env[name] = value;
+	}
+});
+
+const mode = (path: string) => statSync(path).mode & 0o777;
+const config = () => join(agentDir, CONFIG_FILE_NAME);
+const cache = () => join(agentDir, MODELS_CACHE_FILE_NAME);
+
+function codexModel(id: string) {
+	return { slug: id, display_name: id, input_modalities: ["text"] };
+}
+
+function piModel(id: string): PiProviderModel {
+	return {
+		id,
+		name: id,
+		reasoning: false,
+		input: ["text"],
+		cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+		contextWindow: 128000,
+		maxTokens: 16384,
+	};
+}
+
+function savedList(baseUrl: string, ids: string[], apiKey?: string): void {
+	const endpoints = resolveEndpoints(baseUrl);
+	saveModelsCache(
+		agentDir,
+		{
+			models: ids.map(piModel),
+			fastModelIds: [],
+			inferenceBaseUrl: endpoints.inferenceBaseUrl,
+			modelsUrl: endpoints.modelsUrl,
+			claudeMessages: "off",
+			prices: "providers.dev",
+		},
+		Date.now(),
+		apiKey,
+	);
+}
+
+/** Every request the extension sends, with the key it carried; `answer` says what each model-list request gets. */
+function recordFetch(answer: (url: string, key: string | undefined) => Response | Promise<Response>) {
+	const sent: Array<{ url: string; key?: string }> = [];
+	const spy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+		const url = input instanceof Request ? input.url : String(input);
+		const headers = new Headers(init?.headers);
+		const auth = headers.get("authorization");
+		const key = auth ? auth.replace(/^Bearer\s+/i, "") : undefined;
+		sent.push({ url, ...(key ? { key } : {}) });
+		if (/providers\.dev/.test(url)) return new Response("{}", { status: 503 });
+		if (/include=accounts/.test(url)) return new Response(JSON.stringify({ object: "list", data: [] }));
+		return answer(url, key);
+	});
+	return { sent, spy };
+}
+
+function piMock() {
+	const pi = {
+		registerCommand: vi.fn(),
+		unregisterProvider: vi.fn(),
+		registerProvider: vi.fn(),
+		on: vi.fn(),
+	} as unknown as ExtensionAPI;
+	const calls = () =>
+		(pi.registerProvider as ReturnType<typeof vi.fn>).mock.calls as Array<
+			[string, { models?: PiProviderModel[]; apiKey?: string; oauth?: any }]
+		>;
+	return {
+		pi,
+		/** The models of the last registration (none: an empty list). */
+		lastModels: () => (calls().at(-1)?.[1].models ?? []).map((m) => m.id),
+		oauth: () => calls().find(([, c]) => c.oauth?.login)![1].oauth,
+	};
+}
+
+const settle = async () => {
+	for (let i = 0; i < 10; i++) await new Promise((resolve) => setTimeout(resolve, 10));
+};
+
+describe("1. the key file is the owner's alone", () => {
+	it("a new provimux.json is written 0600 under umask 022, whole (no temporary file left)", () => {
+		saveConfigFile(agentDir, { baseUrl: A, apiKey: "sk-secret" });
+		expect(mode(config())).toBe(0o600);
+		expect(mode(agentDir)).toBe(0o755);
+		expect(readdirSync(agentDir).filter((name) => name.endsWith(".tmp"))).toEqual([]);
+	});
+
+	it("an existing 0644 provimux.json is made 0600 by the next write", () => {
+		writeFileSync(config(), JSON.stringify({ pause: false }), { mode: 0o644 });
+		expect(mode(config())).toBe(0o644);
+		saveConfigFile(agentDir, { fast: true });
+		expect(mode(config())).toBe(0o600);
+	});
+
+	it("an existing 0644 provimux.json and model list are made 0600 when the extension starts", async () => {
+		writeFileSync(config(), JSON.stringify({ baseUrl: A, apiKey: "sk-secret" }), { mode: 0o644 });
+		savedList(A, ["m1"], "sk-secret");
+		chmodSync(cache(), 0o644);
+		process.env.PI_OFFLINE = "1";
+		await providerExtension(piMock().pi);
+		expect(mode(config())).toBe(0o600);
+		expect(mode(cache())).toBe(0o600);
+	});
+
+	it("the saved model list is written 0600 too (it names the key's fingerprint)", () => {
+		savedList(A, ["m1"], "sk-secret");
+		expect(mode(cache())).toBe(0o600);
+	});
+});
+
+describe("2. a key is sent only to the address it was given for", () => {
+	it("the address changes alone (PROVIMUX_BASE_URL): no key, and where the saved one belongs", () => {
+		saveConfigFile(agentDir, { baseUrl: A, apiKey: "sk-a", apiKeyFor: A });
+		process.env.PROVIMUX_BASE_URL = B;
+		const status = resolveConnectionStatus(agentDir, "provimux");
+		expect(status.connection).toBeNull();
+		expect(status.keyHeldFor).toBe(A);
+	});
+
+	it("the address changes alone (provimux.json's baseUrl edited, the key left): no key", () => {
+		saveConfigFile(agentDir, { baseUrl: B, apiKey: "sk-a", apiKeyFor: A });
+		expect(resolveConnectionStatus(agentDir, "provimux").connection).toBeNull();
+	});
+
+	it("a /login key is bound to the login's address", () => {
+		writeFileSync(
+			join(agentDir, "auth.json"),
+			JSON.stringify({
+				provimux: { type: "oauth", access: "sk-login", refresh: encodeRefreshMeta(A), expires: Date.now() + 1e9 },
+			}),
+		);
+		expect(resolveConnectionStatus(agentDir, "provimux").connection?.apiKey).toBe("sk-login");
+		process.env.PROVIMUX_BASE_URL = B;
+		expect(resolveConnectionStatus(agentDir, "provimux")).toMatchObject({ connection: null, keyHeldFor: A });
+	});
+
+	it("the same address in another form still gets its key; a key given with the address is used", () => {
+		saveConfigFile(agentDir, { baseUrl: A, apiKey: "sk-a", apiKeyFor: A });
+		process.env.PROVIMUX_BASE_URL = `${A}/v1`;
+		expect(resolveConnectionStatus(agentDir, "provimux").connection?.apiKey).toBe("sk-a");
+		process.env.PROVIMUX_BASE_URL = B;
+		process.env.PROVIMUX_API_KEY = "sk-b";
+		expect(resolveConnectionStatus(agentDir, "provimux").connection?.apiKey).toBe("sk-b");
+	});
+
+	it("at start, the address changed alone: nothing is sent with a key, and the log asks for a login", async () => {
+		saveConfigFile(agentDir, { baseUrl: A, apiKey: "sk-a", apiKeyFor: A });
+		savedList(A, ["m1"], "sk-a");
+		process.env.PROVIMUX_BASE_URL = B;
+		const { sent } = recordFetch(() => new Response(JSON.stringify({ models: [codexModel("b1")] })));
+		const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+		const mock = piMock();
+		await providerExtension(mock.pi);
+		await settle();
+		expect(sent.filter((request) => request.key)).toEqual([]);
+		expect(mock.lastModels()).toEqual([]);
+		expect(warn).toHaveBeenCalledWith(expect.stringMatching(/saved key was given for .*\/login Provimux/));
+	});
+});
+
+describe("3. pi --offline: nothing is sent", () => {
+	it("with a saved list: it is registered, and no request goes out (not even a background refresh)", async () => {
+		saveConfigFile(agentDir, { baseUrl: A, apiKey: "sk-a", apiKeyFor: A });
+		savedList(A, ["m1", "m2"], "sk-a");
+		process.env.PI_OFFLINE = "1";
+		const { sent } = recordFetch(() => new Response(JSON.stringify({ models: [] })));
+		const mock = piMock();
+		await providerExtension(mock.pi);
+		await settle();
+		expect(mock.lastModels()).toEqual(["m1", "m2"]);
+		expect(sent).toEqual([]);
+	});
+
+	it("with no saved list: no models, a clear message, and no request", async () => {
+		saveConfigFile(agentDir, { baseUrl: A, apiKey: "sk-a", apiKeyFor: A });
+		process.env.PI_OFFLINE = "true";
+		const { sent } = recordFetch(() => new Response(JSON.stringify({ models: [codexModel("x")] })));
+		const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+		const mock = piMock();
+		await providerExtension(mock.pi);
+		await settle();
+		expect(mock.lastModels()).toEqual([]);
+		expect(sent).toEqual([]);
+		expect(warn).toHaveBeenCalledWith(expect.stringContaining("Pi is offline"));
+	});
+
+	it("providers.dev's prices: the copy on disk only", async () => {
+		process.env.PI_OFFLINE = "1";
+		const { sent } = recordFetch(() => new Response("{}"));
+		const catalog = await fetchPriceCatalog(agentDir, true);
+		expect(sent).toEqual([]);
+		expect(catalog.byEntry.size).toBe(0);
+	});
+});
+
+describe("4. a login checks that it read a model list", () => {
+	async function login(prompts: string[], answer: (url: string) => Response) {
+		recordFetch((url) => answer(url));
+		vi.spyOn(console, "warn").mockImplementation(() => {});
+		vi.spyOn(console, "info").mockImplementation(() => {});
+		const mock = piMock();
+		await providerExtension(mock.pi);
+		const progress: string[] = [];
+		const asked: string[] = [];
+		let next = 0;
+		const result = await mock
+			.oauth()
+			.login({
+				onPrompt: async ({ message }: { message: string }) => {
+					asked.push(message.includes("URL") ? "url" : "key");
+					if (next >= prompts.length) throw new Error("no more answers");
+					return prompts[next++];
+				},
+				onProgress: (message: string) => progress.push(message),
+			})
+			.then(
+				(credentials: unknown) => credentials,
+				(error: Error) => error,
+			);
+		return { result, progress, asked, mock };
+	}
+
+	it("an HTML page with HTTP 200 is an error: nothing is saved, and the questions come back", async () => {
+		const { result, progress, asked } = await login([A, "sk-a"], () => new Response("<html>Welcome</html>"));
+		expect(result).toBeInstanceOf(Error);
+		expect(asked).toEqual(["url", "key", "url"]);
+		expect(progress.some((line) => line.includes("not with a model list"))).toBe(true);
+		expect(existsSync(config())).toBe(false);
+		expect(existsSync(cache())).toBe(false);
+	});
+
+	it("HTTP 204 and JSON without a list are errors; an empty list is a list", async () => {
+		const url = `${A}/v1/models?client_version=pi`;
+		const reply = (response: Response) => vi.spyOn(globalThis, "fetch").mockImplementationOnce(async () => response);
+		reply(new Response(null, { status: 204 }));
+		await expect(fetchCodexModels(url, "k")).rejects.toThrow("204");
+		reply(new Response(JSON.stringify({ hello: "world" })));
+		await expect(fetchCodexModels(url, "k")).rejects.toBeInstanceOf(NotAModelListError);
+		reply(new Response("not json"));
+		await expect(fetchCodexModels(url, "k")).rejects.toBeInstanceOf(NotAModelListError);
+		reply(new Response(JSON.stringify({ models: [] })));
+		await expect(fetchCodexModels(url, "k")).resolves.toEqual([]);
+	});
+
+	it("an invalid URL is asked again, before the key", async () => {
+		const { result, progress, asked } = await login(
+			["http://not a url", A, "sk-a"],
+			() => new Response(JSON.stringify({ models: [codexModel("m1")] })),
+		);
+		expect(result).toMatchObject({ access: "sk-a" });
+		expect(asked).toEqual(["url", "url", "key"]);
+		expect(progress.some((line) => line.includes("is not an address Pi can use"))).toBe(true);
+	});
+
+	it("an invalid address in the environment does not stop the extension: /login is still registered", async () => {
+		process.env.PROVIMUX_BASE_URL = "http://not a url";
+		process.env.PROVIMUX_API_KEY = "sk-a";
+		vi.spyOn(console, "warn").mockImplementation(() => {});
+		const mock = piMock();
+		await expect(providerExtension(mock.pi)).resolves.toBeUndefined();
+		expect(mock.oauth()).toBeDefined();
+	});
+});
+
+describe("5. a new key's list replaces the old one", () => {
+	it("key A with one model, then a login with key B and an empty catalog: no model is registered", async () => {
+		const byKey: Record<string, string[]> = { "sk-a": ["model-of-a"], "sk-b": [] };
+		recordFetch((_url, key) => new Response(JSON.stringify({ models: (byKey[key ?? ""] ?? []).map(codexModel) })));
+		vi.spyOn(console, "info").mockImplementation(() => {});
+		const mock = piMock();
+		await providerExtension(mock.pi);
+		const prompts =
+			(key: string) =>
+			async ({ message }: { message: string }) =>
+				message.includes("URL") ? A : key;
+
+		await mock.oauth().login({ onPrompt: prompts("sk-a") });
+		expect(mock.lastModels()).toEqual(["model-of-a"]);
+
+		await mock.oauth().login({ onPrompt: prompts("sk-b") });
+		expect(mock.lastModels()).toEqual([]);
+		expect(loadModelsCache(agentDir, A, "sk-b")?.models).toEqual([]);
+	});
+
+	it("a list saved for another key is not used at start", async () => {
+		saveConfigFile(agentDir, { baseUrl: A, apiKey: "sk-b", apiKeyFor: A });
+		savedList(A, ["model-of-a"], "sk-a");
+		expect(loadModelsCache(agentDir, A, "sk-b")).toBeNull();
+		process.env.PI_OFFLINE = "1";
+		vi.spyOn(console, "warn").mockImplementation(() => {});
+		const mock = piMock();
+		await providerExtension(mock.pi);
+		expect(mock.lastModels()).toEqual([]);
+	});
+});

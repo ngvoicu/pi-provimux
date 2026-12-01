@@ -23,6 +23,7 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import type { PiProviderCost, PiProviderCostTier } from "./lib.ts";
+import { isPiOffline } from "./offline.ts";
 
 /** providers.dev's whole catalog: provider id → its models, each with providers.dev's price. */
 export const PROVIDERS_DEV_CATALOG_URL = "https://providers.dev/api.json";
@@ -30,7 +31,7 @@ export const PRICES_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
 /** The catalog is one large answer (about 1.5 MB compressed): it gets longer than the gateway's model list. */
 export const PRICES_REQUEST_TIMEOUT_MS = 15_000;
 /** The version of the disk copy's structure: a change makes an older copy unread, and the next start fetches again. */
-const PRICES_CACHE_SCHEMA = 2;
+export const PRICES_CACHE_SCHEMA = 2;
 
 const ZERO = (): PiProviderCost => ({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0 });
 
@@ -472,7 +473,7 @@ function writePricesCache(path: string, records: PriceRecords): void {
 /**
  * providers.dev's prices, kept on disk for 24 hours (`<agentDir>/tmp/providers-dev-prices.json`, only what Pi uses of
  * each entry). A fresh copy is used without a request; an older one is fetched again, and kept when that fails. With
- * neither, every price is 0.
+ * neither, every price is 0. With Pi offline (PI_OFFLINE), only the copy on disk.
  */
 export async function fetchPriceCatalog(
 	agentDir?: string,
@@ -484,6 +485,8 @@ export async function fetchPriceCatalog(
 	if (!forceRefresh && cached && Date.now() - cached.timestamp < PRICES_CACHE_TTL_MS) {
 		return buildPriceCatalog(cached.records);
 	}
+	// Pi is offline: providers.dev is not asked; the copy on disk, however old, or no prices.
+	if (isPiOffline()) return buildPriceCatalog(cached?.records ?? {});
 	const timeout = AbortSignal.timeout(PRICES_REQUEST_TIMEOUT_MS);
 	try {
 		const response = await fetch(PROVIDERS_DEV_CATALOG_URL, {

@@ -8,8 +8,9 @@
  * - A Codex conversation resumed after a catalog refresh took its first turn's level away sends no level the model
  *   lacks.
  *
- * Each run gets its own agent directory and home; nothing is sent anywhere but the fixture on an ephemeral loopback
- * port. The owner's proxy (8317) and its neighbour (8787) are refused at the socket.
+ * Each run gets its own agent directory and home; nothing is sent anywhere but the fixtures on their ephemeral loopback
+ * ports: every other connection (any other host or port, the owner's proxy on 8317 and its neighbour on 8787 included)
+ * is refused at the socket, and recorded. Pi runs online unless a case starts it offline.
  */
 import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -20,6 +21,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { gunzipSync, zstdDecompressSync } from "node:zlib";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { PRICES_CACHE_SCHEMA, pricesCachePath } from "../extensions/prices.ts";
 import { FellBack as FELL_BACK } from "./session-route-contract.ts";
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
@@ -87,14 +89,27 @@ export default function observe(pi: any) {
 }
 `;
 
-/** Loaded into each pi before anything else: no socket to the owner's proxy or its neighbour. */
+/**
+ * Loaded into each pi before anything else: a TCP connection goes out only to a fixture's loopback port (ALLOWED_PORTS);
+ * any other is refused (the socket fails with ECONNREFUSED, as a closed port would) and written to REFUSED.
+ */
 const NETWORK_GUARD = `const net = require("node:net");
+const { appendFileSync } = require("node:fs");
+const allowed = new Set(String(process.env.ALLOWED_PORTS || "").split(",").filter(Boolean));
+const loopback = new Set(["127.0.0.1", "localhost", "::1", "[::1]"]);
 const connect = net.Socket.prototype.connect;
 net.Socket.prototype.connect = function (...args) {
 	const first = Array.isArray(args[0]) ? args[0][0] : args[0];
-	const port = typeof first === "object" && first !== null ? first.port : first;
-	if (String(port) === "8317" || String(port) === "8787") throw new Error("refused: the owner's proxy port");
-	return connect.apply(this, args);
+	const options = typeof first === "object" && first !== null ? first : undefined;
+	// A local socket file (IPC) is not the network.
+	if (options?.path || (typeof first === "string" && Number.isNaN(Number(first)))) return connect.apply(this, args);
+	const port = String(options ? options.port : first);
+	const host = String(options ? (options.host ?? "localhost") : typeof args[1] === "string" ? args[1] : "localhost");
+	if (loopback.has(host) && allowed.has(port) && port !== "8317" && port !== "8787") return connect.apply(this, args);
+	if (process.env.REFUSED) appendFileSync(process.env.REFUSED, host + ":" + port + "\\n");
+	const error = Object.assign(new Error("refused by the test's network guard: " + host + ":" + port), { code: "ECONNREFUSED" });
+	process.nextTick(() => this.destroy(error));
+	return this;
 };
 `;
 
@@ -379,6 +394,10 @@ let server: Server;
 let serverB: Server;
 let originB: string;
 let atB: Array<{ path: string; key?: string }> = [];
+/** Every request the first proxy got, the model lists too, with its key. */
+let atA: Array<{ path: string; key?: string }> = [];
+/** The fixtures' ports: the only ones the guard lets a pi connect to. */
+let allowedPorts = "";
 let origin: string;
 let root: string;
 let agentDir: string;
@@ -389,6 +408,11 @@ let observer: string;
 
 beforeAll(async () => {
 	server = createServer((req, res) => {
+		const authorization = req.headers.authorization ?? req.headers["x-api-key"];
+		atA.push({
+			path: (req.url ?? "/").split("?")[0],
+			key: typeof authorization === "string" ? authorization.replace(/^Bearer\s+/i, "") : undefined,
+		});
 		serve(req, res).catch(() => res.destroy());
 	});
 	await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -407,6 +431,7 @@ beforeAll(async () => {
 	const portB = (serverB.address() as AddressInfo).port;
 	if (portB === 8317 || portB === 8787) throw new Error("the fixture got a reserved port");
 	originB = `http://127.0.0.1:${portB}`;
+	allowedPorts = `${port},${portB}`;
 });
 
 afterAll(async () => {
@@ -430,8 +455,15 @@ beforeEach(() => {
 		join(agentDir, "provimux.json"),
 		JSON.stringify({ baseUrl: origin, apiKey: "fixture-only", claudeMessages: "auto" }),
 	);
+	// providers.dev's prices, fresh on disk (none): an online pi has no reason to ask providers.dev.
+	mkdirSync(join(agentDir, "tmp"), { recursive: true });
+	writeFileSync(
+		pricesCachePath(agentDir),
+		JSON.stringify({ schema: PRICES_CACHE_SCHEMA, timestamp: Date.now(), records: {} }),
+	);
 	models = MODELS.map((m) => ({ ...m, levels: [...m.levels] }));
 	requests = [];
+	atA = [];
 	holdAccounts = undefined;
 	sessionRoute = undefined;
 });
@@ -449,6 +481,8 @@ interface Run {
 	events: Observed[];
 	/** RPC responses by command id (`c0`, `c1`, …). */
 	responses: Record<string, any>;
+	/** The connections the guard refused (`host:port`): anything but the fixtures. */
+	refused: string[];
 }
 
 /** One pi CLI run, with this extension and the observer, in the test's agent directory and home. */
@@ -463,6 +497,7 @@ async function pi(
 ): Promise<Run> {
 	const label = `run${Math.random().toString(36).slice(2, 8)}`;
 	run = { events: join(root, `${label}.events`), released: join(root, `${label}.released`) };
+	const refusedFile = join(root, `${label}.refused`);
 	const env: NodeJS.ProcessEnv = {};
 	for (const [name, value] of Object.entries(process.env)) {
 		if (/^(PI_|PROVIMUX_|VITEST|NODE_OPTIONS$)/.test(name)) continue;
@@ -471,8 +506,9 @@ async function pi(
 	Object.assign(env, {
 		HOME: home,
 		PI_CODING_AGENT_DIR: agentDir,
-		PI_OFFLINE: "1",
 		PI_SKIP_VERSION_CHECK: "1",
+		ALLOWED_PORTS: allowedPorts,
+		REFUSED: refusedFile,
 		PROVIMUX_TRANSPORT: "sse",
 		NODE_OPTIONS: `--require=${guard}`,
 		OBSERVED: run.events,
@@ -523,7 +559,10 @@ async function pi(
 			resolve(exitCode);
 		});
 	});
-	return { code, stdout, stderr, requests: requests.slice(first), events: observed(run.events), responses };
+	const refused = existsSync(refusedFile) ? readFileSync(refusedFile, "utf8").split("\n").filter(Boolean) : [];
+	// Every run: no connection was tried to anything but the fixtures.
+	expect(refused, `connections the guard refused\n${stdout}\n${stderr}`).toEqual([]);
+	return { code, stdout, stderr, requests: requests.slice(first), events: observed(run.events), responses, refused };
 }
 
 const STALE = "is stale after session replacement or reload";
@@ -918,6 +957,52 @@ describe("the provider id, in pi's CLI", { timeout: 300_000 }, () => {
 				`${how}: requests at B with A's key\n${said(sent)}`,
 			).toEqual([]);
 		}
+	});
+
+	it("a login at A, then only the address changes (environment, or the file edited): B gets nothing, no key, and Pi asks for a login", async () => {
+		rmSync(CONFIG());
+		const login = await pi(["--no-session", "-p", "/observe-login provimux"], {
+			env: { LOGIN_URL: origin, LOGIN_KEY },
+		});
+		expect(
+			login.events.filter((e) => e.event === "login").map((e) => e.payload),
+			said(login),
+		).toEqual(["oauth"]);
+		const saved = JSON.parse(readFileSync(CONFIG(), "utf8"));
+		expect(saved).toMatchObject({ baseUrl: origin, apiKey: LOGIN_KEY, apiKeyFor: origin });
+		for (const [how, env] of [
+			["environment", { PROVIMUX_BASE_URL: originB }],
+			["file", {}],
+		] as const) {
+			if (how === "file") writeFileSync(CONFIG(), JSON.stringify({ ...saved, baseUrl: originB }));
+			atB = [];
+			const list = await pi(["--list-models"], { env });
+			expect(atB, `${how}: requests at B\n${said(list)}`).toEqual([]);
+			expect(listRows(list), how).toEqual([]);
+			expect(list.stderr, how).toMatch(/saved key was given for .*\/login Provimux/);
+		}
+	});
+
+	it("pi --offline (or PI_OFFLINE): the saved list, nothing sent; with no saved list, no models, a message, nothing sent", async () => {
+		ownerShaped();
+		const online = await pi(["--list-models"]);
+		expect(listRows(online), said(online)).toHaveLength(MODELS.length);
+		expect(atA.length).toBeGreaterThan(0);
+		for (const [how, args, env] of [
+			["--offline", ["--offline"], {}],
+			["PI_OFFLINE=1", [], { PI_OFFLINE: "1" }],
+		] as const) {
+			atA = [];
+			const warm = await pi([...args, "--list-models"], { env });
+			expect(listRows(warm), `${how}\n${said(warm)}`).toHaveLength(MODELS.length);
+			expect(atA, how).toEqual([]);
+		}
+		rmSync(join(agentDir, "provimux-models.json"));
+		atA = [];
+		const cold = await pi(["--offline", "--list-models"]);
+		expect(listRows(cold), said(cold)).toEqual([]);
+		expect(cold.stderr).toContain("Pi is offline");
+		expect(atA).toEqual([]);
 	});
 
 	it("settings, --provider, models.json under provimux", async () => {

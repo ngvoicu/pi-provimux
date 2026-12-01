@@ -760,7 +760,7 @@ describe("provider startup cache behavior", () => {
 		});
 	});
 
-	it("retains missing models during background refresh on session startup and warns on configured model (Issue #34)", async () => {
+	it("the start's background refresh replaces the saved list: a model the server no longer lists is gone after a restart", async () => {
 		await withTempAgentDir(async (agentDir) => {
 			writeConfig(agentDir, { baseUrl: "http://127.0.0.1:8317", apiKey: "key" });
 			writeFileSync(
@@ -795,7 +795,7 @@ describe("provider startup cache behavior", () => {
 				releaseRemote(new Response(JSON.stringify({ models: [createCodexModel("gpt-4o")] }), { status: 200 }));
 				await waitForAsyncRefresh();
 
-				// Check that registered models still include gemini-3.8-flash-high
+				// The start's reload replaces the saved list: gemini-3.8-flash-high, no longer listed, is gone
 				const callsWithModels = (
 					(pi.registerProvider as ReturnType<typeof vi.fn>).mock.calls as Array<
 						[string, { models?: PiProviderModel[] }]
@@ -803,15 +803,14 @@ describe("provider startup cache behavior", () => {
 				).filter(([, config]) => config.models && config.models.length > 0);
 				const lastRegisteredModels = callsWithModels.at(-1)?.[1].models;
 				const gemini = lastRegisteredModels?.find((m) => m.id === "gemini-3.8-flash-high");
-				expect(gemini).toBeDefined();
-				expect(gemini?.stale).toBe(true);
+				expect(lastRegisteredModels?.map((m) => m.id)).toEqual(["gpt-4o"]);
+				expect(gemini).toBeUndefined();
 
-				// Check on-disk cache retains gemini-3.8-flash-high
 				const diskCache = loadModelsCache(agentDir, "http://127.0.0.1:8317");
-				expect(diskCache?.models.find((m) => m.id === "gemini-3.8-flash-high")).toBeDefined();
+				expect(diskCache?.models.map((m) => m.id)).toEqual(["gpt-4o"]);
 
-				// Check warning was emitted to UI
-				expect(notify).toHaveBeenCalledWith(expect.stringContaining("gemini-3.8-flash-high"), "warning");
+				// Nothing is kept, so there is no missing model to warn about
+				expect(notify).not.toHaveBeenCalledWith(expect.stringContaining("gemini-3.8-flash-high"), "warning");
 			} finally {
 				fetchMock.mockRestore();
 			}
@@ -827,7 +826,10 @@ describe("provider startup cache behavior", () => {
 				"utf8",
 			);
 			const cached = createMappedModels({
-				models: [createModel("gemini-3.8-flash-high"), createModel("gpt-4o")],
+				models: [
+					{ ...createModel("gemini-3.8-flash-high"), stale: true, staleSince: Date.now() - 1000 },
+					createModel("gpt-4o"),
+				],
 			});
 			saveModelsCache(agentDir, cached, Date.now());
 
@@ -836,7 +838,8 @@ describe("provider startup cache behavior", () => {
 				if (isSideRequest(input)) {
 					return new Response("{}", { status: 200 });
 				}
-				return new Response(JSON.stringify({ models: [createCodexModel("gpt-4o")] }), { status: 200 });
+				// The background refresh fails: the saved list, with its missing model, stays
+				return new Response("{}", { status: 503 });
 			});
 			const { pi, emit } = createPiMock();
 			const notify = vi.fn();
@@ -871,7 +874,10 @@ describe("provider startup cache behavior", () => {
 				"utf8",
 			);
 			const cached = createMappedModels({
-				models: [createModel("custom-model"), createModel("gpt-4o")],
+				models: [
+					{ ...createModel("custom-model"), stale: true, staleSince: Date.now() - 1000 },
+					createModel("gpt-4o"),
+				],
 			});
 			saveModelsCache(agentDir, cached, Date.now());
 
@@ -879,7 +885,8 @@ describe("provider startup cache behavior", () => {
 				if (isSideRequest(input)) {
 					return new Response("{}", { status: 200 });
 				}
-				return new Response(JSON.stringify({ models: [createCodexModel("gpt-4o")] }), { status: 200 });
+				// The background refresh fails: the saved list, with its missing model, stays
+				return new Response("{}", { status: 503 });
 			});
 			const { pi, emit } = createPiMock();
 			const notify = vi.fn();
@@ -907,7 +914,10 @@ describe("provider startup cache behavior", () => {
 				"utf8",
 			);
 			const cached = createMappedModels({
-				models: [createModel("stale-default-model"), createModel("active-model")],
+				models: [
+					{ ...createModel("stale-default-model"), stale: true, staleSince: Date.now() - 1000 },
+					createModel("active-model"),
+				],
 			});
 			saveModelsCache(agentDir, cached, Date.now());
 
@@ -916,7 +926,8 @@ describe("provider startup cache behavior", () => {
 					return new Response("{}", { status: 200 });
 				}
 				// Remote drops stale-default-model, keeps active-model
-				return new Response(JSON.stringify({ models: [createCodexModel("active-model")] }), { status: 200 });
+				// The background refresh fails: the saved list, with its missing model, stays
+				return new Response("{}", { status: 503 });
 			});
 			const { pi, emit } = createPiMock();
 			const notify = vi.fn();
@@ -1008,7 +1019,7 @@ describe("provider startup cache behavior", () => {
 		});
 	});
 
-	it("schedules auto-recovery when stale models exist and retries on transient recovery failure", async () => {
+	it("schedules auto-recovery when the start's background refresh fails and retries on transient recovery failure", async () => {
 		vi.useFakeTimers();
 		await withTempAgentDir(async (agentDir) => {
 			writeConfig(agentDir, { baseUrl: "http://127.0.0.1:8317", apiKey: "key" });
@@ -1024,8 +1035,8 @@ describe("provider startup cache behavior", () => {
 				}
 				fetchCount += 1;
 				if (fetchCount === 1) {
-					// Background refresh drops gemini
-					return new Response(JSON.stringify({ models: [createCodexModel("gpt-4o")] }), { status: 200 });
+					// The start's background refresh fails: recovery is scheduled
+					throw new Error("503 Service Unavailable");
 				}
 				if (fetchCount === 2) {
 					// First auto-recovery attempt fails with 503
@@ -1080,6 +1091,8 @@ describe("provider startup cache behavior", () => {
 					return new Response("{}", { status: 200 });
 				}
 				fetchCount += 1;
+				// The start's background refresh fails: recovery is scheduled
+				if (fetchCount === 1) throw new Error("503 Service Unavailable");
 				// Dropping gemini produces stale models
 				return new Response(JSON.stringify({ models: [createCodexModel("gpt-4o")] }), { status: 200 });
 			});
@@ -1137,6 +1150,8 @@ describe("provider startup cache behavior", () => {
 					return new Response("{}", { status: 200 });
 				}
 				fetchCount += 1;
+				// The start's background refresh fails: recovery is scheduled
+				if (fetchCount === 1) throw new Error("503 Service Unavailable");
 				return new Response(JSON.stringify({ models: [createCodexModel("gpt-4o")] }), { status: 200 });
 			});
 			const warnMock = vi.spyOn(console, "warn").mockImplementation(() => {});
@@ -1178,7 +1193,7 @@ describe("provider startup cache behavior", () => {
 		});
 	});
 
-	it("triggers stale model warning and auto-recovery when startup fetches remotely due to Fast mode mismatch", async () => {
+	it("a saved list of another Fast mode is replaced by the start's load, not merged into it", async () => {
 		vi.useFakeTimers();
 		await withTempAgentDir(async (agentDir) => {
 			writeConfig(agentDir, { baseUrl: "http://127.0.0.1:8317", apiKey: "key" });
@@ -1222,18 +1237,15 @@ describe("provider startup cache behavior", () => {
 				await providerExtension(pi);
 				await emit("session_start", { reason: "startup" }, ctx);
 
-				// Warning must be delivered
-				expect(notify).toHaveBeenCalledWith(expect.stringContaining("gemini-3.8-flash-high"), "warning");
+				// The other mode's list is replaced, not merged: nothing missing to warn about, nothing to recover
+				expect(notify).not.toHaveBeenCalledWith(expect.stringContaining("gemini-3.8-flash-high"), "warning");
 				expect(fetchCount).toBe(1);
-
-				// Advance past recovery delay (60s)
-				await vi.advanceTimersByTimeAsync(65_000);
-				expect(fetchCount).toBe(2);
-
 				const diskCache = loadModelsCache(agentDir, "http://127.0.0.1:8317");
-				const restored = diskCache?.models.find((m) => m.id === "gemini-3.8-flash-high");
-				expect(restored).toBeDefined();
-				expect(restored?.stale).toBe(false);
+				expect(diskCache?.models.map((m) => m.id)).toEqual(["gpt-4o"]);
+				expect(diskCache?.fastMode).toBe(true);
+
+				await vi.advanceTimersByTimeAsync(65_000);
+				expect(fetchCount).toBe(1);
 			} finally {
 				delete process.env.PROVIMUX_FAST;
 				vi.useRealTimers();
@@ -1372,7 +1384,7 @@ describe("/provimux-refresh command", () => {
 		});
 	});
 
-	it("schedules auto-recovery when login encounters stale models", async () => {
+	it("a login replaces the saved list: a model its list lacks is not kept, and no recovery is scheduled", async () => {
 		vi.useFakeTimers();
 		await withTempAgentDir(async (agentDir) => {
 			// Counts model-list requests; the default Claude Messages mode would add the owner list.
@@ -1416,16 +1428,11 @@ describe("/provimux-refresh command", () => {
 
 				expect(fetchCount).toBe(1);
 				const diskCacheAfterLogin = loadModelsCache(agentDir, "http://127.0.0.1:8317");
-				const staleGemini = diskCacheAfterLogin?.models.find((m) => m.id === "gemini-3.8-flash-high");
-				expect(staleGemini?.stale).toBe(true);
+				expect(diskCacheAfterLogin?.models.map((m) => m.id)).toEqual(["gpt-4o"]);
 
-				// Fast-forward past recovery delay (60s)
+				// Nothing was kept, so nothing is recovered
 				await vi.advanceTimersByTimeAsync(65_000);
-				expect(fetchCount).toBe(2);
-
-				const diskCacheAfterRecovery = loadModelsCache(agentDir, "http://127.0.0.1:8317");
-				const recoveredGemini = diskCacheAfterRecovery?.models.find((m) => m.id === "gemini-3.8-flash-high");
-				expect(recoveredGemini?.stale).toBe(false);
+				expect(fetchCount).toBe(1);
 			} finally {
 				vi.useRealTimers();
 				fetchMock.mockRestore();
@@ -1449,8 +1456,8 @@ describe("/provimux-refresh command", () => {
 				}
 				fetchCount += 1;
 				if (fetchCount === 1) {
-					// Startup background refresh drops gemini
-					return new Response(JSON.stringify({ models: [createCodexModel("gpt-4o")] }), { status: 200 });
+					// Startup background refresh fails: recovery is scheduled
+					throw new Error("503 Service Unavailable");
 				}
 				if (fetchCount === 2) {
 					// Login attempt returns 401 unauthorized
@@ -1471,7 +1478,7 @@ describe("/provimux-refresh command", () => {
 				await emit("session_start", { reason: "startup" }, { ui: { notify: vi.fn() } });
 				await vi.advanceTimersByTimeAsync(100);
 
-				// Background refresh ran (fetchCount: 1), gemini is stale, recovery scheduled
+				// Background refresh failed (fetchCount: 1), recovery scheduled
 				expect(fetchCount).toBe(1);
 
 				const registerCalls = (pi.registerProvider as ReturnType<typeof vi.fn>).mock.calls;
@@ -1564,8 +1571,8 @@ describe("/provimux-refresh command", () => {
 				}
 				fetchCount += 1;
 				if (fetchCount === 1) {
-					// Startup background refresh drops gemini
-					return new Response(JSON.stringify({ models: [createCodexModel("gpt-4o")] }), { status: 200 });
+					// The start's background refresh fails: recovery is scheduled
+					throw new Error("503 Service Unavailable");
 				}
 				if (fetchCount === 2) {
 					// Auto-recovery request hangs in flight
@@ -1638,7 +1645,8 @@ describe("/provimux-refresh command", () => {
 					return new Response("{}", { status: 200 });
 				}
 				fetchCount += 1;
-				return new Response(JSON.stringify({ models: [createCodexModel("gpt-4o")] }), { status: 200 });
+				// The start's background refresh fails: recovery is scheduled
+				throw new Error("503 Service Unavailable");
 			});
 			const { pi, emit } = createPiMock();
 
@@ -1647,7 +1655,7 @@ describe("/provimux-refresh command", () => {
 				await emit("session_start", { reason: "startup" }, { ui: { notify: vi.fn() } });
 				await vi.advanceTimersByTimeAsync(100);
 
-				// Background refresh ran (fetchCount: 1), gemini is stale, recovery scheduled
+				// Background refresh failed (fetchCount: 1), recovery scheduled
 				expect(fetchCount).toBe(1);
 
 				// User logs out / credentials deleted
@@ -1663,8 +1671,8 @@ describe("/provimux-refresh command", () => {
 				const callsWithDeletedKey = (
 					(pi.registerProvider as ReturnType<typeof vi.fn>).mock.calls as Array<[string, { apiKey?: string }]>
 				).filter(([, config]) => config.apiKey === "secret-to-be-deleted");
-				// Exactly 2 calls occurred during startup (initial cache load + startup background refresh)
-				expect(callsWithDeletedKey.length).toBe(2);
+				// Exactly 1 call occurred during startup (the saved list; the background refresh failed)
+				expect(callsWithDeletedKey.length).toBe(1);
 			} finally {
 				vi.useRealTimers();
 				fetchMock.mockRestore();
@@ -1725,10 +1733,8 @@ describe("/provimux-refresh command", () => {
 					onPrompt: async ({ message }: { message: string }) => {
 						promptCount += 1;
 						if (promptCount === 1) {
-							// While waiting at the prompt, background refresh finishes and discovers gemini is missing!
-							releaseBackground(
-								new Response(JSON.stringify({ models: [createCodexModel("gpt-4o")] }), { status: 200 }),
-							);
+							// While waiting at the prompt, the background refresh fails: recovery is scheduled
+							releaseBackground(new Response("{}", { status: 503 }));
 							await vi.advanceTimersByTimeAsync(100);
 							return message.includes("URL") ? "http://127.0.0.1:8317" : "bad-key";
 						}
@@ -1777,8 +1783,8 @@ describe("/provimux-refresh command", () => {
 				}
 				fetchCount += 1;
 				if (fetchCount === 1) {
-					// Startup background refresh drops gemini
-					return new Response(JSON.stringify({ models: [createCodexModel("gpt-4o")] }), { status: 200 });
+					// The start's background refresh fails: recovery is scheduled
+					throw new Error("503 Service Unavailable");
 				}
 				if (fetchCount === 2) {
 					// Login fetch hangs in-flight

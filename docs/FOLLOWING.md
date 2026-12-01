@@ -133,9 +133,11 @@ owner before it does. If the original is silent that long: `gh workflow enable f
 `main` takes a release by a merge commit. It is never rewritten.
 
 - **`main` is public and is itself a release channel.** A git install (`pi install git:github.com/ngvoicu/…`)
-  follows `main`: whatever lands there reaches those users at their next `pi update`, before and whether or not
-  npm gets a version. Tags and npm provenance point at commits of `main`; with a merge they stay its ancestors.
-- **What `pi update` does with a git install** (read in pi-coding-agent 1.6.0, `dist/core/package-manager.js`,
+  follows `main`: whatever lands there reaches those users at their next
+  `pi update --extension git:github.com/ngvoicu/pi-provimux` (and `/reload`), before and whether or not npm gets a
+  version. A bare `pi update` updates Pi itself, not its extensions. Tags and npm provenance point at commits of
+  `main`; with a merge they stay its ancestors.
+- **What an extension update does with a git install** (read in pi-coding-agent 1.6.0, `dist/core/package-manager.js`,
   `ensureGitRef`): it fetches the branch, then `git reset --hard` to it, `git clean -fdx`, and installs
   dependencies. So pi itself would survive a rewritten `main`. Everything else would not: a plain clone or a fork
   of this repository, a `git pull`, and the Forgejo mirror, which is fast-forward only by design and would stop.
@@ -414,8 +416,9 @@ pi-provimux's releases on it, from 1. The README says this once.
 - **It is a plain version.** No pre-release part, so `latest`, ranges and every installer treat it as an ordinary
   release.
 - **It only goes up**, in the order the releases happen: a newer base is always a greater version, and so is a
-  further release on the same base. That is all `pi update` needs: for `npm:pi-provimux` it asks npm for the
-  `latest` version and installs it when it is greater than the installed one.
+  further release on the same base. That is all `pi update --extension npm:pi-provimux` needs: it asks npm for
+  the `latest` version and installs it when it is greater than the installed one; `/reload` (or a new start) loads
+  it. A bare `pi update` updates Pi itself, not its extensions.
 - **Every publish goes to `latest`** (npm's default tag). No other dist-tag is used.
 - **Limits:** the original's minor must stay below 100 and its version a plain `X.Y.Z`; the guard refuses anything
   else, and the scheme is revisited then. Nothing depends on this package by range, so a first number that moves
@@ -757,8 +760,8 @@ In the order a commit meets them:
    bad release is answered by a greater version (4.3).
 
 **What is left, and accepted by the owner.** Hostile code that merges cleanly, touches only existing source files,
-passes the tests and survives a day in public lands on `main` (git installs get it at their next `pi update`) and
-is published to npm. Nothing automatic sees it. A merge also makes the original's whole history reachable from
+passes the tests and survives a day in public lands on `main` (git installs get it at their next
+`pi update --extension git:github.com/ngvoicu/pi-provimux`) and is published to npm. Nothing automatic sees it. A merge also makes the original's whole history reachable from
 `main`: an intermediate change the original later reverted stays in git history even though the guard, which
 compares trees, never sees it in the installed files.
 
@@ -814,19 +817,17 @@ by pushing a new version to `main`. That is the owner alone: the repository has 
 - **Repository secrets:** none, ever. A workflow that needs one is a change to this design.
 - **npm:** 2FA on the account; trusted publisher as in 4.4; tokens disallowed for the package.
 
-## 7. Open: the owner's project
+## 7. Updating an installed copy
 
-The repository was renamed from `pi-cliproxyapi-provider` on 2026-11-22, and the owner's pi installs
-`npm:pi-provimux`. One step of the owner's own is open (as of 2026-11-23): twelve files under his project's `v1/`
-(and one README there) still load the extension by the path of pi's old git checkout,
-`pi -e ~/.pi/agent/git/github.com/ngvoicu/pi-cliproxyapi-provider/extensions/index.ts`. The npm install lives in
-`~/.pi/agent/npm/node_modules/pi-provimux/`; the change, in that project and only by him:
+What a user types to get a newer pi-provimux, as the README says:
 
 ```sh
-grep -rIl '.pi/agent/git/github.com/ngvoicu/pi-cliproxyapi-provider/' v1 |
-  xargs sed -i '' 's#~/.pi/agent/git/github.com/ngvoicu/pi-cliproxyapi-provider/#~/.pi/agent/npm/node_modules/pi-provimux/#g'
-grep -rn 'pi-cliproxyapi-provider' v1    # nothing left
+pi update --extension npm:pi-provimux                        # an npm install
+pi update --extension git:github.com/ngvoicu/pi-provimux     # a git install, which follows main
 ```
+
+then `/reload` in each Pi that is open (or a new start), which loads the updated files. A bare `pi update` updates Pi
+itself and leaves extensions as they are; `pi update --all` updates both.
 
 ## 8. The owner's choices
 

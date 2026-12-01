@@ -2,11 +2,13 @@
  * Pure helpers for CLIProxyAPI baseUrl normalization, model mapping, and config I/O.
  */
 
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { createHash, randomBytes } from "node:crypto";
+import { chmodSync, mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { readStoredCredential } from "@earendil-works/pi-coding-agent";
 import type { FastPreference } from "./fast.ts";
 import { firstAccountEntries, type GatewayFigures, parseFigures, type SourcesReader } from "./figures.ts";
+import { isPiOffline } from "./offline.ts";
 import {
 	dearest,
 	fetchPriceCatalog,
@@ -18,6 +20,8 @@ import {
 	stripModelNamespace,
 } from "./prices.ts";
 import { type Account, parseAccounts, sourceLabel } from "./sources.ts";
+
+export { isPiOffline };
 
 // Local shape matching pi ThinkingLevelMap; avoid hard runtime peer imports here.
 export type ThinkingLevelMap = Partial<
@@ -64,6 +68,8 @@ const PI_THINKING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", 
 export interface ProvimuxConfigFile {
 	baseUrl?: string;
 	apiKey?: string;
+	/** The address `apiKey` was saved for (by /login): the key is sent nowhere else. Absent: `baseUrl`'s. */
+	apiKeyFor?: string;
 	providerId?: string;
 	providerName?: string;
 	fast?: FastPreference;
@@ -196,6 +202,58 @@ export const PRICES_SOURCE = "providers.dev";
 
 export interface ModelsCacheFile extends MappedModels {
 	fetchedAt: number;
+	/** Which key read this list (`keyFingerprint`): another key's saved list is not used. Absent in 105.0.11 or older. */
+	keyId?: string;
+}
+
+/** A short one-way fingerprint of a key, so a saved model list says which key read it without holding the key. */
+export function keyFingerprint(apiKey: string): string {
+	return createHash("sha256").update(`pi-provimux:${apiKey}`).digest("hex").slice(0, 16);
+}
+
+/** Whether two addresses name the same server endpoint (as normalized); an invalid one matches nothing. */
+export function sameServer(a: string, b: string): boolean {
+	try {
+		return resolveEndpoints(a).modelsUrl === resolveEndpoints(b).modelsUrl;
+	} catch {
+		return false;
+	}
+}
+
+/**
+ * Writes a file only its owner can read (0600), whatever the umask: a temporary file created 0600 next to it, then
+ * renamed over it, so no reader ever sees half a file or a wider mode. A directory it creates is 0700.
+ */
+export function writePrivateFile(path: string, text: string): void {
+	mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+	const temp = `${path}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`;
+	try {
+		writeFileSync(temp, text, { encoding: "utf8", mode: 0o600, flag: "wx" });
+		chmodSync(temp, 0o600);
+		renameSync(temp, path);
+	} catch (error) {
+		try {
+			unlinkSync(temp);
+		} catch {
+			// Never created, or already renamed.
+		}
+		throw error;
+	}
+}
+
+/** Makes an existing file owner-only (0600) if group or others can read or write it. Nothing if it is missing. */
+export function tightenFileMode(path: string): void {
+	try {
+		if ((statSync(path).mode & 0o077) !== 0) chmodSync(path, 0o600);
+	} catch {
+		// Missing, or not ours to change: nothing to do here.
+	}
+}
+
+/** provimux.json and the saved model list, owner-only: run at start, before anything reads them. */
+export function tightenSavedFiles(agentDir: string): void {
+	tightenFileMode(join(agentDir, CONFIG_FILE_NAME));
+	tightenFileMode(join(agentDir, MODELS_CACHE_FILE_NAME));
 }
 
 export interface OAuthRefreshMeta {
@@ -357,11 +415,16 @@ export function saveConfigFile(agentDir: string, config: ProvimuxConfigFile): Pr
 		...existing,
 		...config,
 	};
-	writeFileSync(configPath, `${JSON.stringify(next, null, 2)}\n`, "utf8");
+	// It may hold the client key: owner-only, written whole.
+	writePrivateFile(configPath, `${JSON.stringify(next, null, 2)}\n`);
 	return existing;
 }
 
-export function loadModelsCache(agentDir: string, baseUrlInput: string): ModelsCacheFile | null {
+/**
+ * The saved model list for this address. Given the key, a list another key read is not used (a list from 105.0.11 or
+ * older, which does not say, still is).
+ */
+export function loadModelsCache(agentDir: string, baseUrlInput: string, apiKey?: string): ModelsCacheFile | null {
 	const cachePath = join(agentDir, MODELS_CACHE_FILE_NAME);
 	try {
 		const parsed = JSON.parse(readFileSync(cachePath, "utf8")) as Partial<ModelsCacheFile>;
@@ -376,6 +439,9 @@ export function loadModelsCache(agentDir: string, baseUrlInput: string): ModelsC
 			return null;
 		}
 		const cache = parsed as ModelsCacheFile;
+		if (apiKey !== undefined && typeof cache.keyId === "string" && cache.keyId !== keyFingerprint(apiKey)) {
+			return null;
+		}
 		// Prices of another source (models.dev, before providers.dev's) are not shown, not even until the refresh.
 		if (cache.prices !== PRICES_SOURCE) {
 			return {
@@ -390,10 +456,10 @@ export function loadModelsCache(agentDir: string, baseUrlInput: string): ModelsC
 	}
 }
 
-export function saveModelsCache(agentDir: string, loaded: MappedModels, fetchedAt = Date.now()): void {
+export function saveModelsCache(agentDir: string, loaded: MappedModels, fetchedAt = Date.now(), apiKey?: string): void {
 	const cachePath = join(agentDir, MODELS_CACHE_FILE_NAME);
-	mkdirSync(dirname(cachePath), { recursive: true });
-	writeFileSync(cachePath, `${JSON.stringify({ ...loaded, fetchedAt }, null, 2)}\n`, "utf8");
+	const keyId = apiKey === undefined ? {} : { keyId: keyFingerprint(apiKey) };
+	writePrivateFile(cachePath, `${JSON.stringify({ ...loaded, fetchedAt, ...keyId }, null, 2)}\n`);
 }
 
 export function loadAuthConnection(agentDir: string, providerId: string): { baseUrl?: string; apiKey?: string } | null {
@@ -521,11 +587,24 @@ export function resolvePauseDefault(agentDir: string): boolean {
 	return file.pause;
 }
 
+export interface ConnectionStatus {
+	connection: ResolvedConnection | null;
+	/** The address in use. */
+	baseUrlInput: string;
+	/** A saved key exists, but for this other address: it is not sent to the one in use. */
+	keyHeldFor?: string;
+	/** The address in use is not one Pi can read (its error). */
+	invalidAddress?: string;
+}
+
 /**
- * Resolve connection settings.
- * Priority: env > provimux.json > auth.json (/login) > default baseUrl
+ * Resolve connection settings. The address: env > provimux.json > auth.json (/login) > the default. The key, bound to
+ * the address it was given for: PROVIMUX_API_KEY (given for this run, with whatever address it has); else provimux.json's
+ * `apiKey` (for its `apiKeyFor`, else its `baseUrl`, else the default) or the /login key (for the login's address),
+ * the first that was saved for the address in use. A key saved for another address is never used: no key, and
+ * `keyHeldFor` says where it belongs.
  */
-export function resolveConnection(agentDir: string, providerId: string): ResolvedConnection | null {
+export function resolveConnectionStatus(agentDir: string, providerId: string): ConnectionStatus {
 	let file: ProvimuxConfigFile = {};
 	try {
 		file = loadConfigFile(agentDir);
@@ -541,18 +620,57 @@ export function resolveConnection(agentDir: string, providerId: string): Resolve
 	}
 
 	const baseUrlInput = firstNonEmpty(process.env.PROVIMUX_BASE_URL, file.baseUrl, auth?.baseUrl, DEFAULT_BASE_URL)!;
-	const apiKey = firstNonEmpty(process.env.PROVIMUX_API_KEY, file.apiKey, auth?.apiKey);
-	if (!apiKey) {
-		return null;
+	let endpoints: ReturnType<typeof resolveEndpoints>;
+	try {
+		endpoints = resolveEndpoints(baseUrlInput);
+	} catch (error) {
+		return {
+			connection: null,
+			baseUrlInput,
+			invalidAddress: error instanceof Error ? error.message : String(error),
+		};
 	}
 
-	const endpoints = resolveEndpoints(baseUrlInput);
+	const candidates: Array<{ apiKey: string | undefined; for: string }> = [
+		{
+			apiKey: firstNonEmpty(file.apiKey),
+			for: firstNonEmpty(file.apiKeyFor, file.baseUrl, DEFAULT_BASE_URL)!,
+		},
+		{ apiKey: firstNonEmpty(auth?.apiKey), for: firstNonEmpty(auth?.baseUrl, DEFAULT_BASE_URL)! },
+	];
+	const given = firstNonEmpty(process.env.PROVIMUX_API_KEY);
+	const saved = candidates.filter((candidate) => candidate.apiKey !== undefined);
+	const apiKey = given ?? saved.find((candidate) => sameServer(candidate.for, baseUrlInput))?.apiKey;
+	if (!apiKey) {
+		return { connection: null, baseUrlInput, ...(saved[0] ? { keyHeldFor: saved[0].for } : {}) };
+	}
+
 	return {
+		connection: {
+			baseUrlInput,
+			apiKey,
+			inferenceBaseUrl: endpoints.inferenceBaseUrl,
+			modelsUrl: endpoints.modelsUrl,
+		},
 		baseUrlInput,
-		apiKey,
-		inferenceBaseUrl: endpoints.inferenceBaseUrl,
-		modelsUrl: endpoints.modelsUrl,
 	};
+}
+
+/** The connection to use, or null with no key for the address in use (see `resolveConnectionStatus`). */
+export function resolveConnection(agentDir: string, providerId: string): ResolvedConnection | null {
+	return resolveConnectionStatus(agentDir, providerId).connection;
+}
+
+/** Why there is no connection, in a sentence that ends with what to do. */
+export function describeMissingConnection(status: ConnectionStatus, providerName: string, providerId: string): string {
+	const login = `/login ${providerName} (or /login ${providerId})`;
+	if (status.invalidAddress) {
+		return `The ${providerName} address "${status.baseUrlInput}" is not one Pi can use (${status.invalidAddress}). Fix PROVIMUX_BASE_URL or ${CONFIG_FILE_NAME}, or type ${login} and enter the address as host:port.`;
+	}
+	if (status.keyHeldFor) {
+		return `The ${providerName} address is now ${status.baseUrlInput}, and the saved key was given for ${status.keyHeldFor}, so Pi sends it nowhere else. Type ${login} and enter this server's key, or set PROVIMUX_API_KEY.`;
+	}
+	return `${providerName} has no key set up (no login, no apiKey in ${CONFIG_FILE_NAME}, no PROVIMUX_API_KEY). Type ${login} and enter your server's address and key.`;
 }
 
 export function extractReasoningEfforts(model: CodexClientModel): string[] {
@@ -691,6 +809,16 @@ export class ModelsHttpError extends Error {
 	}
 }
 
+/** HTTP 200 from /v1/models with no model list in it (not JSON, or JSON of another shape): a wrong endpoint. */
+export class NotAModelListError extends Error {
+	constructor(url: string, detail: string) {
+		super(
+			`${url} answered, but not with a model list (${detail}): is this the address of a Provimux or CLIProxyAPI server?`,
+		);
+		this.name = "NotAModelListError";
+	}
+}
+
 export function isUnauthorizedModelsError(error: unknown): boolean {
 	return error instanceof ModelsHttpError && error.status === 401;
 }
@@ -711,18 +839,19 @@ export async function fetchCodexModels(
 		signal: requestSignal,
 	});
 
-	// Login validation only requires HTTP 200; non-2xx means credentials/baseUrl failed.
-	if (!response.ok) {
+	// Only HTTP 200 with a model list is a model list: any other status means the address or the key failed.
+	if (response.status !== 200) {
 		const body = await response.text().catch(() => "");
 		throw new ModelsHttpError(response.status, response.statusText, body);
 	}
 
-	// Status 200 is enough for success, even when the catalog is empty or non-JSON.
+	// An empty list is a list; a page that is not JSON, or JSON without a list, is a wrong endpoint.
+	const text = await response.text();
 	let payload: unknown;
 	try {
-		payload = await response.json();
+		payload = JSON.parse(text);
 	} catch {
-		return [];
+		throw new NotAModelListError(modelsUrl, text.trim() ? "not JSON" : "an empty body");
 	}
 
 	if (Array.isArray(payload)) {
@@ -737,7 +866,7 @@ export async function fetchCodexModels(
 			return obj.data;
 		}
 	}
-	return [];
+	throw new NotAModelListError(modelsUrl, "JSON without a models or data list");
 }
 
 export interface ResolvedModelsResult {
@@ -1102,10 +1231,19 @@ export function mergeModelsWithExistingCache(
 	};
 }
 
+/** Pi is offline and there is no saved model list for this address and key: nothing was asked. */
+export class OfflineNoCacheError extends Error {
+	constructor(baseUrlInput: string) {
+		super(`Pi is offline (--offline or PI_OFFLINE), and there is no saved model list for ${baseUrlInput}`);
+		this.name = "OfflineNoCacheError";
+	}
+}
+
 /**
- * Load mapped models from the matching cache, or fetch remotely and update the cache.
- * A forced refresh bypasses the cache read but still retains models missing from the
- * fresh catalog. replaceCache writes that catalog as-is after a successful fetch.
+ * Load mapped models from the matching cache, or fetch remotely and update the cache. Only a list saved for this
+ * address and key is read. A forced refresh bypasses the cache read but still retains models missing from the fresh
+ * catalog. replaceCache writes the fetched catalog as-is (no merge with the saved list). offline: the saved list
+ * (whatever its modes) and nothing sent; with none, OfflineNoCacheError.
  */
 export async function resolveMappedModels(
 	agentDir: string,
@@ -1121,14 +1259,20 @@ export async function resolveMappedModels(
 		staleTtlMs?: number;
 		/** How the list is read: a reader shared with the rest of the extension. */
 		readSources?: SourcesReader;
+		/** Pi is offline: the saved list only, nothing sent. */
+		offline?: boolean;
 	} = {},
 ): Promise<ResolvedModelsResult> {
 	const cacheMatchesFastMode = (cache: ModelsCacheFile): boolean =>
 		(options.fastMode === undefined || (cache.fastMode ?? false) === options.fastMode) &&
 		claudeMessagesMode(cache.claudeMessages) === (options.claudeMessages ?? "off");
 
-	const existingCache = loadModelsCache(agentDir, baseUrlInput);
-	if (!options.forceRefresh && !options.replaceCache) {
+	const existingCache = loadModelsCache(agentDir, baseUrlInput, apiKey);
+	if (options.offline) {
+		if (existingCache) return { loaded: existingCache, fromCache: true };
+		throw new OfflineNoCacheError(baseUrlInput);
+	}
+	if (!options.forceRefresh) {
 		if (existingCache && cacheMatchesFastMode(existingCache)) {
 			return { loaded: existingCache, fromCache: true };
 		}
@@ -1156,7 +1300,7 @@ export async function resolveMappedModels(
 	if (!options.signal?.aborted && (options.shouldCommit?.() ?? true)) {
 		// On disk only a list that names credentials is recorded; none listed reads as not known, as before.
 		const { listsCredentials: _known, ...rest } = merged;
-		saveModelsCache(agentDir, listsCredentials ? merged : rest);
+		saveModelsCache(agentDir, listsCredentials ? merged : rest, Date.now(), apiKey);
 	}
 	return { loaded: merged, fromCache: false };
 }

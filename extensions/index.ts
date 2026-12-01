@@ -45,19 +45,23 @@ import {
 	CREDENTIAL_TTL_MS,
 	DEFAULT_BASE_URL,
 	decodeRefreshMeta,
+	describeMissingConnection,
 	encodeRefreshMeta,
 	fetchModelSources,
 	firstNonEmpty,
 	isModelReferencedAsDefault,
+	isPiOffline,
 	isUnauthorizedModelsError,
 	loadAuthConnection,
 	loadConfigFile,
 	loadConfiguredDefaultSettings,
 	type MappedModels,
+	OfflineNoCacheError,
 	type PiProviderModel,
 	resolveAnsweredDefault,
 	resolveClaudeMessagesDefault,
 	resolveConnection,
+	resolveConnectionStatus,
 	resolveEndpoints,
 	resolveFastDefault,
 	resolveIdentity,
@@ -65,6 +69,7 @@ import {
 	resolvePauseDefault,
 	resolveTpsDefault,
 	saveConfigFile,
+	tightenSavedFiles,
 	withSessionAffinity,
 } from "./lib.ts";
 import type { PauseController } from "./pause.ts";
@@ -296,15 +301,29 @@ async function promptConnection(
 		`Set up ${defaults.providerName}: enter the address of your Provimux or CLIProxyAPI server, then its client key. Give the address as host:port, for example http://127.0.0.1:8317.`,
 	);
 
-	const baseUrlRaw = await callbacks.onPrompt({
-		message: `${defaults.providerName} server URL (Enter keeps ${defaults.baseUrl}):`,
-		placeholder: defaults.baseUrl,
-		allowEmpty: true,
-	});
-	const baseUrlInput = firstNonEmpty(baseUrlRaw, defaults.baseUrl)!;
-
-	// Validate early so users get a clear error before typing the API key.
-	resolveEndpoints(baseUrlInput);
+	// An address Pi cannot read is asked again, before the key: as for a server that does not answer.
+	let promptDefault = defaults.baseUrl;
+	let baseUrlInput: string;
+	while (true) {
+		const baseUrlRaw = await callbacks.onPrompt({
+			message: `${defaults.providerName} server URL (Enter keeps ${promptDefault}):`,
+			placeholder: promptDefault,
+			allowEmpty: true,
+		});
+		const candidate = firstNonEmpty(baseUrlRaw, promptDefault)!;
+		try {
+			resolveEndpoints(candidate);
+			baseUrlInput = candidate;
+			break;
+		} catch (error) {
+			const message = error instanceof Error ? error.message : String(error);
+			callbacks.onProgress?.(
+				`"${candidate}" is not an address Pi can use (${message}). Enter it as host:port, for example http://127.0.0.1:8317.`,
+			);
+			// Enter must not keep an address that cannot work.
+			if (candidate === promptDefault) promptDefault = DEFAULT_BASE_URL;
+		}
+	}
 
 	const apiKey = (
 		await callbacks.onPrompt({
@@ -349,8 +368,10 @@ async function configureAndRegister(options: {
 	} = options;
 
 	const refresh = refreshCoordinator.begin();
+	// A login's list replaces the saved one: nothing of another key's or another address's list is kept.
 	const { loaded } = await resolveMappedModels(agentDir, baseUrlInput, apiKey, {
 		forceRefresh: true,
+		replaceCache: true,
 		fastMode: fastMode.isEnabled(),
 		claudeMessages: resolveClaudeMessagesDefault(agentDir),
 		signal: refresh.signal,
@@ -364,6 +385,8 @@ async function configureAndRegister(options: {
 		saveConfigFile(agentDir, {
 			baseUrl: baseUrlInput,
 			apiKey,
+			// The key is for this address only: a later change of the address alone does not send it elsewhere.
+			apiKeyFor: baseUrlInput,
 			providerId,
 			providerName,
 		});
@@ -786,23 +809,10 @@ export function registerRefreshCommand(options: {
 	agentDir: string;
 	providerId: string;
 	providerName: string;
-	defaultBaseUrl: string;
-	streamSimple: ProvimuxCodexStreamSimple;
-	fastMode: FastModeController;
-	refreshCoordinator?: ModelRefreshCoordinator;
-	onRefresh?: (connection: NonNullable<ReturnType<typeof resolveConnection>>) => Promise<RefreshResult | undefined>;
+	/** Reloads the list for the connection and registers it; undefined when a newer load superseded it. */
+	onRefresh: (connection: NonNullable<ReturnType<typeof resolveConnection>>) => Promise<RefreshResult | undefined>;
 }): void {
-	const {
-		pi,
-		agentDir,
-		providerId,
-		providerName,
-		defaultBaseUrl,
-		streamSimple,
-		fastMode,
-		refreshCoordinator,
-		onRefresh,
-	} = options;
+	const { pi, agentDir, providerId, providerName, onRefresh } = options;
 
 	const refreshHandler =
 		(name: string) =>
@@ -812,53 +822,20 @@ export function registerRefreshCommand(options: {
 				return;
 			}
 
-			const connection = resolveConnection(agentDir, providerId);
-			if (!connection) {
+			const status = resolveConnectionStatus(agentDir, providerId);
+			if (!status.connection) {
 				ctx.ui.notify(
-					`${providerName} has no key set up (no login, no apiKey in ${CONFIG_FILE_NAME}, no PROVIMUX_API_KEY), so there is no model list to reload. Type /login ${providerName} (or /login ${providerId}) and enter your server's address and key.`,
+					status.invalidAddress || status.keyHeldFor
+						? `${describeMissingConnection(status, providerName, providerId)} Until then there is no model list to reload.`
+						: `${providerName} has no key set up (no login, no apiKey in ${CONFIG_FILE_NAME}, no PROVIMUX_API_KEY), so there is no model list to reload. Type /login ${providerName} (or /login ${providerId}) and enter your server's address and key.`,
 					"error",
 				);
 				return;
 			}
 
 			try {
-				let result: RefreshResult | undefined;
-				if (onRefresh) {
-					result = await onRefresh(connection);
-					if (!result) return;
-				} else {
-					const refresh = refreshCoordinator?.begin();
-					const { loaded } = await resolveMappedModels(agentDir, connection.baseUrlInput, connection.apiKey, {
-						forceRefresh: true,
-						replaceCache: true,
-						fastMode: fastMode.isEnabled(),
-						claudeMessages: resolveClaudeMessagesDefault(agentDir),
-						signal: refresh?.signal,
-						shouldCommit: refresh ? () => refreshCoordinator?.isCurrent(refresh.generation) ?? true : undefined,
-					});
-					if (refresh && !refreshCoordinator?.isCurrent(refresh.generation)) return;
-					fastMode.setSupportedModelIds(loaded.fastModelIds);
-
-					const hasStoredLogin = hasLoginCredential(agentDir, providerId);
-					registerProvider(pi, {
-						providerId,
-						providerName,
-						baseUrlInput: connection.baseUrlInput,
-						apiKey: hasStoredLogin ? undefined : connection.apiKey,
-						models: loaded.models,
-						defaultBaseUrl,
-						agentDir,
-						streamSimple,
-						fastMode,
-						refreshCoordinator,
-					});
-
-					result = {
-						modelCount: loaded.models.length,
-						modelsUrl: loaded.modelsUrl,
-						staleCount: loaded.models.filter((m) => m.stale).length,
-					};
-				}
+				const result = await onRefresh(status.connection);
+				if (!result) return;
 
 				const staleSuffix =
 					result.staleCount && result.staleCount > 0
@@ -889,8 +866,22 @@ export { resolveEndpoints, toPiModel } from "./lib.ts";
 
 export default async function (pi: ExtensionAPI): Promise<void> {
 	const agentDir = getAgentDir();
+	// provimux.json can hold the client key: owner-only, also when an older version wrote it 0644.
+	tightenSavedFiles(agentDir);
 	const identity = resolveIdentity(agentDir);
-	const defaultBaseUrl = resolveDefaultBaseUrl(agentDir, identity.providerId);
+	// An address Pi cannot read (PROVIMUX_BASE_URL, provimux.json) must not stop the extension: /login still works.
+	let defaultBaseUrl = resolveDefaultBaseUrl(agentDir, identity.providerId);
+	try {
+		resolveEndpoints(defaultBaseUrl);
+	} catch (error) {
+		const message = error instanceof Error ? error.message : String(error);
+		logWarn(
+			`the address "${defaultBaseUrl}" is not one Pi can use (${message}); registering with ${DEFAULT_BASE_URL} until /login ${identity.providerName} sets one.`,
+		);
+		defaultBaseUrl = DEFAULT_BASE_URL;
+	}
+	// Pi started offline: nothing is sent at start or in the background (the saved list only).
+	const offline = isPiOffline();
 
 	// The elapsed/TPS footer ships inside this entry point so pi lists the package once.
 	let tpsEnabled = true;
@@ -1041,6 +1032,7 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 	fastFooter.register(pi);
 
 	const scheduleActiveRecovery = (): void => {
+		if (offline) return;
 		modelRefreshCoordinator.scheduleRecovery(async () => {
 			const activeConn = resolveConnection(agentDir, identity.providerId);
 			if (!activeConn) {
@@ -1089,7 +1081,8 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 	// the start, on /provimux-refresh), as before; from a gateway that gives prices and cache lifetimes per providers.dev
 	// entry, that read asks for them too.
 	const gateway = new GatewayList(fetchModelSources, () => {
-		const current = resolveConnection(agentDir, identity.providerId);
+		// Offline: an answer that names a new entry brings no read of the list.
+		const current = offline ? null : resolveConnection(agentDir, identity.providerId);
 		return current
 			? { plainModelsUrl: resolveEndpoints(current.baseUrlInput).plainModelsUrl, apiKey: current.apiKey }
 			: null;
@@ -1104,7 +1097,8 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 	const upstreams = new UpstreamsAnnouncer(
 		pi,
 		identity.providerId,
-		() => resolveConnection(agentDir, identity.providerId),
+		// Offline: the routes are not looked up for other extensions.
+		() => (offline ? null : resolveConnection(agentDir, identity.providerId)),
 		routesFrom,
 		undefined,
 		gateway,
@@ -1176,7 +1170,8 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 		modelRefreshCoordinator.stop();
 	});
 
-	const connection = resolveConnection(agentDir, identity.providerId);
+	const connectionStatus = resolveConnectionStatus(agentDir, identity.providerId);
+	const connection = connectionStatus.connection;
 	// The model loads read the list through the shared reader: what they read is also what the routes and the price of
 	// each answer use. A load that asks for figures (the saved list had them) tells the reader to ask so too.
 	const readSources: SourcesReader = (url, apiKey, timeoutMs, signal, figures) => {
@@ -1185,7 +1180,7 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 	};
 	const registerConfiguredProvider = async (
 		currentConnection: { baseUrlInput: string; apiKey: string },
-		options: { forceRefresh?: boolean; replaceCache?: boolean } = {},
+		options: { forceRefresh?: boolean; replaceCache?: boolean; offline?: boolean } = {},
 	): Promise<RefreshResult | undefined> => {
 		const refresh = modelRefreshCoordinator.begin();
 		try {
@@ -1201,6 +1196,7 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 					signal: refresh.signal,
 					shouldCommit: () => modelRefreshCoordinator.isCurrent(refresh.generation),
 					readSources,
+					offline: options.offline,
 				},
 			);
 			if (!modelRefreshCoordinator.isCurrent(refresh.generation)) return undefined;
@@ -1235,11 +1231,15 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 						checkAndNotifyStaleModel(activeContext);
 					}
 				}
-				if (!options.forceRefresh) {
-					void registerConfiguredProvider(currentConnection, { forceRefresh: true }).catch(() => {
-						// Suppressed: logging this into the TUI corrupts the display.
-						// The refresh path already reschedules the next attempt.
-					});
+				// The start's reload from the server: its list replaces the saved one, so a model the server no longer
+				// lists (Serve only my names, another key) is gone after a restart. Not when Pi is offline.
+				if (!options.forceRefresh && !options.offline) {
+					void registerConfiguredProvider(currentConnection, { forceRefresh: true, replaceCache: true }).catch(
+						() => {
+							// Suppressed: logging this into the TUI corrupts the display.
+							// The refresh path already reschedules the next attempt.
+						},
+					);
 				}
 			} else {
 				handleRefreshOutcome(loaded);
@@ -1286,10 +1286,6 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 		agentDir,
 		providerId: identity.providerId,
 		providerName: identity.providerName,
-		defaultBaseUrl,
-		streamSimple,
-		fastMode,
-		refreshCoordinator: modelRefreshCoordinator,
 		onRefresh: async (currentConnection) => {
 			gateway.forgetReads();
 			const result = await registerConfiguredProvider(currentConnection, { forceRefresh: true, replaceCache: true });
@@ -1307,6 +1303,10 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 	});
 
 	if (!connection) {
+		if (connectionStatus.invalidAddress || connectionStatus.keyHeldFor) {
+			logWarn(describeMissingConnection(connectionStatus, identity.providerName, identity.providerId));
+			return;
+		}
 		logInfo(
 			`not configured yet. Use /login ${identity.providerName} or /login ${identity.providerId}. ` +
 				`Menu path: /login → Sign in with an account → ${identity.providerName}. ` +
@@ -1316,14 +1316,19 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 	}
 
 	try {
-		await registerConfiguredProvider(connection);
+		// No saved list that matches: the first load replaces whatever was saved (another mode's list).
+		await registerConfiguredProvider(connection, { offline, replaceCache: true });
 	} catch (error) {
 		const message = error instanceof Error ? error.message : String(error);
-		if (isUnauthorizedModelsError(error)) {
+		if (error instanceof OfflineNoCacheError) {
+			logWarn(
+				`${message}: no ${identity.providerName} models are registered, and nothing was sent. Start Pi without --offline, or type /provimux-refresh to ask the server now.`,
+			);
+		} else if (isUnauthorizedModelsError(error)) {
 			logWarn(`models request unauthorized (${message}). Use /login ${identity.providerName} to reconfigure.`);
 		} else {
 			logWarn(
-				`failed to load models (${message}). Use /login ${identity.providerName} or check ${CONFIG_FILE_NAME} / PROVIMUX_* env vars.`,
+				`failed to load models (${message}). When the server answers, type /provimux-refresh or /reload; or use /login ${identity.providerName}, or check ${CONFIG_FILE_NAME} / PROVIMUX_* env vars.`,
 			);
 		}
 	}
