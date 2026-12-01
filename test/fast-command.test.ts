@@ -185,7 +185,7 @@ describe("speed commands", () => {
 		expect(loadConfigFile(agentDir)).toEqual({ fast: preference });
 		expect(harness.onStatusChange).toHaveBeenCalledTimes(1);
 		expect(harness.notify).toHaveBeenLastCalledWith(
-			`${label} mode is on, saved for later starts, but the current model (gpt-5.6-sol) is not asked for the ${name === "fast" ? "priority" : "Ultra Fast"} tier (its providers.dev entry does not offer it, or it is sent in Claude's own format), so its requests stay as they are. It applies to the Provimux models whose providers.dev entry offers that service tier, except those sent in Claude's own format. Type /${name} again to turn it off.`,
+			`${label} mode is on, saved for later starts, but the current model (gpt-5.6-sol) is not asked for the ${name === "fast" ? "priority" : "Ultra Fast"} tier (its providers.dev entry does not offer it, or it is sent in Claude's own format or with Pi's OpenAI Responses adapter), so its requests stay as they are. It applies to the Provimux models whose providers.dev entry offers that service tier, except those sent in Claude's own format or with Pi's OpenAI Responses adapter. Type /${name} again to turn it off.`,
 			"warning",
 		);
 

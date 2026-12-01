@@ -40,6 +40,18 @@ export interface PiProviderModelCompat {
 export const ANTHROPIC_MESSAGES_API = "anthropic-messages";
 
 /**
+ * pi API id used for OpenAI models every account of which is an OpenAI API key (`codex`, `apikey`): Pi's own OpenAI
+ * Responses adapter, over HTTP to the gateway's `/v1/responses`, one serialisation of the whole conversation each turn.
+ */
+export const OPENAI_RESPONSES_API = "openai-responses";
+
+/**
+ * What a saved model list records of which models get which request format (`MappedModels.formats`): a list saved
+ * before API-key OpenAI models went to `openai-responses` is read again (offline, it is still used).
+ */
+export const MODEL_FORMATS = "openai-responses for API-key OpenAI models";
+
+/**
  * A Claude-format model as registered: pi sends the session's id with each of its turns (`x-session-affinity`), so
  * the proxy binds the conversation by that id and `/provimux-route` can name it. Codex-format models already send
  * theirs (`session-id`). Applied where models are registered, so a model list read from the cache gets it too.
@@ -167,7 +179,10 @@ export interface PiProviderModel {
 	maxTokens?: number;
 	thinkingLevelMap?: ThinkingLevelMap;
 	compat?: PiProviderModelCompat;
-	/** Set to "anthropic-messages" for Claude models sent in Claude's own format; unset = the Codex format. */
+	/**
+	 * "anthropic-messages" for Claude models sent in Claude's own format, "openai-responses" for OpenAI models served
+	 * only by OpenAI API keys (Pi's own adapter); unset = the Codex format.
+	 */
 	api?: string;
 	stale?: boolean;
 	lastSeenAt?: number;
@@ -255,6 +270,8 @@ export interface MappedModels {
 	 * used.
 	 */
 	values?: typeof VALUES_SOURCE;
+	/** Which models get which request format (`MODEL_FORMATS`): a list without it is read again when online. */
+	formats?: typeof MODEL_FORMATS;
 }
 
 /** What a saved model list records of where its values come from (`MappedModels.values`). */
@@ -344,6 +361,8 @@ export function resolveEndpoints(baseUrlInput: string): {
 	rootOrigin: string;
 	/** Base URL for Claude Messages requests (the client appends /v1/messages). */
 	messagesBaseUrl: string;
+	/** Base URL for OpenAI Responses requests (Pi's OpenAI adapter appends /responses): the gateway's /v1. */
+	responsesBaseUrl: string;
 	/** Plain OpenAI model list, which carries owned_by. */
 	plainModelsUrl: string;
 } {
@@ -378,6 +397,7 @@ export function resolveEndpoints(baseUrlInput: string): {
 		modelsUrl,
 		rootOrigin: url.origin,
 		messagesBaseUrl: `${url.origin}${rootPath}`,
+		responsesBaseUrl: `${url.origin}${rootPath}/v1`,
 		plainModelsUrl: `${url.origin}${modelsPath}`,
 	};
 }
@@ -872,7 +892,7 @@ export function toPiModel(
 		const compat = effortSwitch(claudeFormat.compat);
 		return {
 			...common,
-			api: ANTHROPIC_MESSAGES_API,
+			api: claudeFormat.api ?? ANTHROPIC_MESSAGES_API,
 			reasoning: hasReasoning,
 			...(thinkingLevelMap ? { thinkingLevelMap } : {}),
 			...(compat ? { compat } : {}),
@@ -984,6 +1004,8 @@ function asRecord(value: unknown): Record<string, unknown> | undefined {
 // ---------------------------------------------------------------------------
 
 export interface ClaudeFormatEntry {
+	/** The pi API the model is sent with: absent, "anthropic-messages"; "openai-responses" for Pi's OpenAI catalog. */
+	api?: string;
 	compat?: PiProviderModelCompat;
 	/** The value Pi sends for each of its levels; which levels a model has is providers.dev's (its listing). */
 	thinkingLevelMap?: ThinkingLevelMap;
@@ -1000,12 +1022,17 @@ export interface ClaudeFormatCatalog {
 	exact: Map<string, ClaudeFormatEntry>;
 }
 
-export function buildClaudeFormatCatalog(models: ReadonlyArray<BuiltinAnthropicModel>): ClaudeFormatCatalog {
+export function buildClaudeFormatCatalog(
+	models: ReadonlyArray<BuiltinAnthropicModel>,
+	/** The pi API of the catalog's models: absent, Claude's Messages format. */
+	api?: string,
+): ClaudeFormatCatalog {
 	const catalog: ClaudeFormatCatalog = { exact: new Map() };
 	for (const model of models) {
 		const id = model.id?.trim();
 		if (!id || catalog.exact.has(id)) continue;
 		catalog.exact.set(id, {
+			...(api ? { api } : {}),
 			// Pi's switches, never its prices (a fallback model's cost is Pi's, not providers.dev's).
 			...(model.compat ? { compat: withoutPrices(model.compat) as PiProviderModelCompat } : {}),
 			...(model.thinkingLevelMap ? { thinkingLevelMap: { ...model.thinkingLevelMap } } : {}),
@@ -1028,6 +1055,48 @@ export async function loadBuiltinClaudeFormatCatalog(): Promise<ClaudeFormatCata
 		return buildClaudeFormatCatalog(builtins.getBuiltinModels("anthropic") ?? []);
 	} catch {
 		return buildClaudeFormatCatalog([]);
+	}
+}
+
+// ---------------------------------------------------------------------------
+// OpenAI Responses format (API-key OpenAI models)
+//
+// An OpenAI model every account of which is an OpenAI API key is sent with Pi's own `openai-responses` adapter to the
+// gateway's /v1/responses, as Pi sends it to OpenAI directly: the whole conversation in one serialisation every turn
+// (the Codex format's WebSocket sends only new items, and re-sends everything in another serialisation after a
+// reconnect, which OpenAI's cache does not match), and a route pi-cache-keeper keeps warm. A ChatGPT login, a model
+// with any other account, and a model Pi's OpenAI catalog lacks by its exact id stay on the Codex format.
+// ---------------------------------------------------------------------------
+
+/** Whether every account that serves a model is an OpenAI API key (`codex`, `apikey`); none listed: no. */
+export function servedByOpenAIKeysOnly(accounts: readonly Account[] | undefined): boolean {
+	return (
+		(accounts?.length ?? 0) > 0 &&
+		accounts!.every((account) => account.provider === "codex" && account.kind === "apikey")
+	);
+}
+
+/** Pi's switches for a model served only by OpenAI API keys whose exact id Pi's OpenAI catalog has; else none. */
+export function openaiFormatFor(
+	modelId: string,
+	accounts: readonly Account[] | undefined,
+	catalog: ClaudeFormatCatalog,
+): ClaudeFormatEntry | undefined {
+	if (!servedByOpenAIKeysOnly(accounts)) return undefined;
+	const entry = findClaudeFormatEntry(modelId, catalog);
+	return entry ? { ...entry, api: OPENAI_RESPONSES_API } : undefined;
+}
+
+/** pi's built-in OpenAI models via the pi-ai peer, as `openai-responses` entries; empty if they cannot be loaded. */
+export async function loadBuiltinOpenAIFormatCatalog(): Promise<ClaudeFormatCatalog> {
+	try {
+		const builtins = (await import("@earendil-works/pi-ai/providers/all")) as {
+			getBuiltinModels: (provider: string) => Array<BuiltinAnthropicModel & { api?: string }>;
+		};
+		const models = (builtins.getBuiltinModels("openai") ?? []).filter((model) => model.api === OPENAI_RESPONSES_API);
+		return buildClaudeFormatCatalog(models, OPENAI_RESPONSES_API);
+	} catch {
+		return buildClaudeFormatCatalog([], OPENAI_RESPONSES_API);
 	}
 }
 
@@ -1126,16 +1195,23 @@ export async function loadMappedModels(
 	signal?: AbortSignal,
 	claudeMode: ClaudeMessagesMode = "off",
 	/** How the list is read (a shared reader); providers.dev's answers where the caller holds them. */
-	list: { readSources?: SourcesReader; dataset?: (refs: string[]) => Promise<Dataset>; timeoutMs?: number } = {},
+	list: {
+		readSources?: SourcesReader;
+		dataset?: (refs: string[]) => Promise<Dataset>;
+		timeoutMs?: number;
+		/** Pi's OpenAI catalog (`loadBuiltinOpenAIFormatCatalog`): given, for a test. */
+		openaiCatalog?: ClaudeFormatCatalog;
+	} = {},
 ): Promise<MappedModels> {
 	const claudeWanted = claudeMode !== "off";
 	const timeoutMs = list.timeoutMs ?? MODELS_REQUEST_TIMEOUT_MS;
 	const endpoints = resolveEndpoints(baseUrlInput);
 	// One request serves both: the owners decide the Claude format, the accounts name the entries and the route's words.
-	const [remoteModels, sources, claudeCatalog] = await Promise.all([
+	const [remoteModels, sources, claudeCatalog, openaiCatalog] = await Promise.all([
 		fetchCodexModels(endpoints.modelsUrl, apiKey, timeoutMs, signal),
 		(list.readSources ?? fetchModelSources)(endpoints.plainModelsUrl, apiKey, timeoutMs, signal),
 		claudeWanted ? loadBuiltinClaudeFormatCatalog() : Promise.resolve(undefined),
+		list.openaiCatalog ?? loadBuiltinOpenAIFormatCatalog(),
 	]);
 	const routes = new Map(
 		remoteModels.map((model) => {
@@ -1163,14 +1239,16 @@ export async function loadMappedModels(
 			});
 			const responses = registeredValues(data, route, plain(undefined, null), "responses");
 			// The Messages format always sends an output limit: only for a model providers.dev gives one for.
-			const claudeFormat =
+			const messagesFormat =
 				claudeWanted && claudeCatalog && responses.max_output !== null
 					? claudeFormatFor(id, sources.owners, claudeCatalog)
 					: undefined;
-			const api = claudeFormat ? ANTHROPIC_MESSAGES_API : undefined;
-			const values = claudeFormat ? registeredValues(data, route, plain(api, null), "messages") : responses;
-			// A tier only where one is sent (Claude-format models go to /v1/messages without one), and only one the entry's
-			// service_tier control offers.
+			// Served only by OpenAI API keys, and in Pi's OpenAI catalog: Pi's own adapter, as Pi sends it to OpenAI.
+			const claudeFormat = messagesFormat ?? openaiFormatFor(id, sources.accounts.get(id), openaiCatalog);
+			const api = claudeFormat ? (claudeFormat.api ?? ANTHROPIC_MESSAGES_API) : undefined;
+			const values = messagesFormat ? registeredValues(data, route, plain(api, null), "messages") : responses;
+			// A tier only where one is sent (Claude-format models go to /v1/messages without one, and Pi's own OpenAI
+			// adapter is not given one), and only one the entry's service_tier control offers.
 			const serviceTiers = claudeFormat ? [] : sentTiersOf(values);
 			const priced = pricesAt(data, route, api, serviceTiers, at);
 			const source = sourceLabel(sources.accounts.get(id) ?? []);
@@ -1208,6 +1286,7 @@ export async function loadMappedModels(
 		...("held" in data ? { providersDev: (data as HeldDataset).held } : {}),
 		...nextChangeOf(data, refs, at),
 		values: VALUES_SOURCE,
+		formats: MODEL_FORMATS,
 	};
 	return applyFastMode(mappedModels, fastMode);
 }
@@ -1411,7 +1490,7 @@ export async function resolveMappedModels(
 ): Promise<ResolvedModelsResult> {
 	// A saved list holds each model's price with and without each service tier: any Fast mode reads it.
 	const cacheMatches = (cache: ModelsCacheFile): boolean =>
-		claudeMessagesMode(cache.claudeMessages) === (options.claudeMessages ?? "off");
+		claudeMessagesMode(cache.claudeMessages) === (options.claudeMessages ?? "off") && cache.formats === MODEL_FORMATS;
 	// A saved list is priced at the instant it is used, from providers.dev's answers held (R4), for the mode in use.
 	const priced = (cache: ModelsCacheFile): ModelsCacheFile => {
 		const routed = cache.models.flatMap((model) => (model.route ? namedEntries(model.route) : []));

@@ -458,6 +458,14 @@ interface ApiImplementation {
 
 const CLAUDE_SCOPE_KEY = Symbol.for("pi-provimux.claude-messages-scope.v2");
 
+/**
+ * Where a process keeps an API's wrap: one wrap per API, so each implementation (Claude's Messages, OpenAI Responses)
+ * is wrapped once and given back on its own. Claude Messages keeps the key it had.
+ */
+function scopeKey(api: string): symbol {
+	return api === "anthropic-messages" ? CLAUDE_SCOPE_KEY : Symbol.for(`pi-provimux.answered-scope.${api}.v1`);
+}
+
 type Method = "stream" | "streamSimple";
 
 /** What is wrapped, and what was there before. */
@@ -482,13 +490,14 @@ function unwrap(wrap: Wrap): void {
 }
 
 /**
- * Gives each request to this provider's Claude Messages models its own callbacks (`answeredOptions`), as the
- * provider's own stream does for the Codex format. pi sends those models with pi-ai's `anthropic-messages`
- * implementation, not the provider's stream, so its calls are wrapped where pi looks the implementation up; other
- * providers' requests go through unchanged. The implementation is changed in place, not registered anew: pi-ai's
- * compat functions treat their built-in providers as built-in only while the implementation is the one they made.
+ * Gives each request to this provider's models of a pi-ai API its own callbacks (`answeredOptions`), as the
+ * provider's own stream does for the Codex format. pi sends its Claude Messages models with pi-ai's
+ * `anthropic-messages` implementation and its API-key OpenAI models with `openai-responses`, not the provider's stream,
+ * so their calls are wrapped where pi looks the implementation up; other providers' requests go through unchanged. The
+ * implementation is changed in place, not registered anew: pi-ai's compat functions treat their built-in providers as
+ * built-in only while the implementation is the one they made.
  *
- * One wrap for the process: every loaded copy of the extension shares it. When the last copy shuts down, the
+ * One wrap for the process per API: every loaded copy of the extension shares it. When the last copy shuts down, the
  * implementation gets its own `stream` and `streamSimple` back, the same functions as before. pi replaces the
  * implementation when it reloads extensions; a copy loaded after that wraps the new one.
  * Returns what to call when this copy of the extension shuts down.
@@ -498,9 +507,10 @@ export function answeredClaudeMessages(
 	getApiProvider: (api: string) => unknown,
 	api = "anthropic-messages",
 ): () => void {
-	const global = globalThis as { [CLAUDE_SCOPE_KEY]?: ClaudeScope };
-	global[CLAUDE_SCOPE_KEY] ??= { providers: new Map() };
-	const scope = global[CLAUDE_SCOPE_KEY];
+	const key = scopeKey(api);
+	const global = globalThis as Record<symbol, ClaudeScope | undefined>;
+	global[key] ??= { providers: new Map() };
+	const scope = global[key]!;
 	const found = getApiProvider(api) as ApiImplementation | undefined;
 	const implementation =
 		found && typeof found.stream === "function" && typeof found.streamSimple === "function" ? found : undefined;

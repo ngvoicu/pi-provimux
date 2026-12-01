@@ -230,6 +230,45 @@ describe("each request's own callbacks", () => {
 	});
 });
 
+describe("the answered marker on Pi's openai-responses adapter", () => {
+	it("wraps openai-responses for this provider, apart from anthropic-messages: one wrap per API", () => {
+		const seen: unknown[] = [];
+		const record = (_model: { provider: string }, _context: unknown, options?: unknown) => seen.push(options);
+		const make = () => ({ stream: record.bind(null), streamSimple: record.bind(null) });
+		const implementations: Record<string, ReturnType<typeof make>> = {
+			"anthropic-messages": make(),
+			"openai-responses": make(),
+		};
+		const lookup = (api: string) => implementations[api];
+		const own = (api: string) => ({ ...implementations[api]! });
+		const messages = own("anthropic-messages");
+		const responses = own("openai-responses");
+		const options = { onProviderStreamEvent: () => {} };
+		const wrappedFor = (api: string, provider: string) => {
+			implementations[api]!.streamSimple({ provider }, {}, options);
+			return seen.at(-1) !== options;
+		};
+
+		const releaseMessages = answeredClaudeMessages("provimux", lookup);
+		const releaseResponses = answeredClaudeMessages("provimux", lookup, "openai-responses");
+		// Each API's implementation is wrapped, for this provider's requests only.
+		expect(implementations["openai-responses"]!.streamSimple).not.toBe(responses.streamSimple);
+		expect(implementations["openai-responses"]!.stream).not.toBe(responses.stream);
+		expect(wrappedFor("openai-responses", "provimux")).toBe(true);
+		expect(wrappedFor("openai-responses", "openai")).toBe(false);
+		expect(wrappedFor("anthropic-messages", "provimux")).toBe(true);
+
+		// Releasing one API's wrap leaves the other's in place.
+		releaseMessages();
+		expect(implementations["anthropic-messages"]!.streamSimple).toBe(messages.streamSimple);
+		expect(wrappedFor("openai-responses", "provimux")).toBe(true);
+		releaseResponses();
+		expect(implementations["openai-responses"]!.stream).toBe(responses.stream);
+		expect(implementations["openai-responses"]!.streamSimple).toBe(responses.streamSimple);
+		expect(wrappedFor("openai-responses", "provimux")).toBe(false);
+	});
+});
+
 describe("the events", () => {
 	/** The session's selection, as pi's context gives it: a virtual model of another provider, never the request's. */
 	const selection = { provider: "router", id: "virtual" };

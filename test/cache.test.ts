@@ -12,6 +12,7 @@ import {
 	loadMappedModels,
 	loadModelsCache,
 	type MappedModels,
+	MODEL_FORMATS,
 	MODELS_CACHE_FILE_NAME,
 	MODELS_REQUEST_TIMEOUT_MS,
 	mergeModelsWithExistingCache,
@@ -64,6 +65,7 @@ function createMappedModels(
 		modelsUrl: endpoints.modelsUrl,
 		...(options.fastMode === undefined ? {} : { fastMode: options.fastMode }),
 		values: VALUES_SOURCE,
+		formats: MODEL_FORMATS,
 	};
 }
 
@@ -598,6 +600,60 @@ describe("provider startup cache behavior", () => {
 				expect(claude).toMatchObject({ api: "anthropic-messages", baseUrl: "http://127.0.0.1:8317" });
 				expect(gpt?.api).toBeUndefined();
 				expect(gpt?.baseUrl).toBeUndefined();
+			} finally {
+				fetchMock.mockRestore();
+			}
+		});
+	});
+
+	it("registers API-key OpenAI models on Pi's openai-responses adapter at the gateway's /v1; a ChatGPT-login model is unchanged", async () => {
+		await withTempAgentDir(async (agentDir) => {
+			writeConfig(agentDir, { baseUrl: "http://127.0.0.1:8317", apiKey: "key" });
+			const data = withEntry(withEntry(exampleDataset(), "openai/gpt-6.1-sol"), "openai/gpt-6.2-sol");
+			const answered = (entry: string) => [{ entry, on: "2026-12-01" }];
+			const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+				const url = String(input);
+				const answer = providersDevAnswer(data, url);
+				if (answer) return answer;
+				if (url.includes("client_version")) {
+					return new Response(
+						JSON.stringify({ models: [createCodexModel("gpt-6.1-sol"), createCodexModel("gpt-6.2-sol")] }),
+						{ status: 200 },
+					);
+				}
+				return new Response(
+					JSON.stringify({
+						contract: 2,
+						data: [
+							{
+								id: "gpt-6.1-sol",
+								owned_by: "openai",
+								accounts: [{ provider: "codex", kind: "apikey", answered: answered("openai/gpt-6.1-sol") }],
+							},
+							{
+								id: "gpt-6.2-sol",
+								owned_by: "openai",
+								accounts: [{ provider: "codex", kind: "oauth", answered: answered("openai/gpt-6.2-sol") }],
+							},
+						],
+					}),
+					{ status: 200 },
+				);
+			});
+			const { pi } = createPiMock();
+			try {
+				await providerExtension(pi);
+				const calls = (pi.registerProvider as unknown as { mock: { calls: any[][] } }).mock.calls;
+				const config = calls.at(-1)?.[1];
+				const models = config?.models as Array<{ id: string; api?: string; baseUrl?: string; compat?: object }>;
+				const key = models.find((m) => m.id === "gpt-6.1-sol");
+				const login = models.find((m) => m.id === "gpt-6.2-sol");
+				expect(key).toMatchObject({ api: "openai-responses", baseUrl: "http://127.0.0.1:8317/v1" });
+				expect(key?.compat).not.toHaveProperty("sendSessionAffinityHeaders");
+				expect(login?.api).toBeUndefined();
+				expect(login?.baseUrl).toBeUndefined();
+				// The provider's own stream stays the Codex format's: pi-cache-keeper sees openai-responses as Pi's own.
+				expect(config?.api).toBe("provimux-codex-responses");
 			} finally {
 				fetchMock.mockRestore();
 			}

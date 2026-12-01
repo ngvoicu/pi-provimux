@@ -108,7 +108,7 @@ export function registerRouteCommand(options: RouteCommandOptions): void {
 		const showUrl = `${root}/v1/provimux/session-route`;
 		const releaseUrl = `${root}/v1/provimux/session-route/release`;
 		// Named exactly as this model's turns name the conversation: Pi's Claude format sends x-session-affinity, its
-		// Codex format session-id (clamped as Pi clamps it).
+		// Codex format and its OpenAI Responses adapter session-id (clamped as Pi clamps it; Pi's ids are shorter).
 		const sessionId = ctx.sessionManager.getSessionId();
 		const claudeFormat = model.api === ANTHROPIC_MESSAGES_API;
 		const header: Record<string, string> = claudeFormat

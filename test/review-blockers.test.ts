@@ -13,6 +13,7 @@ import {
 	encodeRefreshMeta,
 	fetchCodexModels,
 	loadModelsCache,
+	MODEL_FORMATS,
 	MODELS_CACHE_FILE_NAME,
 	NotAModelListError,
 	type PiProviderModel,
@@ -98,6 +99,7 @@ function savedList(baseUrl: string, ids: string[], apiKey?: string): void {
 			modelsUrl: endpoints.modelsUrl,
 			claudeMessages: "off",
 			values: VALUES_SOURCE,
+			formats: MODEL_FORMATS,
 		},
 		Date.now(),
 		apiKey,
@@ -409,6 +411,7 @@ describe("5. a new key's list replaces the old one", () => {
 				modelsUrl: endpoints.modelsUrl,
 				claudeMessages: "off",
 				values: VALUES_SOURCE,
+				formats: MODEL_FORMATS,
 				fetchedAt: Date.now(),
 			}),
 		);

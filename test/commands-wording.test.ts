@@ -109,7 +109,7 @@ describe("what /fast and /ultrafast say", () => {
 			?.handler("", { model: supported, ui: { notify } } as unknown as ExtensionCommandContext);
 		expect(fastMode.getServiceTierFor(supported.id)).toBeUndefined();
 		expect(notify).toHaveBeenLastCalledWith(
-			"Fast mode is on, saved for later starts, but Fast is unavailable for the current model (gpt-5.6-sol): an account the server may answer it from names no providers.dev entry (or the entries it names disagree), so whether that account supports the priority tier is unknown, and the tier is not sent. It applies to the Provimux models whose providers.dev entry offers that service tier, except those sent in Claude's own format. Type /fast again to turn it off.",
+			"Fast mode is on, saved for later starts, but Fast is unavailable for the current model (gpt-5.6-sol): an account the server may answer it from names no providers.dev entry (or the entries it names disagree), so whether that account supports the priority tier is unknown, and the tier is not sent. It applies to the Provimux models whose providers.dev entry offers that service tier, except those sent in Claude's own format or with Pi's OpenAI Responses adapter. Type /fast again to turn it off.",
 			"warning",
 		);
 	});
@@ -122,7 +122,7 @@ describe("what /fast and /ultrafast say", () => {
 		const notify = vi.fn();
 		await commands.get("fast")?.handler("", { ui: { notify } } as unknown as ExtensionCommandContext);
 		expect(notify).toHaveBeenLastCalledWith(
-			"Fast mode is on, saved for later starts, but no model is selected. It applies to the Provimux models whose providers.dev entry offers that service tier, except those sent in Claude's own format. Type /fast again to turn it off.",
+			"Fast mode is on, saved for later starts, but no model is selected. It applies to the Provimux models whose providers.dev entry offers that service tier, except those sent in Claude's own format or with Pi's OpenAI Responses adapter. Type /fast again to turn it off.",
 			"warning",
 		);
 	});

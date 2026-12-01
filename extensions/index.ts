@@ -57,6 +57,7 @@ import {
 	loadConfiguredDefaultSettings,
 	type MappedModels,
 	OfflineNoCacheError,
+	OPENAI_RESPONSES_API,
 	type PiProviderModel,
 	resolveAnsweredDefault,
 	resolveClaudeMessagesDefault,
@@ -422,17 +423,25 @@ function createOAuthHandlers(options: {
 				return models;
 			}
 			try {
-				const { inferenceBaseUrl, messagesBaseUrl } = resolveEndpoints(meta.baseUrl);
+				const endpoints = resolveEndpoints(meta.baseUrl);
 				return models.map((model) =>
-					model.provider === providerId
-						? { ...model, baseUrl: model.api === ANTHROPIC_MESSAGES_API ? messagesBaseUrl : inferenceBaseUrl }
-						: model,
+					model.provider === providerId ? { ...model, baseUrl: baseUrlFor(model.api, endpoints) } : model,
 				);
 			} catch {
 				return models;
 			}
 		},
 	};
+}
+
+/**
+ * Where a model's requests go, by its format: Claude's Messages format to the gateway's root (the client appends
+ * /v1/messages), Pi's OpenAI Responses adapter to its /v1, the Codex format to its /backend-api.
+ */
+export function baseUrlFor(api: string | undefined, endpoints: ReturnType<typeof resolveEndpoints>): string {
+	if (api === ANTHROPIC_MESSAGES_API) return endpoints.messagesBaseUrl;
+	if (api === OPENAI_RESPONSES_API) return endpoints.responsesBaseUrl;
+	return endpoints.inferenceBaseUrl;
 }
 
 /** The models last registered, by provider id: an answer's settlement reads its model's format from here. */
@@ -491,7 +500,9 @@ function registerProvider(
 					models: models.map((model) =>
 						model.api === ANTHROPIC_MESSAGES_API
 							? { ...withSessionAffinity(model), baseUrl: endpoints.messagesBaseUrl }
-							: model,
+							: model.api === OPENAI_RESPONSES_API
+								? { ...model, baseUrl: endpoints.responsesBaseUrl }
+								: model,
 					) as Array<PiProviderModel & { maxTokens: number }>,
 				}
 			: {}),
@@ -692,9 +703,9 @@ export function registerFastCommands(options: {
 							? `the current model (${currentModel.id}) is not a Provimux model, so its requests stay as they are`
 							: fastMode.isTierSupportUnknown(currentModel.id)
 								? `${label} is unavailable for the current model (${currentModel.id}): an account the server may answer it from names no providers.dev entry (or the entries it names disagree), so whether that account supports the ${tier} tier is unknown, and the tier is not sent`
-								: `the current model (${currentModel.id}) is not asked for the ${tier} tier (its providers.dev entry does not offer it, or it is sent in Claude's own format), so its requests stay as they are`;
+								: `the current model (${currentModel.id}) is not asked for the ${tier} tier (its providers.dev entry does not offer it, or it is sent in Claude's own format or with Pi's OpenAI Responses adapter), so its requests stay as they are`;
 					ctx.ui.notify(
-						`${label} mode is on, saved for later starts${instead}, but ${current}. It applies to the Provimux models whose providers.dev entry offers that service tier, except those sent in Claude's own format. Type /${name} again to turn it off.`,
+						`${label} mode is on, saved for later starts${instead}, but ${current}. It applies to the Provimux models whose providers.dev entry offers that service tier, except those sent in Claude's own format or with Pi's OpenAI Responses adapter. Type /${name} again to turn it off.`,
 						"warning",
 					);
 				}
@@ -1101,14 +1112,17 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 	}
 	if (answeredEnabled)
 		registerAnsweredFooter(pi, identity.providerId, () => listsCredentials || upstreams.namesAnswers());
-	// The Claude Messages models are sent by pi-ai's own implementation: their requests get their own callbacks there.
+	// The Claude Messages and OpenAI Responses models are sent by pi-ai's own implementations: their requests get their
+	// own callbacks there, one wrap for each API.
 	try {
 		const { getApiProvider } = await import("@earendil-works/pi-ai/compat");
-		const release = answeredClaudeMessages(identity.providerId, getApiProvider);
-		pi.on("session_shutdown", () => release());
+		for (const api of [ANTHROPIC_MESSAGES_API, OPENAI_RESPONSES_API]) {
+			const release = answeredClaudeMessages(identity.providerId, getApiProvider, api);
+			pi.on("session_shutdown", () => release());
+		}
 	} catch (error) {
 		const message = error instanceof Error ? error.message : String(error);
-		logWarn(`what answered Claude Messages requests is not told: ${message}`);
+		logWarn(`what answered Claude Messages and OpenAI Responses requests is not told: ${message}`);
 	}
 
 	let activeContext: ExtensionContext | undefined;

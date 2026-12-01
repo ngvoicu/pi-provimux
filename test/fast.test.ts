@@ -360,7 +360,7 @@ describe("Fast catalog mapping", () => {
 		// gpt-5.4's entry offers priority and ultrafast; gpt-5.5's entry offers none (acme/acme-large's control), though the
 		// gateway lists a tier for it; the other two name no entry.
 		const data = withEntry(withServiceTiers(exampleDataset(), "openai/gpt-5.4"), "openai/gpt-5.5");
-		const named = (entry: string) => [{ provider: "codex", kind: "apikey", answered: [{ entry, on: "2026-12-01" }] }];
+		const named = (entry: string) => [{ provider: "codex", kind: "oauth", answered: [{ entry, on: "2026-12-01" }] }];
 		const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
 			const answer = providersDevAnswer(data, String(input));
 			if (answer) return answer;
@@ -418,7 +418,7 @@ describe("Fast pricing mapping", () => {
 			if (String(input).endsWith("include=entries")) {
 				const answered = [{ entry: "openai/gpt-5.6-sol", on: "2026-12-01" }];
 				return Response.json(
-					served({ data: [{ id: "gpt-5.6-sol", accounts: [{ provider: "codex", kind: "apikey", answered }] }] }),
+					served({ data: [{ id: "gpt-5.6-sol", accounts: [{ provider: "codex", kind: "oauth", answered }] }] }),
 				);
 			}
 			return new Response(

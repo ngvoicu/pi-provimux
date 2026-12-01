@@ -101,6 +101,15 @@ What you will see:
 - **No two providers.dev datasets are mixed.** When a later dataset can be read only in part, the last complete set is
   used, and Pi's log names its dataset and date. That set is kept until a newer one is complete, however many partial
   ones arrive in between.
+- **OpenAI models on an API key go through Pi's own OpenAI adapter.** A model every account of which is an OpenAI API
+  key (provider `codex`, kind `apikey`), and whose exact id Pi's catalog has, is registered with
+  `api: "openai-responses"` at the server's `/v1`, as Claude models are put on `anthropic-messages`. Pi then sends it
+  the whole conversation in one serialisation every turn, as it does to OpenAI directly. On the Codex WebSocket, a
+  reconnect (Pi's 45-minute socket age limit) re-sent everything in another serialisation than the server's, and after
+  about 18 idle minutes OpenAI matched only the instructions and tools: 8,431 of 64,203 tokens. pi-cache-keeper can
+  keep these models warm now; it refused the Codex stream. They lose Fast and Ultra Fast (no service tier is sent)
+  and the WebSocket transport, as the Claude Messages models do. ChatGPT logins, a model with any other account
+  (a login and a key, another provider's key), and an id Pi's catalog lacks stay on the Codex format.
 - **The first start after updating loads the model list from the server again.** A list saved by 105.0.12 or older
   is not used. Offline with only such a list, no models load until Pi is online once.
 - **A saved key not bound to a gateway** (no `apiKeyFor`) is still sent nowhere. Pi now says `Your saved key is not
@@ -143,6 +152,11 @@ The details:
 - **The models' fields:** `serviceTiers` (the tiers the entry offers), `tierCosts` with `null` for an offered tier with
   no published price, `reasoningDefault` (the published default effort), `maxTokens` left out where it is unknown,
   and `route` (the accounts as read), so that a saved list is priced at the instant it is used.
+- **`openai-responses` models:** `servedByOpenAIKeysOnly`, `openaiFormatFor` and `loadBuiltinOpenAIFormatCatalog`
+  (`extensions/lib.ts`) pick them, from the contract-2 rows' provider and kind. Pi's OpenAI catalog gives their compat
+  switches and the value sent for each thinking level; providers.dev gives which levels, and the effort switch. The
+  answered marker wraps pi-ai's `openai-responses` implementation as it wraps `anthropic-messages`, one wrap per API
+  in the process. A saved list records `formats`; a list without it is read again when online (offline it is used).
 - **The unknown-window guard's limit:** Pi asks extensions in the order they were loaded. Another extension's own
   threshold compaction may start before pi-provimux cancels it (README).
 - **Tests:** providers.dev's 26 worked examples (`test/fixtures/reading-examples.json`) run through the reader and

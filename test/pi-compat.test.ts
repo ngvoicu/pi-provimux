@@ -169,7 +169,7 @@ describe("pi 0.82.0 compatibility", () => {
 					return Response.json(
 						served({
 							data: [
-								{ id: "gpt-5.6-sol", accounts: [{ provider: "codex", kind: "apikey", answered }] },
+								{ id: "gpt-5.6-sol", accounts: [{ provider: "codex", kind: "oauth", answered }] },
 								{ id: "custom-model" },
 							],
 						}),

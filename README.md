@@ -126,7 +126,8 @@ take an address or key: use `/login Provimux` for that. More: [Model cache](#mod
 
 **What they do.** They ask the server for a faster service tier: `/fast` for the priority tier, `/ultrafast` for the
 Ultra Fast one. Only Provimux models whose providers.dev entry offers that tier (its `service_tier` control lists
-`priority` for Fast, `ultrafast` for Ultra Fast) and that are not sent in Claude's own format are asked; on the others
+`priority` for Fast, `ultrafast` for Ultra Fast) and that are not sent in Claude's own format or with Pi's
+[OpenAI Responses adapter](#openai-responses-format-api-keys) are asked; on the others
 nothing changes. Where the entry offers the tier and providers.dev publishes no price for it, Pi counts it at 0 and says
 so: `price unknown` beside the tier in the footer, in the command's message, and in `/provimux-route`. How fast an answer comes and what it costs is the server's to decide. The same command again turns the mode
 off; the other command switches to it directly.
@@ -140,7 +141,7 @@ Fast mode is on, saved for later starts: requests to gpt-5.6-sol ask the server 
 
 Then `/ultrafast` reads `Ultra Fast mode is on, saved for later starts (in place of Fast mode): …`, and `/ultrafast` again
 reads `Ultra Fast mode is off, saved for later starts: requests no longer ask for a faster service tier.` On a Provimux model that is
-not asked: `Fast mode is on, saved for later starts, but the current model (claude-opus-5-5) is not asked for the priority tier (its providers.dev entry does not offer it, or it is sent in Claude's own format), so its requests stay as they are. It applies to the Provimux models whose providers.dev entry offers that service tier, except those sent in Claude's own format. Type /fast again to turn it off.` On another provider's model it says that the model is not a Provimux model.
+not asked: `Fast mode is on, saved for later starts, but the current model (claude-opus-5-5) is not asked for the priority tier (its providers.dev entry does not offer it, or it is sent in Claude's own format or with Pi's OpenAI Responses adapter), so its requests stay as they are. It applies to the Provimux models whose providers.dev entry offers that service tier, except those sent in Claude's own format or with Pi's OpenAI Responses adapter. Type /fast again to turn it off.` On another provider's model it says that the model is not a Provimux model.
 
 **What it changes, and for how long.** This Pi window, all its sessions, and every later start that uses the same
 `~/.pi/agent`: the choice is saved as `fast` in `provimux.json`, until you type the command again. Other Pi windows
@@ -150,7 +151,7 @@ reloaded, the mode is turned back in this window and the command says whether th
 prices where [providers.dev](https://providers.dev) states them.
 
 **What they do not do.** They do not switch you to another model, and they do nothing on Claude models sent in
-Claude's own format. More: [Fast and Ultra Fast modes](#fast-and-ultra-fast-modes).
+Claude's own format or on OpenAI models sent with Pi's OpenAI Responses adapter. More: [Fast and Ultra Fast modes](#fast-and-ultra-fast-modes).
 
 ### /pause and /continue
 
@@ -306,6 +307,9 @@ Added in pi-provimux:
 
 - **[Claude Messages format](#claude-messages-format).** Claude models go to `/v1/messages` in Claude's own format,
   automatically where safe. With Pi's long cache retention, that brings Anthropic's 1-hour prompt cache.
+- **[OpenAI Responses format (API keys)](#openai-responses-format-api-keys).** OpenAI models served only by OpenAI API
+  keys go to `/v1/responses` with Pi's own OpenAI adapter, as Pi sends them to OpenAI directly, so the prompt cache
+  holds across idle reconnects and pi-cache-keeper can keep them warm.
 - **[Where each model comes from, in its name](#where-each-model-comes-from-in-its-name).** With Provimux, a model's
   name ends with the keys that serve it: `Claude Opus 5.5 · Anthropic api, fallback OpenRouter api`.
 - **[Where each model comes from, for other extensions](#where-each-model-comes-from-for-other-extensions).** Over
@@ -510,7 +514,7 @@ The provider keeps a separate cache file so startup stays fast when CLIProxyAPI 
 
 `~/.pi/agent/provimux-models.json`
 
-The cache stores only model metadata and derived endpoint URLs — the model list, Fast-capable IDs, `inferenceBaseUrl`, `modelsUrl`, a `fetchedAt` timestamp, and `keyId`, a short one-way fingerprint of the key that read it, so another key's list is not used. A list without `keyId` is never used, online or offline: the start treats it as no saved list; nor is one without the `values` mark of providers.dev's values. A saved list holds each model's price without a tier and with each service tier, and is priced for the Fast or Ultra Fast mode in use when it is registered, offline too, as a list just read is. It **never** stores your API key or other credentials. It is written owner-only (0600).
+The cache stores only model metadata and derived endpoint URLs — the model list, Fast-capable IDs, `inferenceBaseUrl`, `modelsUrl`, a `fetchedAt` timestamp, and `keyId`, a short one-way fingerprint of the key that read it, so another key's list is not used. A list without `keyId` is never used, online or offline: the start treats it as no saved list; nor is one without the `values` mark of providers.dev's values. One without the `formats` mark (saved before API-key OpenAI models went to [Pi's OpenAI adapter](#openai-responses-format-api-keys)) is read again from the server when online, and used offline. A saved list holds each model's price without a tier and with each service tier, and is priced for the Fast or Ultra Fast mode in use when it is registered, offline too, as a list just read is. It **never** stores your API key or other credentials. It is written owner-only (0600).
 
 | Property | Value |
 |----------|-------|
@@ -604,6 +608,33 @@ instead of the Codex Responses format every other model uses. This happens autom
   conversation already running when you update to a version that sends it is bound afresh once for each model, at its
   next message on it: that message is routed as a new conversation's, and may read the conversation once without
   cache.
+
+## OpenAI Responses format (API keys)
+
+OpenAI models that only OpenAI API keys serve are sent with Pi's built-in `openai-responses` adapter to the server's
+`/v1/responses`, instead of the Codex format. This happens automatically; nothing needs configuring.
+
+- **Which models:** those whose every account in the server's contract-2 list (`/v1/models?include=entries`) is an
+  OpenAI API key (provider `codex`, kind `apikey`), **and** that Pi's built-in OpenAI catalog has by exactly that id.
+  Their compat flags, and the value Pi sends for each thinking level, come from Pi's catalog; which levels they have,
+  and every other value, is providers.dev's. Everything else stays on the Codex format: a model served by a ChatGPT
+  login, by a login and a key, by another provider's key or by no listed account, an id Pi's catalog lacks, and
+  Claude models kept on the Codex format.
+- **Why:** this is how Pi sends these models to OpenAI directly: the whole conversation, in one serialisation, on
+  every turn. On the Codex WebSocket Pi sends only the new items, and the server rebuilds the rest from OpenAI's own
+  output; after a reconnect (Pi closes a socket after 45 minutes) Pi sends everything in its own serialisation, which
+  OpenAI's cache does not match after an idle spell (8,431 of 64,203 tokens read from cache in one measured case). It
+  also makes these models eligible for [pi-cache-keeper](https://github.com/ngvoicu/pi-cache-keeper)'s keep-warm,
+  which refuses the Codex stream.
+- **Not available for these models:** Fast and Ultra Fast (no service tier is sent; they keep their standard price
+  under `/fast` and `/ultrafast`) and the Codex WebSocket transport, as for the
+  [Claude Messages](#claude-messages-format) models. Thinking, tools, images and auto-compaction work as before.
+- **The conversation is named:** Pi's adapter sends the session's id in `session-id`, as the Codex format does, so
+  Provimux binds the conversation by it and [`/provimux-route`](#provimux-route) finds it.
+- **Which route answered** is told for these requests as for the others: pi-provimux wraps pi-ai's `openai-responses`
+  implementation for this provider's requests, as it wraps `anthropic-messages`.
+- The first start after updating reads the model list again. The first request of an ongoing session after a model
+  switches formats is a cache miss.
 
 ## Where each model comes from, in its name
 

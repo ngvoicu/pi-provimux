@@ -73,6 +73,7 @@ describe("resolveEndpoints", () => {
 			modelsUrl: "http://127.0.0.1:8317/v1/models?client_version=pi",
 			rootOrigin: "http://127.0.0.1:8317",
 			messagesBaseUrl: "http://127.0.0.1:8317",
+			responsesBaseUrl: "http://127.0.0.1:8317/v1",
 			plainModelsUrl: "http://127.0.0.1:8317/v1/models",
 		});
 	});
@@ -80,6 +81,7 @@ describe("resolveEndpoints", () => {
 	it("derives the Claude Messages base and plain model list under a path prefix", () => {
 		const result = resolveEndpoints("https://proxy.example.com/cpa/v1");
 		expect(result.messagesBaseUrl).toBe("https://proxy.example.com/cpa");
+		expect(result.responsesBaseUrl).toBe("https://proxy.example.com/cpa/v1");
 		expect(result.plainModelsUrl).toBe("https://proxy.example.com/cpa/v1/models");
 	});
 
