@@ -35,6 +35,18 @@ then `/reload`.
   with several entries (one entry's whole price can be less than another entry would cost).
 - **Tests:** the CLI tests run Pi online behind a guard that refuses every connection but the fixtures' ports, and
   fail on any refused attempt; new tests cover each item above.
+- **Upgrading from 105.0.11:** a saved key with no `apiKeyFor` is unbound and sent nowhere, not even to the address it
+  was saved with: no address is guessed from `baseUrl` or `auth.json`. Pi says
+  `pi-provimux 105.0.12: run /login once to bind your key to its gateway`; one `/login` binds it.
+  `PROVIMUX_API_KEY` still works without a login.
+- **A model list is a list whose every row has a non-empty string `id`** (`slug` in a Codex list); an empty list
+  still counts. `{"data":[{"status":"healthy"}]}` or `["service ready"]` is an error, and a login saves nothing.
+- **A saved list from 105.0.11 or older (no `keyId`) is never used**, online or offline: the start treats it as no
+  saved list.
+- **Offline, the Fast and Ultra Fast prices are applied** to the saved list before it is registered, by the same
+  function as for a list just read: `PROVIMUX_FAST=true` offline registers the price an online refresh does.
+- **The startup retry after an outage replaces the saved list**, as the first background refresh does: a model the
+  server dropped is gone.
 - **Removed:** the unreachable second implementation of `/provimux-refresh`; the maintainer document's personal
   migration notes, replaced with the update steps.
 

@@ -145,7 +145,11 @@ describe("pi 0.82.0 compatibility", () => {
 		await withTempAgentDir(async (agentDir) => {
 			writeFileSync(
 				join(agentDir, "provimux.json"),
-				JSON.stringify({ baseUrl: "http://127.0.0.1:8317", apiKey: "stored-key" }),
+				JSON.stringify({
+					baseUrl: "http://127.0.0.1:8317",
+					apiKey: "stored-key",
+					apiKeyFor: "http://127.0.0.1:8317",
+				}),
 				"utf8",
 			);
 
@@ -271,7 +275,11 @@ describe("pi 0.82.0 compatibility", () => {
 			);
 			writeFileSync(
 				join(agentDir, "provimux.json"),
-				JSON.stringify({ baseUrl: "http://127.0.0.1:8317", apiKey: "stored-key" }),
+				JSON.stringify({
+					baseUrl: "http://127.0.0.1:8317",
+					apiKey: "stored-key",
+					apiKeyFor: "http://127.0.0.1:8317",
+				}),
 				"utf8",
 			);
 
@@ -347,7 +355,11 @@ describe("pi 0.82.0 compatibility", () => {
 		await withTempAgentDir(async (agentDir) => {
 			writeFileSync(
 				join(agentDir, "provimux.json"),
-				JSON.stringify({ baseUrl: "http://127.0.0.1:8317", apiKey: "stored-key" }),
+				JSON.stringify({
+					baseUrl: "http://127.0.0.1:8317",
+					apiKey: "stored-key",
+					apiKeyFor: "http://127.0.0.1:8317",
+				}),
 				"utf8",
 			);
 			writeFileSync(

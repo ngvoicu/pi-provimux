@@ -355,7 +355,7 @@ This plugin needs both **baseUrl** and **apiKey**. Pi's built-in `/login` only s
 
 When `provimux.json` or `PROVIMUX_API_KEY` already holds a key and no account login is stored, Pi also offers **Sign in with an API key**. Do not use it: it stores only the key, in `auth.json`, and after a restart Pi does not use that key for Provimux (with a login stored, the extension sets Provimux up for account logins only). The next start says `Provider is not configured: provimux`, and a saved default or a resumed session moves to another provider if you have one. Use **Sign in with an account**, or put `apiKey` and `baseUrl` in `provimux.json`. If you already used it, remove the `provimux` entry from `auth.json` (`/logout`) and log in with an account.
 
-**Which key wins.** The extension reads the address from the `PROVIMUX_*` variables first, then `provimux.json`, then the login in `auth.json` (see [Resolution order](#environment-overrides)). The key is bound to the address it was given for: `PROVIMUX_API_KEY` is used with whatever address is in use; a key in `provimux.json` only with its `apiKeyFor` (written by `/login`), or, without one, its `baseUrl`; the login's key only with the login's address. Of those, `provimux.json`'s wins over the login's. A key saved for another address is never sent: Pi loads no models and asks you to log in. The account login writes its address and key into `provimux.json` as well, so after it the two agree. Change the key or the proxy with an account `/login`. If you set a key in `PROVIMUX_API_KEY` while an account login is stored, the model list is loaded with it but requests still carry the stored login's key: run `/login` again, or remove the `provimux` entry from `auth.json`.
+**Which key wins.** The extension reads the address from the `PROVIMUX_*` variables first, then `provimux.json`, then the login in `auth.json` (see [Resolution order](#environment-overrides)). The key is bound to the address it was given for: `PROVIMUX_API_KEY` is used with whatever address is in use; a saved key only when `apiKeyFor` in `provimux.json` (written by `/login`) names the address in use. No address is guessed for a saved key: one without `apiKeyFor` (saved by 105.0.11 or older, or written by hand) is sent nowhere, and Pi says `pi-provimux 105.0.12: run /login once to bind your key to its gateway`. A key saved for another address is never sent either: Pi loads no models and asks you to log in. The account login writes its address and key into `provimux.json` as well, so after it the two agree. Change the key or the proxy with an account `/login`. If you set a key in `PROVIMUX_API_KEY` while an account login is stored, the model list is loaded with it but requests still carry the stored login's key: run `/login` again, or remove the `provimux` entry from `auth.json`.
 
 ### Preferred: /login shortcuts
 
@@ -388,7 +388,7 @@ Then choose:
 
 Final login validation calls `{root}/v1/models?client_version=pi` (this always bypasses the model cache and forces a fresh remote query):
 
-- **HTTP 200 with a model list** (JSON with a `models` or `data` list, or a list) → login succeeds (an empty list is still OK) and the model cache is replaced
+- **HTTP 200 with a model list** (JSON with a `models` or `data` list, or a list, whose every row has a non-empty string `id`, or `slug` as Codex lists name it) → login succeeds (an empty list is still OK) and the model cache is replaced
 - **any other status, a body that is not such a list (an HTML page, no body), or a network error** → login fails, nothing is saved, and you are prompted to re-enter base URL + API key
 - **an address Pi cannot read** → the address is asked again, before the key
 
@@ -423,7 +423,7 @@ Optional fields:
 | ------- | --------- | ------------- |
 | `baseUrl` | `http://127.0.0.1:8317` | Provimux or CLIProxyAPI address |
 | `apiKey` | _(required unless set via /login or env)_ | Bearer token / CPA API key |
-| `apiKeyFor` | `baseUrl` | The address `apiKey` is for (written by `/login`); with another address in use, the key is not sent |
+| `apiKeyFor` | _(none: the key is sent nowhere)_ | The address `apiKey` is for (written by `/login`); with another address in use, or without it, the key is not sent |
 | `providerId` | `provimux` | Provider id shown in `/model` (written here by `/login`) |
 | `providerName` | `Provimux` | Display name in `/login` and UI (written here by `/login`) |
 | `fast` | `false` | Persisted speed preference: `false` (off), `true` (Fast), or `"ultrafast"` (Ultra Fast) |
@@ -506,7 +506,7 @@ The provider keeps a separate cache file so startup stays fast when CLIProxyAPI 
 
 `~/.pi/agent/provimux-models.json`
 
-The cache stores only model metadata and derived endpoint URLs — the model list, Fast-capable IDs, `inferenceBaseUrl`, `modelsUrl`, a `fetchedAt` timestamp, and `keyId`, a short one-way fingerprint of the key that read it, so another key's list is not used. It **never** stores your API key or other credentials. It is written owner-only (0600).
+The cache stores only model metadata and derived endpoint URLs — the model list, Fast-capable IDs, `inferenceBaseUrl`, `modelsUrl`, a `fetchedAt` timestamp, and `keyId`, a short one-way fingerprint of the key that read it, so another key's list is not used. A list without `keyId` (105.0.11 or older) is never used, online or offline: the start treats it as no saved list. A saved list is priced for the Fast or Ultra Fast mode in use when it is registered, offline too, as a list just read is. It **never** stores your API key or other credentials. It is written owner-only (0600).
 
 | Property | Value |
 |----------|-------|
@@ -518,7 +518,7 @@ The cache stores only model metadata and derived endpoint URLs — the model lis
 
 When the provider loads (including session resume):
 
-1. If a cache exists for the configured `baseUrl` and key, its models are registered immediately. A remote query to `{root}/v1/models?client_version=pi` then runs in the background; on success, its list replaces the cache and the registered models. If the query fails, the existing cache remains active, and the query is tried again later.
+1. If a cache exists for the configured `baseUrl` and key, its models are registered immediately. A remote query to `{root}/v1/models?client_version=pi` then runs in the background; on success, its list replaces the cache and the registered models. If the query fails, the existing cache remains active, and the query is tried again later; that retry's list replaces the cache too.
 2. If no matching cache exists, the remote query runs synchronously. On success, the cache is written and the fetched models are registered. If it fails, startup logs a warning and no models are registered, and nothing tries again by itself: once the proxy answers, type `/provimux-refresh` or `/reload` (or start Pi again).
 3. With Pi offline (`pi --offline`, or `PI_OFFLINE` set to `1`, `true` or `yes`), nothing is sent at start or in the background, neither to the server nor to providers.dev: the cache for this address and key is registered as it is, or, with none, no models are registered and a warning says so. Prices come only from the copy on disk. Commands you type (`/login`, `/provimux-refresh`, `/provimux-route`) and your model requests still reach the server.
 

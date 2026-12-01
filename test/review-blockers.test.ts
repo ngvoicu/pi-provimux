@@ -18,10 +18,12 @@ import {
 	type PiProviderModel,
 	resolveConnectionStatus,
 	resolveEndpoints,
+	resolveMappedModels,
 	saveConfigFile,
 	saveModelsCache,
 } from "../extensions/lib.ts";
-import { fetchPriceCatalog } from "../extensions/prices.ts";
+import { fetchPriceCatalog, PRICES_CACHE_SCHEMA, pricesCachePath, recordsFromCatalog } from "../extensions/prices.ts";
+import { providersDevCatalog } from "./providers-dev-catalog.ts";
 
 const ENV_NAMES = [
 	"PI_CODING_AGENT_DIR",
@@ -131,6 +133,7 @@ function piMock() {
 		pi,
 		/** The models of the last registration (none: an empty list). */
 		lastModels: () => (calls().at(-1)?.[1].models ?? []).map((m) => m.id),
+		lastCosts: () => (calls().at(-1)?.[1].models ?? []).map((m) => m.cost),
 		oauth: () => calls().find(([, c]) => c.oauth?.login)![1].oauth,
 	};
 }
@@ -184,16 +187,41 @@ describe("2. a key is sent only to the address it was given for", () => {
 		expect(resolveConnectionStatus(agentDir, "provimux").connection).toBeNull();
 	});
 
-	it("a /login key is bound to the login's address", () => {
+	/** What a 105.0.11 login left: the key in provimux.json and auth.json, both naming A, no apiKeyFor. */
+	function oldLogin(): void {
+		writeFileSync(config(), JSON.stringify({ baseUrl: A, apiKey: "sk-old", providerId: "provimux" }));
 		writeFileSync(
 			join(agentDir, "auth.json"),
 			JSON.stringify({
-				provimux: { type: "oauth", access: "sk-login", refresh: encodeRefreshMeta(A), expires: Date.now() + 1e9 },
+				provimux: { type: "oauth", access: "sk-old", refresh: encodeRefreshMeta(A), expires: Date.now() + 1e9 },
 			}),
 		);
-		expect(resolveConnectionStatus(agentDir, "provimux").connection?.apiKey).toBe("sk-login");
-		process.env.PROVIMUX_BASE_URL = B;
-		expect(resolveConnectionStatus(agentDir, "provimux")).toMatchObject({ connection: null, keyHeldFor: A });
+	}
+
+	it("upgrade from 105.0.11: a saved key with no apiKeyFor is unbound, its address inferred from neither baseUrl nor auth.json", () => {
+		oldLogin();
+		expect(resolveConnectionStatus(agentDir, "provimux")).toMatchObject({ connection: null, unboundKey: true });
+		rmSync(config());
+		expect(resolveConnectionStatus(agentDir, "provimux")).toMatchObject({ connection: null, unboundKey: true });
+	});
+
+	it("the review's migration case: a 105.0.11 login, then only baseUrl edited to B: no key is sent, to B or A, and the warning says to /login once", async () => {
+		oldLogin();
+		for (const edited of [false, true]) {
+			if (edited) writeFileSync(config(), JSON.stringify({ baseUrl: B, apiKey: "sk-old", providerId: "provimux" }));
+			const { sent, spy } = recordFetch(() => new Response(JSON.stringify({ models: [codexModel("m1")] })));
+			const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+			const mock = piMock();
+			await providerExtension(mock.pi);
+			await settle();
+			expect(sent).toEqual([]);
+			expect(mock.lastModels()).toEqual([]);
+			expect(warn).toHaveBeenCalledWith(
+				expect.stringContaining("pi-provimux 105.0.12: run /login once to bind your key to its gateway"),
+			);
+			spy.mockRestore();
+			warn.mockRestore();
+		}
 	});
 
 	it("the same address in another form still gets its key; a key given with the address is used", () => {
@@ -304,6 +332,22 @@ describe("4. a login checks that it read a model list", () => {
 		await expect(fetchCodexModels(url, "k")).resolves.toEqual([]);
 	});
 
+	it('rows without a model id are not a model list: {"data":[{"status":"healthy"}]} and ["service ready"] are refused, and a login with them saves nothing', async () => {
+		const url = `${A}/v1/models?client_version=pi`;
+		for (const body of [{ data: [{ status: "healthy" }] }, ["service ready"], { models: [{ id: "" }] }]) {
+			vi.spyOn(globalThis, "fetch").mockImplementationOnce(async () => new Response(JSON.stringify(body)));
+			await expect(fetchCodexModels(url, "k"), JSON.stringify(body)).rejects.toBeInstanceOf(NotAModelListError);
+		}
+		vi.restoreAllMocks();
+		const { result } = await login(
+			[A, "sk-a"],
+			() => new Response(JSON.stringify({ data: [{ status: "healthy" }] })),
+		);
+		expect(result).toBeInstanceOf(Error);
+		expect(existsSync(config())).toBe(false);
+		expect(existsSync(cache())).toBe(false);
+	});
+
 	it("an invalid URL is asked again, before the key", async () => {
 		const { result, progress, asked } = await login(
 			["http://not a url", A, "sk-a"],
@@ -344,6 +388,37 @@ describe("5. a new key's list replaces the old one", () => {
 		expect(loadModelsCache(agentDir, A, "sk-b")?.models).toEqual([]);
 	});
 
+	it("the review's three offline starts under A, B and C: a 105.0.11 list (no keyId) registers nothing, and nothing is sent", async () => {
+		const endpoints = resolveEndpoints(A);
+		writeFileSync(
+			cache(),
+			JSON.stringify({
+				models: [piModel("example-route")],
+				fastModelIds: [],
+				inferenceBaseUrl: endpoints.inferenceBaseUrl,
+				modelsUrl: endpoints.modelsUrl,
+				claudeMessages: "off",
+				prices: "providers.dev",
+				fetchedAt: Date.now(),
+			}),
+		);
+		process.env.PI_OFFLINE = "1";
+		process.env.PROVIMUX_BASE_URL = A;
+		for (const key of ["sk-a", "sk-b", "sk-c"]) {
+			process.env.PROVIMUX_API_KEY = key;
+			const { sent, spy } = recordFetch(() => new Response(JSON.stringify({ models: [] })));
+			const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+			const mock = piMock();
+			await providerExtension(mock.pi);
+			await settle();
+			expect(mock.lastModels(), key).toEqual([]);
+			expect(sent, key).toEqual([]);
+			expect(warn).toHaveBeenCalledWith(expect.stringContaining("Pi is offline"));
+			spy.mockRestore();
+			warn.mockRestore();
+		}
+	});
+
 	it("a list saved for another key is not used at start", async () => {
 		saveConfigFile(agentDir, { baseUrl: A, apiKey: "sk-b", apiKeyFor: A });
 		savedList(A, ["model-of-a"], "sk-a");
@@ -353,5 +428,72 @@ describe("5. a new key's list replaces the old one", () => {
 		const mock = piMock();
 		await providerExtension(mock.pi);
 		expect(mock.lastModels()).toEqual([]);
+	});
+});
+
+describe("8. Fast pricing offline", () => {
+	it("PROVIMUX_FAST=true offline with a standard-price saved list registers the same price as an online refresh", async () => {
+		saveConfigFile(agentDir, { baseUrl: A, apiKey: "sk-a", apiKeyFor: A });
+		// providers.dev's prices on disk: gpt-x at $2 in, its priority tier twice that.
+		const records = recordsFromCatalog(
+			providersDevCatalog({ "openai/gpt-x": { price: { input: 2, output: 8 }, priority: 2 } }),
+		);
+		mkdirSync(join(agentDir, "tmp"));
+		writeFileSync(
+			pricesCachePath(agentDir),
+			JSON.stringify({ schema: PRICES_CACHE_SCHEMA, timestamp: Date.now(), records }),
+		);
+		const tiered = { ...codexModel("gpt-x"), service_tiers: [{ id: "priority", name: "Fast" }] };
+		recordFetch(() => new Response(JSON.stringify({ models: [tiered] })));
+		const online = await resolveMappedModels(agentDir, A, "sk-a", {
+			forceRefresh: true,
+			fastMode: true,
+			claudeMessages: "off",
+			shouldCommit: () => false,
+		});
+		const expected = online.loaded.models[0]?.cost;
+		expect(expected?.input).toBe(4);
+
+		// The saved list, read with Fast off: the standard price.
+		await resolveMappedModels(agentDir, A, "sk-a", { forceRefresh: true, fastMode: false, claudeMessages: "off" });
+		expect(loadModelsCache(agentDir, A, "sk-a")?.models[0]?.cost.input).toBe(2);
+		vi.restoreAllMocks();
+
+		process.env.PI_OFFLINE = "1";
+		process.env.PROVIMUX_FAST = "true";
+		const { sent } = recordFetch(() => new Response("{}"));
+		const mock = piMock();
+		await providerExtension(mock.pi);
+		expect(sent).toEqual([]);
+		expect(mock.lastCosts()).toEqual([expected]);
+	});
+});
+
+describe("9. the startup retry replaces the saved list", () => {
+	it("after an outage, a retry with a smaller catalog removes the dropped model", async () => {
+		vi.useFakeTimers();
+		try {
+			saveConfigFile(agentDir, { baseUrl: A, apiKey: "sk-a", apiKeyFor: A });
+			savedList(A, ["kept", "dropped"], "sk-a");
+			let lists = 0;
+			recordFetch(() => {
+				lists += 1;
+				// The start's background refresh: the gateway is down. The retry: it lists one model.
+				if (lists === 1) return new Response("down", { status: 503 });
+				return new Response(JSON.stringify({ models: [codexModel("kept")] }));
+			});
+			const mock = piMock();
+			await providerExtension(mock.pi);
+			await vi.advanceTimersByTimeAsync(100);
+			expect(lists).toBe(1);
+			expect(mock.lastModels()).toEqual(["kept", "dropped"]);
+
+			await vi.advanceTimersByTimeAsync(65_000);
+			expect(lists).toBe(2);
+			expect(mock.lastModels()).toEqual(["kept"]);
+			expect(loadModelsCache(agentDir, A, "sk-a")?.models.map((m) => m.id)).toEqual(["kept"]);
+		} finally {
+			vi.useRealTimers();
+		}
 	});
 });

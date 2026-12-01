@@ -25,6 +25,7 @@ import {
 	ModelsHttpError,
 	parseBooleanSetting,
 	resolveConnection,
+	resolveConnectionStatus,
 	resolveEndpoints,
 	resolveFastDefault,
 	resolveIdentity,
@@ -617,7 +618,12 @@ describe("config and auth file helpers", () => {
 					const agentDir = tempAgentDir();
 					writeFileSync(
 						join(agentDir, CONFIG_FILE_NAME),
-						JSON.stringify({ baseUrl: "http://127.0.0.1:9", apiKey: "file-key", providerId: "provimux" }),
+						JSON.stringify({
+							baseUrl: "http://127.0.0.1:9",
+							apiKey: "file-key",
+							apiKeyFor: "http://127.0.0.1:9",
+							providerId: "provimux",
+						}),
 						"utf8",
 					);
 					const { providerId } = resolveIdentity(agentDir);
@@ -630,7 +636,7 @@ describe("config and auth file helpers", () => {
 			);
 		});
 
-		it("a login stored only under another id is not read for provimux; PROVIMUX_PROVIDER_ID naming it reads it", () => {
+		it("a login stored only under another id is not read for provimux; PROVIMUX_PROVIDER_ID naming it reads it (unbound until /login)", () => {
 			const agentDir = tempAgentDir();
 			writeFileSync(
 				join(agentDir, AUTH_FILE_NAME),
@@ -643,12 +649,17 @@ describe("config and auth file helpers", () => {
 				withEnv("PROVIMUX_PROVIDER_ID", undefined, () => {
 					const { providerId } = resolveIdentity(agentDir);
 					expect(providerId).toBe("provimux");
-					expect(resolveConnection(agentDir, providerId)).toBeNull();
+					expect(resolveConnectionStatus(agentDir, providerId)).toMatchObject({ connection: null });
+					expect(resolveConnectionStatus(agentDir, providerId).unboundKey).toBeUndefined();
 				});
 				withEnv("PROVIMUX_PROVIDER_ID", "acme", () => {
 					const { providerId } = resolveIdentity(agentDir);
 					expect(providerId).toBe("acme");
-					expect(resolveConnection(agentDir, providerId)).toMatchObject({ apiKey: "acme-key" });
+					// Read for acme: a login key with no apiKeyFor is unbound, sent nowhere until /login binds it.
+					expect(resolveConnectionStatus(agentDir, providerId)).toMatchObject({
+						connection: null,
+						unboundKey: true,
+					});
 				});
 			});
 		});

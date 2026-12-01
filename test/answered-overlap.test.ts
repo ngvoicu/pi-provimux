@@ -489,6 +489,7 @@ async function startPi(options: StartOptions = {}): Promise<Harness> {
 		JSON.stringify({
 			baseUrl,
 			apiKey: "sk-fixture",
+			apiKeyFor: baseUrl,
 			claudeMessages: true,
 			...(options.answered === undefined ? {} : { answered: options.answered }),
 		}),

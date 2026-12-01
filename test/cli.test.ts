@@ -453,7 +453,7 @@ beforeEach(() => {
 	writeFileSync(observer, OBSERVER);
 	writeFileSync(
 		join(agentDir, "provimux.json"),
-		JSON.stringify({ baseUrl: origin, apiKey: "fixture-only", claudeMessages: "auto" }),
+		JSON.stringify({ baseUrl: origin, apiKey: "fixture-only", apiKeyFor: origin, claudeMessages: "auto" }),
 	);
 	// providers.dev's prices, fresh on disk (none): an online pi has no reason to ask providers.dev.
 	mkdirSync(join(agentDir, "tmp"), { recursive: true });
@@ -768,7 +768,7 @@ describe("the provider id, in pi's CLI", { timeout: 300_000 }, () => {
 	function ownerShaped() {
 		writeFileSync(
 			CONFIG(),
-			`${JSON.stringify({ baseUrl: origin, apiKey: FILE_KEY, providerId: "provimux", claudeMessages: "auto" }, null, 2)}\n`,
+			`${JSON.stringify({ baseUrl: origin, apiKey: FILE_KEY, apiKeyFor: origin, providerId: "provimux", claudeMessages: "auto" }, null, 2)}\n`,
 		);
 	}
 
@@ -864,7 +864,7 @@ describe("the provider id, in pi's CLI", { timeout: 300_000 }, () => {
 	for (const method of ["oauth"]) {
 		it("/login provimux, an account: works after a restart, and a saved default and a session stay on Provimux with another provider logged in", async () => {
 			// The file holds a key and no login is stored: pi's /login provimux offers both methods.
-			writeFileSync(CONFIG(), JSON.stringify({ baseUrl: origin, apiKey: FILE_KEY }));
+			writeFileSync(CONFIG(), JSON.stringify({ baseUrl: origin, apiKey: FILE_KEY, apiKeyFor: origin }));
 			const env = { OTHER_URL: `${origin}/other/v1` };
 			const login = await pi(
 				["--no-session", "--model", `provimux/${GPT}`, "-p", `/observe-login provimux ${method}`],
@@ -909,7 +909,7 @@ describe("the provider id, in pi's CLI", { timeout: 300_000 }, () => {
 	}
 
 	it('an API-key login (pi\'s "Sign in with an API key") does not survive a restart, as in 105.0.4', async () => {
-		writeFileSync(CONFIG(), JSON.stringify({ baseUrl: origin, apiKey: FILE_KEY }));
+		writeFileSync(CONFIG(), JSON.stringify({ baseUrl: origin, apiKey: FILE_KEY, apiKeyFor: origin }));
 		const login = await pi(["--no-session", "--model", `provimux/${GPT}`, "-p", "/observe-login provimux api_key"], {
 			env: { LOGIN_KEY },
 		});
@@ -929,7 +929,7 @@ describe("the provider id, in pi's CLI", { timeout: 300_000 }, () => {
 	it("an API-key login at proxy A, then proxy B's URL and key in the environment or the file: B never gets A's key", async () => {
 		const B_KEY = "fixture-b-key";
 		// The login: at A, with a key A alone knows.
-		writeFileSync(CONFIG(), JSON.stringify({ baseUrl: origin, apiKey: FILE_KEY }));
+		writeFileSync(CONFIG(), JSON.stringify({ baseUrl: origin, apiKey: FILE_KEY, apiKeyFor: origin }));
 		const login = await pi(["--no-session", "--model", `provimux/${GPT}`, "-p", "/observe-login provimux api_key"], {
 			env: { LOGIN_KEY },
 		});
@@ -942,7 +942,8 @@ describe("the provider id, in pi's CLI", { timeout: 300_000 }, () => {
 			["environment", { PROVIMUX_BASE_URL: originB, PROVIMUX_API_KEY: B_KEY }],
 			["file", {}],
 		] as const) {
-			if (how === "file") writeFileSync(CONFIG(), JSON.stringify({ baseUrl: originB, apiKey: B_KEY }));
+			if (how === "file")
+				writeFileSync(CONFIG(), JSON.stringify({ baseUrl: originB, apiKey: B_KEY, apiKeyFor: originB }));
 			else writeFileSync(CONFIG(), config);
 			atB = [];
 			const sent = await pi(["--no-session", "--model", `provimux/${GPT}`, "-p", "say hi"], { env });

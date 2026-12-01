@@ -825,7 +825,7 @@ export function registerRefreshCommand(options: {
 			const status = resolveConnectionStatus(agentDir, providerId);
 			if (!status.connection) {
 				ctx.ui.notify(
-					status.invalidAddress || status.keyHeldFor
+					status.invalidAddress || status.keyHeldFor || status.unboundKey
 						? `${describeMissingConnection(status, providerName, providerId)} Until then there is no model list to reload.`
 						: `${providerName} has no key set up (no login, no apiKey in ${CONFIG_FILE_NAME}, no PROVIMUX_API_KEY), so there is no model list to reload. Type /login ${providerName} (or /login ${providerId}) and enter your server's address and key.`,
 					"error",
@@ -1039,7 +1039,8 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 				modelRefreshCoordinator.clearRecovery();
 				return;
 			}
-			await registerConfiguredProvider(activeConn, { forceRefresh: true });
+			// As the start's first background refresh: the list read replaces the saved one.
+			await registerConfiguredProvider(activeConn, { forceRefresh: true, replaceCache: true });
 		}, DEFAULT_AUTO_RECOVERY_DELAY_MS);
 	};
 
@@ -1303,7 +1304,7 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 	});
 
 	if (!connection) {
-		if (connectionStatus.invalidAddress || connectionStatus.keyHeldFor) {
+		if (connectionStatus.invalidAddress || connectionStatus.keyHeldFor || connectionStatus.unboundKey) {
 			logWarn(describeMissingConnection(connectionStatus, identity.providerName, identity.providerId));
 			return;
 		}

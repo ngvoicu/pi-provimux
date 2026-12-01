@@ -81,7 +81,12 @@ function writeConfig(
 ): void {
 	writeFileSync(
 		join(agentDir, CONFIG_FILE_NAME),
-		JSON.stringify({ claudeMessages: false, ...config }, null, 2),
+		// Bound as /login binds it: the key is for this address.
+		JSON.stringify(
+			{ claudeMessages: false, ...(config.baseUrl ? { apiKeyFor: config.baseUrl } : {}), ...config },
+			null,
+			2,
+		),
 		"utf8",
 	);
 }
@@ -249,7 +254,7 @@ describe("resolveMappedModels cache behavior", () => {
 	it("returns an existing cache without fetching regardless of age", async () => {
 		const agentDir = tempAgentDir();
 		const cached = createMappedModels({ models: [createModel("cached")], fastModelIds: ["fast-cached"] });
-		saveModelsCache(agentDir, cached, 1);
+		saveModelsCache(agentDir, cached, 1, "key");
 
 		const fetchMock = vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("should not fetch"));
 
@@ -267,7 +272,7 @@ describe("resolveMappedModels cache behavior", () => {
 	it("does not use a cache generated for a different Fast mode", async () => {
 		const agentDir = tempAgentDir();
 		const cached = createMappedModels({ models: [createModel("cached")], fastMode: false });
-		saveModelsCache(agentDir, cached, Date.now());
+		saveModelsCache(agentDir, cached, Date.now(), "key");
 
 		const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
 			if (isSideRequest(input)) {
@@ -308,7 +313,7 @@ describe("resolveMappedModels cache behavior", () => {
 	it("forceRefresh bypasses even a fresh cache", async () => {
 		const agentDir = tempAgentDir();
 		const cached = createMappedModels({ models: [createModel("cached")] });
-		saveModelsCache(agentDir, cached, Date.now());
+		saveModelsCache(agentDir, cached, Date.now(), "key");
 
 		const fetchMock = vi
 			.spyOn(globalThis, "fetch")
@@ -329,7 +334,7 @@ describe("resolveMappedModels cache behavior", () => {
 	it("leaves the existing cache untouched until a forced refresh", async () => {
 		const agentDir = tempAgentDir();
 		const cached = createMappedModels({ models: [createModel("cached-fallback")] });
-		saveModelsCache(agentDir, cached, 1);
+		saveModelsCache(agentDir, cached, 1, "key");
 
 		const fetchMock = vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("network down"));
 
@@ -346,7 +351,7 @@ describe("resolveMappedModels cache behavior", () => {
 	it("does not fall back when forceRefresh is requested and the remote call fails", async () => {
 		const agentDir = tempAgentDir();
 		const stale = createMappedModels({ models: [createModel("stale")] });
-		saveModelsCache(agentDir, stale, 1);
+		saveModelsCache(agentDir, stale, 1, "key");
 
 		const fetchMock = vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("network down"));
 
@@ -366,7 +371,7 @@ describe("resolveMappedModels cache behavior", () => {
 			models: [createModel("gemini-3.8-flash-high"), createModel("gpt-4o")],
 			fastModelIds: ["gemini-3.8-flash-high"],
 		});
-		saveModelsCache(agentDir, cached, Date.now());
+		saveModelsCache(agentDir, cached, Date.now(), "key");
 
 		// Remote catalog temporarily drops gemini-3.8-flash-high due to transient 503
 		const fetchMock = vi
@@ -398,7 +403,7 @@ describe("resolveMappedModels cache behavior", () => {
 			models: [createModel("gemini-3.8-flash-high"), createModel("gpt-4o")],
 			fastModelIds: ["gemini-3.8-flash-high"],
 		});
-		saveModelsCache(agentDir, cached, Date.now());
+		saveModelsCache(agentDir, cached, Date.now(), "key");
 
 		const fetchMock = vi
 			.spyOn(globalThis, "fetch")
@@ -424,7 +429,7 @@ describe("resolveMappedModels cache behavior", () => {
 	it("replaceCache leaves the previous cache untouched when the refresh fails", async () => {
 		const agentDir = tempAgentDir();
 		const cached = createMappedModels({ models: [createModel("cached-model")] });
-		saveModelsCache(agentDir, cached, 1);
+		saveModelsCache(agentDir, cached, 1, "key");
 
 		const fetchMock = vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("network down"));
 
@@ -583,7 +588,7 @@ describe("provider startup cache behavior", () => {
 		await withTempAgentDir(async (agentDir) => {
 			writeFileSync(
 				join(agentDir, CONFIG_FILE_NAME),
-				JSON.stringify({ baseUrl: "http://127.0.0.1:8317", apiKey: "key" }),
+				JSON.stringify({ baseUrl: "http://127.0.0.1:8317", apiKey: "key", apiKeyFor: "http://127.0.0.1:8317" }),
 				"utf8",
 			);
 			const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
@@ -634,7 +639,7 @@ describe("provider startup cache behavior", () => {
 		await withTempAgentDir(async (agentDir) => {
 			writeConfig(agentDir, { baseUrl: "http://127.0.0.1:8317", apiKey: "key" });
 			const cached = createMappedModels({ models: [createModel("startup-cached")], fastModelIds: ["cached-fast"] });
-			saveModelsCache(agentDir, cached, 1);
+			saveModelsCache(agentDir, cached, 1, "key");
 
 			let releaseRemote!: (response: Response) => void;
 			const remoteResponse = new Promise<Response>((resolve) => {
@@ -686,7 +691,7 @@ describe("provider startup cache behavior", () => {
 		await withTempAgentDir(async (agentDir) => {
 			writeConfig(agentDir, { baseUrl: "http://127.0.0.1:8317", apiKey: "key" });
 			const cached = createMappedModels({ models: [createModel("startup-cached")] });
-			saveModelsCache(agentDir, cached, 1);
+			saveModelsCache(agentDir, cached, 1, "key");
 
 			let releaseBackground!: (response: Response) => void;
 			const backgroundResponse = new Promise<Response>((resolve) => {
@@ -733,7 +738,7 @@ describe("provider startup cache behavior", () => {
 		await withTempAgentDir(async (agentDir) => {
 			writeConfig(agentDir, { baseUrl: "http://127.0.0.1:8317", apiKey: "key" });
 			const cached = createMappedModels({ models: [createModel("startup-fallback")] });
-			saveModelsCache(agentDir, cached, 1);
+			saveModelsCache(agentDir, cached, 1, "key");
 
 			const fetchMock = vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("network down"));
 			const warnMock = vi.spyOn(console, "warn").mockImplementation(() => {});
@@ -771,7 +776,7 @@ describe("provider startup cache behavior", () => {
 			const cached = createMappedModels({
 				models: [createModel("gemini-3.8-flash-high"), createModel("gpt-4o")],
 			});
-			saveModelsCache(agentDir, cached, Date.now());
+			saveModelsCache(agentDir, cached, Date.now(), "key");
 
 			let releaseRemote!: (response: Response) => void;
 			const remoteResponse = new Promise<Response>((resolve) => {
@@ -831,7 +836,7 @@ describe("provider startup cache behavior", () => {
 					createModel("gpt-4o"),
 				],
 			});
-			saveModelsCache(agentDir, cached, Date.now());
+			saveModelsCache(agentDir, cached, Date.now(), "key");
 
 			// Remote returns immediately with only gpt-4o
 			const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
@@ -879,7 +884,7 @@ describe("provider startup cache behavior", () => {
 					createModel("gpt-4o"),
 				],
 			});
-			saveModelsCache(agentDir, cached, Date.now());
+			saveModelsCache(agentDir, cached, Date.now(), "key");
 
 			const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
 				if (isSideRequest(input)) {
@@ -919,7 +924,7 @@ describe("provider startup cache behavior", () => {
 					createModel("active-model"),
 				],
 			});
-			saveModelsCache(agentDir, cached, Date.now());
+			saveModelsCache(agentDir, cached, Date.now(), "key");
 
 			const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
 				if (isSideRequest(input)) {
@@ -954,7 +959,7 @@ describe("provider startup cache behavior", () => {
 			const cached = createMappedModels({
 				models: [createModel("omitted-model"), createModel("active-model")],
 			});
-			saveModelsCache(agentDir, cached, Date.now());
+			saveModelsCache(agentDir, cached, Date.now(), "key");
 
 			const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
 				if (isSideRequest(input)) {
@@ -987,7 +992,7 @@ describe("provider startup cache behavior", () => {
 			const cached = createMappedModels({
 				models: [createModel("initial-model")],
 			});
-			saveModelsCache(agentDir, cached, Date.now());
+			saveModelsCache(agentDir, cached, Date.now(), "key");
 
 			let releaseRemote!: (response: Response) => void;
 			const remoteResponse = new Promise<Response>((resolve) => {
@@ -1026,7 +1031,7 @@ describe("provider startup cache behavior", () => {
 			const cached = createMappedModels({
 				models: [createModel("gemini-3.8-flash-high"), createModel("gpt-4o")],
 			});
-			saveModelsCache(agentDir, cached, Date.now());
+			saveModelsCache(agentDir, cached, Date.now(), "key");
 
 			let fetchCount = 0;
 			const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
@@ -1083,7 +1088,7 @@ describe("provider startup cache behavior", () => {
 			const cached = createMappedModels({
 				models: [createModel("gemini-3.8-flash-high"), createModel("gpt-4o")],
 			});
-			saveModelsCache(agentDir, cached, Date.now());
+			saveModelsCache(agentDir, cached, Date.now(), "key");
 
 			let fetchCount = 0;
 			const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
@@ -1142,7 +1147,7 @@ describe("provider startup cache behavior", () => {
 			const cached = createMappedModels({
 				models: [createModel("gemini-3.8-flash-high"), createModel("gpt-4o")],
 			});
-			saveModelsCache(agentDir, cached, Date.now());
+			saveModelsCache(agentDir, cached, Date.now(), "key");
 
 			let fetchCount = 0;
 			const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
@@ -1209,7 +1214,7 @@ describe("provider startup cache behavior", () => {
 				models: [createModel("gemini-3.8-flash-high"), createModel("gpt-4o")],
 				fastMode: false,
 			});
-			saveModelsCache(agentDir, cached, Date.now());
+			saveModelsCache(agentDir, cached, Date.now(), "key");
 
 			let fetchCount = 0;
 			const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
@@ -1320,7 +1325,7 @@ describe("/provimux-refresh command", () => {
 				models: [{ ...createModel("previous-model"), lastSeenAt: Date.now() }],
 				fastModelIds: ["previous-model"],
 			});
-			saveModelsCache(agentDir, previous, Date.now());
+			saveModelsCache(agentDir, previous, Date.now(), "key");
 
 			const fetchMock = vi
 				.spyOn(globalThis, "fetch")
@@ -1392,7 +1397,7 @@ describe("/provimux-refresh command", () => {
 			const cached = createMappedModels({
 				models: [createModel("gemini-3.8-flash-high"), createModel("gpt-4o")],
 			});
-			saveModelsCache(agentDir, cached, Date.now());
+			saveModelsCache(agentDir, cached, Date.now(), "sk-test");
 
 			let fetchCount = 0;
 			const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
@@ -1447,7 +1452,7 @@ describe("/provimux-refresh command", () => {
 			const cached = createMappedModels({
 				models: [createModel("gemini-3.8-flash-high"), createModel("gpt-4o")],
 			});
-			saveModelsCache(agentDir, cached, Date.now());
+			saveModelsCache(agentDir, cached, Date.now(), "valid-key");
 
 			let fetchCount = 0;
 			const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
@@ -1527,7 +1532,7 @@ describe("/provimux-refresh command", () => {
 					createModel("gpt-4o"),
 				],
 			});
-			saveModelsCache(agentDir, cached, Date.now() - 1000);
+			saveModelsCache(agentDir, cached, Date.now() - 1000, "key");
 
 			// Background refresh fails with network error
 			const fetchMock = vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("network down"));
@@ -1557,7 +1562,7 @@ describe("/provimux-refresh command", () => {
 			const cached = createMappedModels({
 				models: [createModel("gemini-3.8-flash-high"), createModel("gpt-4o")],
 			});
-			saveModelsCache(agentDir, cached, Date.now());
+			saveModelsCache(agentDir, cached, Date.now(), "valid-key");
 
 			let fetchCount = 0;
 			let releaseRecovery!: (response: Response) => void;
@@ -1637,7 +1642,7 @@ describe("/provimux-refresh command", () => {
 			const cached = createMappedModels({
 				models: [createModel("gemini-3.8-flash-high"), createModel("gpt-4o")],
 			});
-			saveModelsCache(agentDir, cached, Date.now());
+			saveModelsCache(agentDir, cached, Date.now(), "secret-to-be-deleted");
 
 			let fetchCount = 0;
 			const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
@@ -1687,7 +1692,7 @@ describe("/provimux-refresh command", () => {
 			const cached = createMappedModels({
 				models: [createModel("gemini-3.8-flash-high"), createModel("gpt-4o")],
 			});
-			saveModelsCache(agentDir, cached, Date.now());
+			saveModelsCache(agentDir, cached, Date.now(), "valid-key");
 
 			let fetchCount = 0;
 			let releaseBackground!: (response: Response) => void;
@@ -1769,7 +1774,7 @@ describe("/provimux-refresh command", () => {
 			const cached = createMappedModels({
 				models: [createModel("gemini-3.8-flash-high"), createModel("gpt-4o")],
 			});
-			saveModelsCache(agentDir, cached, Date.now());
+			saveModelsCache(agentDir, cached, Date.now(), "valid-key");
 
 			let fetchCount = 0;
 			let releaseLogin!: (response: Response) => void;

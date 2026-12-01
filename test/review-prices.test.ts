@@ -116,10 +116,10 @@ it("finding 9: a 105.0.10 model cache (models.dev's prices) gives no $0.75 for g
 		join(cacheDir, MODELS_CACHE_FILE_NAME),
 	);
 	stub([id], [{ id }], undefined, slice([`devin/${id}`]));
+	// A list that does not say which key read it (105.0.10, 105.0.11) is never used: the start reads the server's.
 	const first = await resolveMappedModels(cacheDir, base, "fixture", { fastMode: false });
-	expect(first.fromCache).toBe(true);
-	expect(first.loaded.models[0]?.cost).toEqual({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0 });
-	// The refresh that follows a start from the cache registers providers.dev's price.
+	expect(first.fromCache).toBe(false);
+	expect(first.loaded.models[0]?.cost.input).toBe(1.5);
 	const fresh = await resolveMappedModels(cacheDir, base, "fixture", { fastMode: false, forceRefresh: true });
 	expect(fresh.loaded.models[0]?.cost.input).toBe(1.5);
 	expect(

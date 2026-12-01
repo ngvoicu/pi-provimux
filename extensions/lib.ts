@@ -174,6 +174,23 @@ export interface PiProviderModel {
 	stale?: boolean;
 	lastSeenAt?: number;
 	staleSince?: number;
+	/** A model sent with a service tier when Fast or Ultra Fast is on: its price without and with it (`applyFastMode`). */
+	standardCost?: PiProviderCost;
+	fastCost?: PiProviderCost;
+}
+
+/**
+ * Sets each model's price for the Fast or Ultra Fast mode (both send a service tier priced by providers.dev's
+ * `priority` rules) or for neither: the one place that does it, for a list just read and for a saved one alike.
+ */
+export function applyFastMode<T extends MappedModels>(loaded: T, fastMode: boolean): T {
+	return {
+		...loaded,
+		fastMode,
+		models: loaded.models.map((model) =>
+			model.standardCost ? { ...model, cost: (fastMode && model.fastCost) || model.standardCost } : model,
+		),
+	};
 }
 
 export interface MappedModels {
@@ -439,7 +456,8 @@ export function loadModelsCache(agentDir: string, baseUrlInput: string, apiKey?:
 			return null;
 		}
 		const cache = parsed as ModelsCacheFile;
-		if (apiKey !== undefined && typeof cache.keyId === "string" && cache.keyId !== keyFingerprint(apiKey)) {
+		// A list that does not say which key read it (105.0.11 or older) is never used; nor another key's.
+		if (apiKey !== undefined && cache.keyId !== keyFingerprint(apiKey)) {
 			return null;
 		}
 		// Prices of another source (models.dev, before providers.dev's) are not shown, not even until the refresh.
@@ -593,16 +611,17 @@ export interface ConnectionStatus {
 	baseUrlInput: string;
 	/** A saved key exists, but for this other address: it is not sent to the one in use. */
 	keyHeldFor?: string;
+	/** A saved key with no `apiKeyFor` (saved by 105.0.11 or older, or by hand): sent nowhere until /login binds it. */
+	unboundKey?: boolean;
 	/** The address in use is not one Pi can read (its error). */
 	invalidAddress?: string;
 }
 
 /**
- * Resolve connection settings. The address: env > provimux.json > auth.json (/login) > the default. The key, bound to
- * the address it was given for: PROVIMUX_API_KEY (given for this run, with whatever address it has); else provimux.json's
- * `apiKey` (for its `apiKeyFor`, else its `baseUrl`, else the default) or the /login key (for the login's address),
- * the first that was saved for the address in use. A key saved for another address is never used: no key, and
- * `keyHeldFor` says where it belongs.
+ * Resolve connection settings. The address: env > provimux.json > auth.json (/login) > the default. The key:
+ * PROVIMUX_API_KEY (given for this run, with whatever address it has); else provimux.json's `apiKey`, only when its
+ * `apiKeyFor` (written by /login) names the address in use. No address is inferred for a saved key: one without
+ * `apiKeyFor` is `unboundKey`, one for another address `keyHeldFor`; neither is sent anywhere.
  */
 export function resolveConnectionStatus(agentDir: string, providerId: string): ConnectionStatus {
 	let file: ProvimuxConfigFile = {};
@@ -631,18 +650,15 @@ export function resolveConnectionStatus(agentDir: string, providerId: string): C
 		};
 	}
 
-	const candidates: Array<{ apiKey: string | undefined; for: string }> = [
-		{
-			apiKey: firstNonEmpty(file.apiKey),
-			for: firstNonEmpty(file.apiKeyFor, file.baseUrl, DEFAULT_BASE_URL)!,
-		},
-		{ apiKey: firstNonEmpty(auth?.apiKey), for: firstNonEmpty(auth?.baseUrl, DEFAULT_BASE_URL)! },
-	];
-	const given = firstNonEmpty(process.env.PROVIMUX_API_KEY);
-	const saved = candidates.filter((candidate) => candidate.apiKey !== undefined);
-	const apiKey = given ?? saved.find((candidate) => sameServer(candidate.for, baseUrlInput))?.apiKey;
+	const savedKey = firstNonEmpty(file.apiKey);
+	const boundTo = firstNonEmpty(file.apiKeyFor);
+	const apiKey =
+		firstNonEmpty(process.env.PROVIMUX_API_KEY) ??
+		(savedKey && boundTo && sameServer(boundTo, baseUrlInput) ? savedKey : undefined);
 	if (!apiKey) {
-		return { connection: null, baseUrlInput, ...(saved[0] ? { keyHeldFor: saved[0].for } : {}) };
+		if (savedKey && boundTo) return { connection: null, baseUrlInput, keyHeldFor: boundTo };
+		const unbound = savedKey !== undefined || firstNonEmpty(auth?.apiKey) !== undefined;
+		return { connection: null, baseUrlInput, ...(unbound ? { unboundKey: true } : {}) };
 	}
 
 	return {
@@ -666,6 +682,9 @@ export function describeMissingConnection(status: ConnectionStatus, providerName
 	const login = `/login ${providerName} (or /login ${providerId})`;
 	if (status.invalidAddress) {
 		return `The ${providerName} address "${status.baseUrlInput}" is not one Pi can use (${status.invalidAddress}). Fix PROVIMUX_BASE_URL or ${CONFIG_FILE_NAME}, or type ${login} and enter the address as host:port.`;
+	}
+	if (status.unboundKey) {
+		return `pi-provimux 105.0.12: run /login once to bind your key to its gateway (type ${login}). Until then the saved key is sent nowhere, and no models are loaded.`;
 	}
 	if (status.keyHeldFor) {
 		return `The ${providerName} address is now ${status.baseUrlInput}, and the saved key was given for ${status.keyHeldFor}, so Pi sends it nowhere else. Type ${login} and enter this server's key, or set PROVIMUX_API_KEY.`;
@@ -823,6 +842,13 @@ export function isUnauthorizedModelsError(error: unknown): boolean {
 	return error instanceof ModelsHttpError && error.status === 401;
 }
 
+/** A model-list row: an object with a non-empty string `id` (or `slug`, the Codex list's name for it). */
+function isModelRow(row: unknown): row is CodexClientModel {
+	if (!row || typeof row !== "object" || Array.isArray(row)) return false;
+	const { id, slug } = row as { id?: unknown; slug?: unknown };
+	return [id, slug].some((value) => typeof value === "string" && value.trim() !== "");
+}
+
 export async function fetchCodexModels(
 	modelsUrl: string,
 	apiKey: string,
@@ -854,19 +880,12 @@ export async function fetchCodexModels(
 		throw new NotAModelListError(modelsUrl, text.trim() ? "not JSON" : "an empty body");
 	}
 
-	if (Array.isArray(payload)) {
-		return payload as CodexClientModel[];
-	}
-	if (payload && typeof payload === "object") {
-		const obj = payload as CodexClientModelsResponse;
-		if (Array.isArray(obj.models)) {
-			return obj.models;
-		}
-		if (Array.isArray(obj.data)) {
-			return obj.data;
-		}
-	}
-	throw new NotAModelListError(modelsUrl, "JSON without a models or data list");
+	const obj = (payload && typeof payload === "object" ? payload : {}) as CodexClientModelsResponse;
+	const rows: unknown = Array.isArray(payload) ? payload : Array.isArray(obj.models) ? obj.models : obj.data;
+	if (!Array.isArray(rows)) throw new NotAModelListError(modelsUrl, "JSON without a models or data list");
+	// A list counts only if every row names its model (an empty list does).
+	if (!rows.every(isModelRow)) throw new NotAModelListError(modelsUrl, "a row without a model id");
+	return rows;
 }
 
 export interface ResolvedModelsResult {
@@ -1102,19 +1121,24 @@ export async function loadMappedModels(
 					? claudeFormatFor(codexModelId(model), owners, claudeCatalog)
 					: undefined;
 			const source = sourceLabel(sources.accounts.get(codexModelId(model)) ?? []);
-			const mapped = toPiModel(model, prices, effectiveFastMode, claudeFormat, source);
+			const mapped = toPiModel(model, prices, false, claudeFormat, source);
 			if (mapped && claudeFormat) claudeFormatIds.add(mapped.id);
 			if (!mapped || !prices) return mapped;
 			// The entries the first account answered as: their price, the dearest of several. With the gateway's figures
 			// off, what it answered is not used: the model is priced by the name it is shown by.
-			if (sources.figures?.state === "off") return mapped;
-			const fastTier = effectiveFastMode && !claudeFormat && supportsFastServiceTier(model);
-			const priced = (sources.firstEntries?.get(mapped.id) ?? []).map((entry) => ({
-				entry,
-				cost: entryCost(entry, sources.figures, prices, fastTier),
-			}));
-			const cost = dearest(priced);
-			return cost ? { ...mapped, cost } : mapped;
+			const priceAt = (fastTier: boolean): PiProviderCost => {
+				const named = matchModelPrice(mapped.id, prices, fastTier);
+				if (sources.figures?.state === "off") return named;
+				const priced = (sources.firstEntries?.get(mapped.id) ?? []).map((entry) => ({
+					entry,
+					cost: entryCost(entry, sources.figures, prices, fastTier),
+				}));
+				return dearest(priced) ?? named;
+			};
+			const standardCost = priceAt(false);
+			// The Fast price only where a speed tier is sent: Claude-format models go to /v1/messages without one.
+			const tiered = !claudeFormat && supportsFastServiceTier(model);
+			return { ...mapped, cost: standardCost, ...(tiered ? { standardCost, fastCost: priceAt(true) } : {}) };
 		})
 		.filter((model): model is PiProviderModel => model !== null);
 	// Fast mode is a Codex-format service tier; Claude-format models don't use it.
@@ -1128,7 +1152,7 @@ export async function loadMappedModels(
 	);
 
 	// Empty catalog is valid: credentials passed (HTTP 200), just no usable models yet.
-	return {
+	const mappedModels: MappedModels = {
 		models,
 		fastModelIds,
 		inferenceBaseUrl: endpoints.inferenceBaseUrl,
@@ -1140,6 +1164,7 @@ export async function loadMappedModels(
 		...(sources.figures ? { listsFigures: true } : {}),
 		prices: PRICES_SOURCE,
 	};
+	return pricingEnabled ? applyFastMode(mappedModels, effectiveFastMode) : mappedModels;
 }
 
 export const DEFAULT_MODEL_STALE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
@@ -1269,7 +1294,11 @@ export async function resolveMappedModels(
 
 	const existingCache = loadModelsCache(agentDir, baseUrlInput, apiKey);
 	if (options.offline) {
-		if (existingCache) return { loaded: existingCache, fromCache: true };
+		// The saved list, priced for the mode in use as a list just read is.
+		if (existingCache) {
+			const loaded = options.fastMode === undefined ? existingCache : applyFastMode(existingCache, options.fastMode);
+			return { loaded, fromCache: true };
+		}
 		throw new OfflineNoCacheError(baseUrlInput);
 	}
 	if (!options.forceRefresh) {
