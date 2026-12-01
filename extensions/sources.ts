@@ -14,7 +14,8 @@ export interface Account {
 	provider: string;
 	/** "oauth" for a subscription login, "apikey" for an API key. */
 	kind: string;
-	priority: number;
+	/** The gateway's priority of the account, an integer, as listed; absent where it gives none (routing reads 0). */
+	priority?: number;
 	/** The host of an API key's base URL. */
 	host?: string;
 	/** Provimux's marker of the account (`account`), as an answer's `X-Provimux-Account` names it. */
@@ -60,7 +61,7 @@ export function parseAccounts(value: unknown): Account[] {
 		accounts.push({
 			provider: account.provider,
 			kind: account.kind,
-			priority: typeof account.priority === "number" ? account.priority : 0,
+			...(Number.isInteger(account.priority) ? { priority: account.priority as number } : {}),
 			...(typeof account.host === "string" && account.host ? { host: account.host.toLowerCase() } : {}),
 			...(typeof account.account === "string" && account.account ? { account: account.account } : {}),
 			...(answered.length > 0 ? { answered } : {}),
@@ -76,10 +77,13 @@ export function parseAccounts(value: unknown): Account[] {
  * free in every routing mode, and picks among the credentials sharing it (round-robin by default; with no priority
  * set, all share 0).
  */
+/** The priority CLIProxyAPI routes an account by: the listed one, else 0, as with no priority set. */
+export const priorityOf = (account: Account): number => account.priority ?? 0;
+
 export function likelyAccounts(accounts: Account[]): Account[] {
 	if (accounts.length === 0) return [];
-	const top = Math.max(...accounts.map((account) => account.priority));
-	return accounts.filter((account) => account.priority === top);
+	const top = Math.max(...accounts.map(priorityOf));
+	return accounts.filter((account) => priorityOf(account) === top);
 }
 
 /** The service behind a CLIProxyAPI provider, as people call it. */
@@ -158,7 +162,7 @@ export function sourceLabel(accounts: Account[]): string | undefined {
 	const first = sourcesOf(likely);
 	const taken = new Set(first.map((source) => JSON.stringify([source.service, source.kind])));
 	const fallbacks = sourcesOf(
-		accounts.filter((account) => !likely.includes(account)).sort((a, b) => b.priority - a.priority),
+		accounts.filter((account) => !likely.includes(account)).sort((a, b) => priorityOf(b) - priorityOf(a)),
 	).filter((source) => !taken.has(JSON.stringify([source.service, source.kind])));
 
 	let named: string | undefined;

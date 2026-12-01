@@ -15,7 +15,8 @@
  *   one came, after `/provimux-refresh` and after a list read that names other entries. `upstreams` are the entries the
  *   accounts the gateway tries first named (several: not known which), `fallbacks` those of the accounts that may answer
  *   when those fail. An account that named no entry makes its model's `upstreams` empty: not known. `accounts` is every
- *   account listed, in order, with what contract 2 states for it: `answered`, `expected` (null) and `adds` ({}).
+ *   account listed, in order, with what contract 2 states for it: `priority` (absent: none given), `answered`,
+ *   `expected` (null) and `adds` ({}).
  * - `model-upstreams:answered`: `{ provider, model, upstreams }`, once per answer, while the request is out: the entry
  *   the answer named. Over HTTP and SSE only the response headers count; over the Codex WebSocket, which has no headers
  *   per turn, only the fields the gateway puts on response.created. An answer that names no entry, from a gateway that
@@ -79,6 +80,9 @@ export interface Upstream {
 export interface AccountRow {
 	/** Provimux's marker of the account, as an answer's `X-Provimux-Account` names it; absent where none is listed. */
 	account?: string;
+	/** The gateway's priority of the account (an integer): the highest free one is tried first, accounts sharing it
+	 * take turns; absent where the gateway gives none (unknown). */
+	priority?: number;
 	/** A subscription login (`oauth`): true; an API key: false. */
 	subscription: boolean;
 	/** The providers.dev entries its recorded answers named, newest first. */
@@ -109,6 +113,7 @@ export function toldModel(modelId: string, listed: ModelAccounts): ToldModel {
 export function accountRow(account: Account): AccountRow {
 	return {
 		...(account.account ? { account: account.account } : {}),
+		...(account.priority !== undefined ? { priority: account.priority } : {}),
 		subscription: account.kind !== "apikey",
 		answered: [...(account.answered ?? [])],
 		expected: account.expected ?? null,

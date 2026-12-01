@@ -362,8 +362,8 @@ describe("the events", () => {
 						fallbacks: [API],
 						// Every account listed, as the gateway states it: contract 1 states no expected and adds nothing.
 						accounts: [
-							{ subscription: true, answered: [SUB_ENTRY], expected: null, adds: {} },
-							{ subscription: false, answered: [API_ENTRY], expected: null, adds: {} },
+							{ priority: -15, subscription: true, answered: [SUB_ENTRY], expected: null, adds: {} },
+							{ priority: -25, subscription: false, answered: [API_ENTRY], expected: null, adds: {} },
 						],
 					},
 				},
@@ -387,7 +387,7 @@ describe("the events", () => {
 		expect(emitted).toEqual([answered([]), answered([])]);
 	});
 
-	it("the design's example (prices-and-cache.md 5.2): the Claude login's row reaches the event with expected and adds", async () => {
+	it("the design's example (prices-and-cache.md 5.2): the rows reach the event with their priorities (5 and 1), expected and adds", async () => {
 		const example = JSON.parse(readFileSync(new URL("./fixtures/provimux-contract-2.json", import.meta.url), "utf8"));
 		vi.stubGlobal("fetch", async () => Response.json(example));
 		try {
@@ -407,13 +407,21 @@ describe("the events", () => {
 			expect(told.models.opus?.accounts).toEqual([
 				{
 					account: "a.jvwtubr4vdp5dfnhj7jm",
+					priority: 5,
 					subscription: true,
 					answered: ["claude-subscription/claude-opus-5-5"],
 					expected: "claude-subscription/claude-opus-5-5",
 					adds: { "cache.retention": "1h" },
 				},
 				// Devin's login: no entry expected (its variant is chosen per request), nothing added.
-				{ account: "a.vymubsbmffkad6cmardq", subscription: true, answered: [], expected: null, adds: {} },
+				{
+					account: "a.vymubsbmffkad6cmardq",
+					priority: 1,
+					subscription: true,
+					answered: [],
+					expected: null,
+					adds: {},
+				},
 			]);
 		} finally {
 			vi.unstubAllGlobals();

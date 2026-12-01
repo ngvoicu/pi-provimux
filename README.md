@@ -806,8 +806,11 @@ each entry up on providers.dev. [pi-cache-keeper](https://github.com/ngvoicu/pi-
   of the accounts at the highest priority. An account at the top that named no entry makes `upstreams` empty: not
   known. A server that lists no accounts (plain CLIProxyAPI) gives every model `upstreams: []`.
   `accounts` is every account the server lists for the model, in the order it lists them, as Provimux's contract 2
-  states each (`/v1/models?include=entries`): `{ account?, subscription, answered, expected, adds }`. `account` is
-  Provimux's marker of the account (absent where the row has none); `subscription` is `true` for a login (`oauth`),
+  states each (`/v1/models?include=entries`): `{ account?, priority?, subscription, answered, expected, adds }`.
+  `account` is Provimux's marker of the account (absent where the row has none); `priority` is the server's priority
+  of the account, an integer, absent where the server gives none (unknown). The server tries the highest priority
+  that is free first, and the accounts sharing it take turns (a pool); a lower priority is a fallback, tried when
+  those fail. `subscription` is `true` for a login (`oauth`),
   `false` for an API key; `answered` the entries its recorded answers named, newest first; `expected` the entry the
   server expects for the model on that account, `null` where its routing leaves a choice; `adds` what the server adds
   to a request on that account, by providers.dev control id, such as `{ "cache.retention": "1h" }` on a Claude login
@@ -839,7 +842,7 @@ each entry up on providers.dev. [pi-cache-keeper](https://github.com/ngvoicu/pi-
   answered, as the footer shows.
 
 The events carry no version field. Their shape only grows: keys are added, none is removed or changes meaning
-(`accounts` is the latest addition).
+(`accounts` was added, then its rows' `priority`).
 
 An upstream is `{ provider, model, subscription?, entry }`: `entry` is the providers.dev entry as the server named it
 (`<provider>/<model>`), `provider` and `model` are that entry split at its first slash, and `subscription` is `true`

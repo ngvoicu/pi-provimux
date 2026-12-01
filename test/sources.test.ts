@@ -82,7 +82,8 @@ describe("parseAccounts", () => {
 			]),
 		).toEqual([
 			{ provider: "claude", kind: "oauth", priority: 5 },
-			{ provider: "codex", kind: "apikey", priority: 0, host: "api.openai.com" },
+			// No priority given: none told (CLIProxyAPI routes it as 0, priorityOf).
+			{ provider: "codex", kind: "apikey", host: "api.openai.com" },
 		]);
 		expect(parseAccounts(undefined)).toEqual([]);
 		expect(parseAccounts({})).toEqual([]);

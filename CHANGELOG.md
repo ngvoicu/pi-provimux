@@ -66,7 +66,8 @@ What you will see:
 - **`model-upstreams` tells each model's accounts,** with what the server expects for each (`expected`) and adds
   to its requests (`adds`, e.g. the 1-hour cache on a Claude login), as Provimux's contract 2 states them. Another
   extension, such as pi-cache-keeper, can then know the entry before a first answer, and the hour Provimux adds
-  before an answer's cache write.
+  before an answer's cache write. Each row carries the account's `priority` too, where the server gives one, so a
+  pool (several accounts at the top priority, taking turns) can be told from a fallback.
 - **`/login` loads as the start does.** After a fresh `/login`, an alias's first answer brings its entry's values,
   and a dated price change takes effect at its instant, as after a start with a configured server.
 - **Fast is not sent where an account's support is unknown.** When an account that may answer a model names no

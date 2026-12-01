@@ -340,8 +340,8 @@ describe("the events", () => {
 					upstreams: [LOGIN],
 					fallbacks: [KEY],
 					accounts: [
-						{ subscription: true, answered: [LOGIN_ENTRY], expected: null, adds: {} },
-						{ subscription: false, answered: [OPENROUTER], expected: null, adds: {} },
+						{ priority: 5, subscription: true, answered: [LOGIN_ENTRY], expected: null, adds: {} },
+						{ priority: 1, subscription: false, answered: [OPENROUTER], expected: null, adds: {} },
 					],
 				},
 			},
@@ -431,11 +431,11 @@ describe("the events", () => {
 			fake.emitted
 				.filter(([channel]) => channel === UPSTREAMS_EVENT)
 				.map(([, data]) => (data as { models: Record<string, unknown> }).models["claude-fable-5-2"]);
-		const rows = (login: string[], key: string[]) => [
-			{ subscription: true, answered: login, expected: null, adds: {} },
-			{ subscription: false, answered: key, expected: null, adds: {} },
+		const rows = (loginPriority: number, login: string[], key: string[]) => [
+			{ priority: loginPriority, subscription: true, answered: login, expected: null, adds: {} },
+			{ priority: 1, subscription: false, answered: key, expected: null, adds: {} },
 		];
-		expect(told()).toEqual([{ upstreams: [LOGIN], accounts: rows([LOGIN_ENTRY], []) }]);
+		expect(told()).toEqual([{ upstreams: [LOGIN], accounts: rows(5, [LOGIN_ENTRY], []) }]);
 		// The API key now first on the gateway, and its entry new.
 		reader.mockResolvedValue(listed(0, [LOGIN_ENTRY], [OPENROUTER]));
 		fake.respond({
@@ -446,7 +446,11 @@ describe("the events", () => {
 			"X-Provimux-Entry": OPENROUTER,
 		});
 		await vi.waitFor(() => expect(told()).toHaveLength(2));
-		expect(told()[1]).toEqual({ upstreams: [KEY], fallbacks: [LOGIN], accounts: rows([LOGIN_ENTRY], [OPENROUTER]) });
+		expect(told()[1]).toEqual({
+			upstreams: [KEY],
+			fallbacks: [LOGIN],
+			accounts: rows(0, [LOGIN_ENTRY], [OPENROUTER]),
+		});
 		// A read whose routes are those told says nothing.
 		gateway.forgetReads();
 		await gateway.read("http://gw/v1/models", "k");
