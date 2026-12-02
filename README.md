@@ -553,7 +553,35 @@ From the server's model list → Pi model (every other field is providers.dev's,
 The server's `context_window`, `max_tokens`, `input_modalities`, `supported_reasoning_levels`, `service_tiers` and
 `supports_reasoning_effort_updates` are not read as the model's values.
 
-Unsupported Pi thinking levels are set to `null` so they are hidden in the UI. A level the model lacks asked on the command line of a one-shot run (`pi -p --thinking low`, `--model provimux/<model>:low`, or `--models provimux/<model>:low` when that pattern selects the model; also `--mode json`) is refused: nothing is sent, the error names the levels the model has, and Pi exits with 1. The flags are read as Pi reads them: a suffix that is part of a model's id (`--model provimux/local-assistant:high`, for a model listed as `local-assistant:high`) asks for no level. Elsewhere (the level picker, a saved default level, `--thinking` in an interactive or RPC session) Pi moves the level to the nearest one the model has, and the request names that level, never the missing one. Each price tier's `input_tokens_above` becomes Pi's `inputTokensAbove`, including thresholds such as `272000`. These are list prices, not a guarantee of the server's own markup or billing.
+Unsupported Pi thinking levels are set to `null` so they are hidden in the UI. A level the model lacks asked on the command line of a one-shot run (`pi -p --thinking low`, `--model provimux/<model>:low`, or `--models provimux/<model>:low` when that pattern selects the model; also `--mode json`) is refused: nothing is sent, the error names the levels the model has, and Pi exits with 1. The flags are read as Pi reads them: a suffix that is part of a model's id (`--model provimux/local-assistant:high`, for a model listed as `local-assistant:high`) asks for no level. Elsewhere (the level picker, a saved default level, `--thinking` in an interactive or RPC session) Pi moves the level to the nearest one the model has, and the request names that level, never the missing one. A model whose levels are unknown is handled as [Thinking levels not known](#thinking-levels-not-known) says. Each price tier's `input_tokens_above` becomes Pi's `inputTokensAbove`, including thresholds such as `272000`. These are list prices, not a guarantee of the server's own markup or billing.
+
+## Thinking levels not known
+
+A model's thinking levels are unknown where providers.dev states none for it: before an answer names its entry (the
+server names none yet for Devin, a Muse login, Antigravity, Vertex, Copilot, Kimi, and the Codex login over its
+WebSocket), or where the listing of the entry it names lists none. Unknown is not "no thinking":
+
+- **Your level is kept.** The model is registered with every one of Pi's levels, so Pi keeps the level you chose
+  (your default, `--thinking`, the picker) and records it in the session. The picker offers every level.
+- **No level is sent.** Every request for the model goes out with no effort (no `reasoning`, no `thinking`), the request
+  a model with no thinking gets; the provider's default applies. The footer says `thinking level not sent: levels
+  unknown until an answer names the model's entry` while such a model is selected.
+- **Once an answer names the entry,** the model gets its own levels, and your level is sent from the next request.
+  Where the model lacks your level, Pi moves it by its own rule (the next level up, else down) and records that; a
+  level the model has is left as it is, whenever you set it.
+- **A one-shot run** that asks a level for such a model (`pi -p --thinking high`, `--model provimux/<model>:high`) is
+  refused, since the level would not be sent: nothing is sent and Pi exits with 1. Run once without `--thinking`: the
+  server then remembers the model's entry, and the next run with `--thinking` goes through.
+- **Pi's log says which models,** once per load: those with an account the server tries first that names no entry
+  yet, and those where only a fallback account names none (their values are unknown too, and Fast is not offered on
+  them).
+
+On Claude's Messages format and Pi's OpenAI Responses adapter, the level is taken off in pi-provimux's wrap of Pi's
+own adapter; where that wrap is not in place, such a model is registered with no thinking, as in 105.0.14.
+
+A session saved with 105.0.13 or 105.0.14 on such a model holds `off` as its level (those versions registered the
+model with no thinking, and Pi wrote off into the session). Nothing can tell it from an `off` you chose, so it is kept:
+set the level once in that session.
 
 ## GPT Responses prompt caching
 
@@ -696,6 +724,8 @@ It only ever shows the route that produced the answer you see.
   provider (`X-CPA-AUTH-KIND` and `X-CPA-AUTH-PROVIDER`), which Provimux sends from that version on.
 - Nothing from a proxy that names no answer (plain CLIProxyAPI), and nothing while a model of another provider is
   selected or answers, even for a Provimux answer that ends after the switch.
+- `answered: Antigravity sub, values unknown`: the answer came from a fallback account (one the server does not try
+  first) that names no providers.dev entry, and named none itself.
 
 Set `"answered": false` in `~/.pi/agent/provimux.json` to turn it off (takes effect on the next start or
 `/reload`).
@@ -727,7 +757,7 @@ owner, not the account's credential or host.
   nothing is known: every value of the name is then unknown.
 - **No entry named** (a server whose list is not contract 2: plain CLIProxyAPI, or Provimux before 8.1.8-pmx.4; or a
   model no answer has named yet): every value is unknown: price 0, window
-  unknown, output limit unknown, no thinking levels, text input only, no service tier. Pi's log says so once. When
+  unknown, output limit unknown, thinking levels not known ([kept, not sent](#thinking-levels-not-known)), text input only, no service tier. Pi's log says so once. When
   an answer names an entry the list did not name for that model and account, pi-provimux reads the list once more and
   registers the models again with that entry's values (an alias whose first answer names an entry another model already
   named too).
@@ -744,7 +774,7 @@ owner, not the account's credential or host.
 | Output limit | `safe.max_output.value`, else the listing's `max_output` | 0, and no output limit is sent; the model is not sent in Claude's format (below) |
 | Effort changed mid-conversation | the entry in full: `api.<format>.capabilities.effort_updates`, else `capabilities.effort_updates` | Pi's own behaviour: no switch |
 | The effort of a request that names none | the entry in full: `capabilities.reasoning.default` (an effort) | Pi's own behaviour: the effort Pi sends |
-| Thinking levels | the listing's `reasoning.levels` (`none` is Pi's off); a level Pi has no slot for is not offered | none: thinking off only |
+| Thinking levels | the listing's `reasoning.levels` (`none` is Pi's off); a level Pi has no slot for is not offered; a listing that says the model has no reasoning: thinking off only | not known: every level offered and kept, none sent ([Thinking levels not known](#thinking-levels-not-known)) |
 | Kinds of input | the listing's `input_modalities` (text, image) | text only |
 
 **Each answer, at the entry that answered.** Before an answer Pi counts with the registered price: for a name several

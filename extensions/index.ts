@@ -39,6 +39,7 @@ import {
 import { FastModeController, type FastPreference } from "./fast.ts";
 import { FastFooterController } from "./fast-footer.ts";
 import { GatewayList, type ListedSources, namedByModel, type SourcesReader } from "./gateway-list.ts";
+import { asRegistered, levelsUnknownStream, registerLevelsFooter, unnamedAccountLines } from "./levels-unknown.ts";
 import {
 	ANTHROPIC_MESSAGES_API,
 	CONFIG_FILE_NAME,
@@ -82,13 +83,17 @@ import { readHeldDataset } from "./providers-dev.ts";
 import { registerTransientNetworkErrorRetry } from "./retry.ts";
 import { registerRouteCommand } from "./route.ts";
 import { answeringAdds, registerAnswerSettlement } from "./settle.ts";
+import { likelyAccounts } from "./sources.ts";
 import { registerThinkingLevelGuard } from "./thinking-levels.ts";
 import registerTpsStatus from "./tps.ts";
 import {
 	answeredClaudeMessages,
 	answeredStream,
 	fetchModelAccounts,
+	levelTakenOff,
 	routesOfSources,
+	type Statement,
+	statedEntry,
 	UpstreamsAnnouncer,
 } from "./upstreams.ts";
 import { CacheLifetimes, registerWarmGuard } from "./warm-guard.ts";
@@ -449,6 +454,15 @@ export function baseUrlFor(api: string | undefined, endpoints: ReturnType<typeof
 /** The models last registered, by provider id: an answer's settlement reads its model's format from here. */
 const registeredModels = new Map<string, Map<string, PiProviderModel>>();
 
+/** pi-ai's lookup of an API's implementation, once loaded: whether Pi's own adapters are wrapped is read through it. */
+let apiProviderLookup: ((api: string) => unknown) | undefined;
+
+/**
+ * Whether a request of a model sent by Pi's own adapter for `api` has its level taken off where the model's levels are
+ * unknown (upstreams.ts): where it does not, such a model is registered as before (`asRegistered`).
+ */
+const piAdapterTakesLevelOff = (api: string): boolean => !!apiProviderLookup && levelTakenOff(api, apiProviderLookup);
+
 function registerProvider(
 	pi: ExtensionAPI,
 	options: {
@@ -469,7 +483,6 @@ function registerProvider(
 		providerName,
 		baseUrlInput,
 		apiKey,
-		models,
 		defaultBaseUrl,
 		agentDir,
 		streamSimple,
@@ -478,6 +491,8 @@ function registerProvider(
 	} = options;
 
 	const endpoints = resolveEndpoints(baseUrlInput);
+	// A model of unknown levels on Pi's own adapter, where the level cannot be taken off its payload: as before.
+	const models = options.models?.map((model) => asRegistered(model, piAdapterTakesLevelOff));
 	if (models) registeredModels.set(providerId, new Map(models.map((model) => [model.id, model])));
 	const oauth = createOAuthHandlers({ agentDir, providerId, providerName, defaultBaseUrl, refreshCoordinator, load });
 
@@ -873,8 +888,9 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 		});
 		proactiveCompaction.setCloseWebSocketSessions(streams.closeOpenAICodexWebSocketSessions);
 		closeCodexWebSockets = streams.closeOpenAICodexWebSocketSessions;
-		// Each request keeps what its answer says (which credential answered) to itself: requests overlap.
-		streamSimple = answeredStream(proactiveCompaction.wrapStreamSimple(streams.streamSimple));
+		// Each request keeps what its answer says (which credential answered) to itself: requests overlap. A model of
+		// unknown levels: its requests carry no effort, outermost, so what is recorded as sent is what is sent.
+		streamSimple = levelsUnknownStream(answeredStream(proactiveCompaction.wrapStreamSimple(streams.streamSimple)));
 
 		pi.on("session_shutdown", () => {
 			try {
@@ -894,8 +910,8 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 			const entry: CompatRegistrationEntry = {
 				instanceId,
 				providerId: identity.providerId,
-				rawStream: answeredStream(streams.rawStream),
-				rawStreamSimple: answeredStream(streams.rawStreamSimple),
+				rawStream: levelsUnknownStream(answeredStream(streams.rawStream)),
+				rawStreamSimple: levelsUnknownStream(answeredStream(streams.rawStreamSimple)),
 			};
 
 			coordinator.stack.push(entry);
@@ -987,6 +1003,16 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 	let saidNoEntry = false;
 	/** Said once per run: models whose effort switch or default effort providers.dev does not publish. */
 	let saidEffortUnknown = false;
+	/** Said once per run: the models with an account that names no entry (tried first; only a fallback). */
+	let saidUnnamed = false;
+	const sayUnnamed = (loaded: MappedModels): void => {
+		// A server that names no entry at all has its own line.
+		if (saidUnnamed || loaded.namesEntries === false) return;
+		const lines = unnamedAccountLines(loaded.unnamedAccounts, loaded.models.length);
+		if (lines.length === 0) return;
+		saidUnnamed = true;
+		for (const line of lines) logWarn(line);
+	};
 	/** The dataset last said to be held instead of a later one that could not be read whole. */
 	let saidHeld: string | undefined;
 	/**
@@ -1017,9 +1043,10 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 		if (loaded.namesEntries === false && loaded.models.length > 0 && !saidNoEntry) {
 			saidNoEntry = true;
 			logWarn(
-				`the ${identity.providerName} server names no providers.dev entry for its models (it does not serve Provimux's contract 2: Provimux before pmx.4, or plain CLIProxyAPI; or no answer recorded yet): their prices, windows and output limits are unknown (0) until an answer names its entry.`,
+				`the ${identity.providerName} server names no providers.dev entry for its models (it does not serve Provimux's contract 2: Provimux before pmx.4, or plain CLIProxyAPI; or no answer recorded yet): their prices, windows, output limits and thinking levels are unknown (0) until an answer names its entry; a thinking level you set is kept, and sent from then.`,
 			);
 		}
+		sayUnnamed(loaded);
 		const held = loaded.providersDev;
 		if (held && !held.latest && held.dataset && saidHeld !== held.dataset) {
 			saidHeld = held.dataset;
@@ -1065,6 +1092,8 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 	registerThinkingLevelGuard(pi, identity.providerId);
 	// A model whose window is unknown is compacted by no window, as Pi means it to be.
 	registerUnknownWindowGuard(pi, identity.providerId);
+	// The footer says so while the session's model is one whose thinking levels are unknown: its level is not sent.
+	const showLevelsStatus = registerLevelsFooter(pi, identity.providerId);
 	// Each answer that names its entry is counted at that entry's price, its cache writes at the lifetime written.
 	registerAnswerSettlement(pi, {
 		providerId: identity.providerId,
@@ -1159,12 +1188,30 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 		const message = error instanceof Error ? error.message : String(error);
 		logWarn(`invalid answered configuration (${message}); using answered=true`);
 	}
+	/**
+	 * An answer from a fallback that names no entry (the server does not try it first, no answer of it named one, none is
+	 * expected), itself naming none: its values are unknown, and the footer says so.
+	 */
+	const fromUnnamedFallback = (modelId: string, said: Statement): boolean => {
+		const marker = typeof said.account === "string" ? said.account.trim() : "";
+		if (!marker || statedEntry(said) !== undefined) return false;
+		const accounts = gateway.sources()?.accounts.get(modelId) ?? [];
+		const account = accounts.find((one) => one.account === marker);
+		if (!account || likelyAccounts(accounts).includes(account)) return false;
+		return (account.answered?.length ?? 0) === 0 && !account.expected;
+	};
 	if (answeredEnabled)
-		registerAnsweredFooter(pi, identity.providerId, () => listsCredentials || upstreams.namesAnswers());
+		registerAnsweredFooter(
+			pi,
+			identity.providerId,
+			() => listsCredentials || upstreams.namesAnswers(),
+			fromUnnamedFallback,
+		);
 	// The Claude Messages and OpenAI Responses models are sent by pi-ai's own implementations: their requests get their
 	// own callbacks there, one wrap for each API.
 	try {
 		const { getApiProvider } = await import("@earendil-works/pi-ai/compat");
+		apiProviderLookup = getApiProvider as (api: string) => unknown;
 		for (const api of [ANTHROPIC_MESSAGES_API, OPENAI_RESPONSES_API]) {
 			const release = answeredClaudeMessages(identity.providerId, getApiProvider, api);
 			pi.on("session_shutdown", () => release());
@@ -1207,6 +1254,27 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 			}
 			throw error;
 		}
+	};
+
+	/**
+	 * A registration gave the session's model its thinking levels, which were unknown: Pi's own move of the session's
+	 * level, by Pi's own rule. Pi changes it only where the model lacks it (and records that), so a level the user set
+	 * that the model has is never touched. Nothing is restored: the level was never moved while unknown.
+	 */
+	const followKnownLevels = (before: Map<string, PiProviderModel> | undefined): void => {
+		const ctx = activeContext;
+		if (!ctx) return;
+		try {
+			const model = ctx.model;
+			if (model?.provider === identity.providerId) {
+				const now = registeredModels.get(identity.providerId)?.get(model.id);
+				if (before?.get(model.id)?.levelsUnknown && now && !now.levelsUnknown)
+					pi.setThinkingLevel(pi.getThinkingLevel());
+			}
+		} catch {
+			// A session that is gone: nothing to move.
+		}
+		showLevelsStatus();
 	};
 
 	pi.on("session_start", (_event, ctx) => {
@@ -1319,11 +1387,15 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 				refreshCoordinator: modelRefreshCoordinator,
 				load: registerConfiguredProvider,
 			};
+			const before = registeredModels.get(identity.providerId);
 			registerDeclared();
+			followKnownLevels(before);
 
 			if (fromCache) {
 				// Only a credential lookup that answered (or the cache it was saved to) changes what is known.
 				if (typeof loaded.listsCredentials === "boolean") listsCredentials = loaded.listsCredentials;
+				// Offline, the saved list is all there is: what it says of the accounts is said.
+				if (options.offline) sayUnnamed(loaded);
 				const cachedStaleModels = loaded.models.filter((m) => m.stale);
 				if (cachedStaleModels.length > 0) {
 					latestStaleModelIds = cachedStaleModels.map((m) => m.id);

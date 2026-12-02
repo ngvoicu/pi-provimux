@@ -199,7 +199,8 @@ describe("model mapping helpers", () => {
 		// Pi's switch, read by its Codex and Responses adapters: no max_output_tokens (Pi would send 16 for 0).
 		expect(model?.compat).toEqual({ supportsMaxOutputTokens: false });
 		expect(model?.cost).toEqual({ ...ZERO_COST });
-		expect(model?.reasoning).toBe(false);
+		// Levels not known: reasoning with every level offered, and the mark; no effort is sent (levels-unknown.ts).
+		expect(model).toMatchObject({ reasoning: true, levelsUnknown: true });
 		expect(model?.input).toEqual(["text"]);
 	});
 

@@ -120,6 +120,10 @@ interface FixtureModel {
 	provider?: string;
 	host?: string;
 	effortUpdates?: boolean;
+	/** Its one account names no entry (no answer named one, none expected): its levels are unknown. */
+	unnamed?: boolean;
+	/** A fallback account, at a lower priority, that names no entry. */
+	unnamedFallback?: boolean;
 }
 
 const MODELS: FixtureModel[] = [
@@ -208,11 +212,12 @@ function modelsBody(url: URL) {
 			accounts: [
 				{
 					...(m.provider
-						? { provider: m.provider, kind: "oauth", priority: 0 }
-						: { provider: "openai-compatibility", kind: "apikey", host: m.host, priority: 0 }),
+						? { provider: m.provider, kind: "oauth", priority: 1 }
+						: { provider: "openai-compatibility", kind: "apikey", host: m.host, priority: 1 }),
 					// The providers.dev entry its answers named: the model's values are read for it.
-					answered: [{ entry: `fixture/${m.slug}`, on: "2026-12-01" }],
+					answered: m.unnamed ? [] : [{ entry: `fixture/${m.slug}`, on: "2026-12-01" }],
 				},
+				...(m.unnamedFallback ? [{ provider: "antigravity", kind: "oauth", priority: 0, answered: [] }] : []),
 			],
 		})),
 	};
@@ -835,6 +840,62 @@ describe("pi's CLI with this extension, against a fixture proxy", { timeout: 120
  * are Pi's 0: `pi --list-models` lists them (with no output limit it failed: "Cannot read properties of undefined
  * (reading 'toString')"), and a request sends no output limit (0 alone would send 16 tokens).
  */
+describe("thinking levels not known, in pi's CLI", { timeout: 120_000 }, () => {
+	const DEVIN = "provimux/swe-2-1";
+	const unnamed = (): FixtureModel => ({
+		slug: "swe-2-1",
+		levels: ["low", "medium", "high"],
+		owner: "devin",
+		provider: "devin",
+		unnamed: true,
+	});
+	const FIRST_LINE =
+		"[pi-provimux] 1 of 5 models have an account the server tries first that names no providers.dev entry yet: swe-2-1. Their window, output limit, price and thinking levels are unknown until an answer names the entry; a thinking level you set is kept, and sent from then.";
+	const count = (text: string, part: string) => text.split(part).length - 1;
+
+	it("pi -p --thinking on a model whose levels are unknown: refused with the true reason and the way through; nothing sent, exit 1", async () => {
+		models.push(unnamed());
+		for (const level of ["high", "off"]) {
+			const result = await pi(["-p", "--no-session", "--model", DEVIN, "--thinking", level, "ok"]);
+			expect(result.code, said(result)).toBe(1);
+			expect(result.stderr).toContain(
+				`[pi-provimux] provimux/swe-2-1: its thinking levels are not known yet, so "${level}" (asked with --thinking ${level}) would not be sent: the server names no providers.dev entry for the model until one of its answers does. Nothing was sent: run once without --thinking (the server then remembers the model's entry), then again with it.`,
+			);
+			// Not the reason 105.0.13 and 105.0.14 gave.
+			expect(result.stderr).not.toContain("its levels: off");
+			expect(result.requests).toEqual([]);
+		}
+		const suffix = await pi(["-p", "--no-session", "--model", `${DEVIN}:low`, "ok"]);
+		expect(suffix.code, said(suffix)).toBe(1);
+		expect(suffix.stderr).toContain(`so "low" (asked with --model ${DEVIN}:low) would not be sent`);
+		expect(suffix.requests).toEqual([]);
+	});
+
+	it("without --thinking: sent, with no effort; the load's line is said once, not on every request", async () => {
+		models.push(unnamed());
+		const result = await pi(["-p", "--no-session", "--model", DEVIN, "first", "second"]);
+		expect(result.code, said(result)).toBe(0);
+		expect(result.requests.map((r) => [r.model, r.effort, r.updates])).toEqual([
+			["swe-2-1", undefined, []],
+			["swe-2-1", undefined, []],
+		]);
+		expect(count(result.stderr, FIRST_LINE), said(result)).toBe(1);
+		expect(result.stderr).not.toContain("have a fallback account");
+	});
+
+	it("a model whose only unnamed account is a fallback: its own line, once", async () => {
+		models.find((m) => m.slug === "nemotron-3-5-super")!.unnamedFallback = true;
+		const result = await pi(["-p", "--no-session", "--model", NEMOTRON, "first", "second"]);
+		expect(result.code, said(result)).toBe(0);
+		const line =
+			"[pi-provimux] 1 of 4 models have a fallback account that names no providers.dev entry: nemotron-3-5-super. Until an answer of that account names its entry, their values are unknown too (a thinking level you set is kept, and not sent), and Fast is not offered on them.";
+		expect(count(result.stderr, line), said(result)).toBe(1);
+		expect(result.stderr).not.toContain("tries first that names no");
+		// Its values are unknown today (every account is read): no effort is sent for it.
+		expect(result.requests.map((r) => r.effort)).toEqual([undefined, undefined]);
+	});
+});
+
 describe("unknown limits, in pi's CLI", { timeout: 120_000 }, () => {
 	const rows = (result: Run) =>
 		result.stdout

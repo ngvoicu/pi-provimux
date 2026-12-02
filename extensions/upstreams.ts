@@ -37,6 +37,7 @@
  */
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { decodeWireValue, type GatewayList, type ListedSources } from "./gateway-list.ts";
+import { levelsUnknownOptions } from "./levels-unknown.ts";
 import { resolveEndpoints } from "./lib.ts";
 import { type Account, fetchListedRows, likelyAccounts, own, parseAccounts } from "./sources.ts";
 
@@ -505,6 +506,25 @@ interface ClaudeScope {
 	providers: Map<string, number>;
 	/** The one wrap in the process, however many copies of the extension are loaded. */
 	wrap?: Wrap;
+	/** The wrap was made by a copy that takes the level off a model of unknown levels (from 105.0.15). */
+	levelsTakenOff?: boolean;
+}
+
+/**
+ * Whether a request of this provider through pi-ai's implementation of `api` goes through the wrap, and so has the
+ * level taken off where the model's levels are unknown: the implementation pi looks up now is the one wrapped, and the
+ * wrap is in place on it.
+ */
+export function levelTakenOff(api: string, getApiProvider: (api: string) => unknown): boolean {
+	const scope = (globalThis as Record<symbol, ClaudeScope | undefined>)[scopeKey(api)];
+	const wrap = scope?.wrap;
+	if (!scope?.levelsTakenOff || !wrap) return false;
+	const found = getApiProvider(api) as ApiImplementation | undefined;
+	return (
+		found === wrap.implementation &&
+		found.stream === wrap.wrappers.stream &&
+		found.streamSimple === wrap.wrappers.streamSimple
+	);
 }
 
 /**
@@ -659,13 +679,17 @@ export function answeredClaudeMessages(
 	if (scope.wrap && scope.wrap.implementation !== implementation) {
 		unwrap(scope.wrap);
 		scope.wrap = undefined;
+		scope.levelsTakenOff = undefined;
 	}
 	if (implementation && !scope.wrap) {
 		const originals = { stream: implementation.stream, streamSimple: implementation.streamSimple };
 		const wrap =
 			(original: ApiImplementation[Method]): ApiImplementation[Method] =>
-			(model, context, options) => {
-				if (!scope.providers.has(model.provider)) return original(model, context, options);
+			(model, context, given) => {
+				if (!scope.providers.has(model.provider)) return original(model, context, given);
+				// A model of unknown thinking levels: no level asked of Pi's adapter, none in its final payload
+				// (levels-unknown.ts). What is recorded below is what is sent.
+				const options = levelsUnknownOptions(model, given);
 				const kept = keptOptions(options);
 				// The request's own record, around what keptOptions does: it decides by the options as given.
 				const own = recorded(model as SentRequest["model"], kept.options);
@@ -689,6 +713,7 @@ export function answeredClaudeMessages(
 		implementation.stream = wrappers.stream;
 		implementation.streamSimple = wrappers.streamSimple;
 		scope.wrap = { implementation, originals, wrappers };
+		scope.levelsTakenOff = true;
 	}
 	scope.providers.set(providerId, (scope.providers.get(providerId) ?? 0) + 1);
 	let released = false;
@@ -701,6 +726,7 @@ export function answeredClaudeMessages(
 		if (scope.providers.size === 0 && scope.wrap) {
 			unwrap(scope.wrap);
 			scope.wrap = undefined;
+			scope.levelsTakenOff = undefined;
 		}
 	};
 }

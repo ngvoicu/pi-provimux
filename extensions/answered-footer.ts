@@ -15,6 +15,8 @@
  * - It names nobody (no provider), from a proxy that names answers (its model list lists credentials, or it named an
  *   answer before in this session): `answered: unknown`. Provimux names every answer it can from 8.1.1-pmx.1 on.
  * - It names nobody, from a proxy that names no answer (plain CLIProxyAPI): nothing.
+ * - It comes from a fallback that names no providers.dev entry, and names none itself (`unnamedFallback`):
+ *   `answered: <service> <sub|api>, values unknown`.
  * - Another provider's model (selected, or answering a turn): nothing; a turn of this provider that ends after another
  *   provider's model was selected leaves it so.
  *
@@ -71,6 +73,8 @@ export function registerAnsweredFooter(
 	pi: ExtensionAPI,
 	provider: string | ((provider: string | undefined) => boolean),
 	namesAnswers: () => boolean = () => false,
+	/** Whether the answer is a fallback's that names no entry, for the model it answered: its values are unknown. */
+	unnamedFallback: (modelId: string, said: Statement) => boolean = () => false,
 ) {
 	const isOwn = typeof provider === "string" ? (id: string | undefined) => id === provider : provider;
 	/** A turn of this session named a credential: the proxy names answers. */
@@ -111,7 +115,16 @@ export function registerAnsweredFooter(
 		}
 		const kind = text(said.kind)?.toLowerCase();
 		if (kind === "oauth" || kind === "apikey") namedBefore = true;
-		show(ctx, answeredStatus(said, namedBefore || namesAnswers()));
+		const status = answeredStatus(said, namedBefore || namesAnswers());
+		const modelId =
+			typeof (message as { model?: unknown }).model === "string" ? (message as { model: string }).model : "";
+		let unknownValues = false;
+		try {
+			unknownValues = !!status && status !== "answered: unknown" && unnamedFallback(modelId, said);
+		} catch {
+			// Nothing known of the accounts: nothing added.
+		}
+		show(ctx, unknownValues ? `${status}, values unknown` : status);
 	});
 
 	pi.on("model_select", (event, ctx) => {

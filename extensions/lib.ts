@@ -8,6 +8,7 @@ import { dirname, join } from "node:path";
 import { readStoredCredential } from "@earendil-works/pi-coding-agent";
 import type { FastPreference, FastServiceTier } from "./fast.ts";
 import type { SourcesReader } from "./gateway-list.ts";
+import { everyLevelOffered, type UnnamedAccounts } from "./levels-unknown.ts";
 import { type DeclaredLifetimes, declaredLifetimes, forecastRoute, orNone } from "./lifetimes.ts";
 import { isPiOffline } from "./offline.ts";
 import { dataCachePath, fetchDataset, type HeldDataset, type HeldInfo, readHeldDataset } from "./providers-dev.ts";
@@ -21,7 +22,7 @@ import {
 	type RegisteredValues,
 	registeredValues,
 } from "./registered.ts";
-import { type Account, fetchListedRows, parseAccounts, sourceLabel } from "./sources.ts";
+import { type Account, fetchListedRows, likelyAccounts, parseAccounts, sourceLabel } from "./sources.ts";
 
 export { isPiOffline };
 
@@ -47,10 +48,11 @@ export const ANTHROPIC_MESSAGES_API = "anthropic-messages";
 export const OPENAI_RESPONSES_API = "openai-responses";
 
 /**
- * What a saved model list records of which models get which request format (`MappedModels.formats`): a list saved
- * before API-key OpenAI models went to `openai-responses` is read again (offline, it is still used).
+ * What a saved model list records of how its models are registered (`MappedModels.formats`): a list saved before
+ * API-key OpenAI models went to `openai-responses`, or before a model of unknown thinking levels was registered as
+ * levels not known (105.0.13 and 105.0.14 registered it with no reasoning), is read again (offline, it is still used).
  */
-export const MODEL_FORMATS = "openai-responses for API-key OpenAI models";
+export const MODEL_FORMATS = "openai-responses for API-key OpenAI models; levels not known offered";
 
 /**
  * A Claude-format model as registered: pi sends the session's id with each of its turns (`x-session-affinity`), so
@@ -199,6 +201,11 @@ export interface PiProviderModel {
 	serviceTiers?: FastServiceTier[];
 	/** No tier is sent: an account that may answer the model has unknown support for it (`/fast` says so). */
 	serviceTiersUnknown?: true;
+	/**
+	 * Its thinking levels are unknown (providers.dev states none for it): registered as reasoning with every level
+	 * offered, so Pi keeps the level the user chose, and every request for it goes out with no effort (levels-unknown.ts).
+	 */
+	levelsUnknown?: true;
 	/** The effort of a request that names none, as providers.dev publishes it; absent: unknown (Pi's own behaviour). */
 	reasoningDefault?: string;
 	/** The providers.dev entries the model's values were read from; none: every value is unknown. */
@@ -280,6 +287,11 @@ export interface MappedModels {
 	namesEntries?: boolean;
 	/** Reasoning models whose effort switch or default effort is unknown on providers.dev: Pi's own behaviour there. */
 	effortUnknown?: string[];
+	/**
+	 * The models with an account that names no providers.dev entry (no answer named one, none expected): `first`, one
+	 * the gateway tries first; `fallback`, only a fallback. Said once per load (levels-unknown.ts).
+	 */
+	unnamedAccounts?: UnnamedAccounts;
 	/** Which providers.dev dataset the values are of, and whether it is the latest published (`held`). */
 	providersDev?: HeldInfo;
 	/** The first instant at which a price of these models changes (R4): they are priced again then. */
@@ -885,6 +897,11 @@ export function toPiModel(
 
 	const levels = values.reasoning_levels ?? [];
 	const hasReasoning = levels.some((level) => level !== OFF_LEVEL);
+	// Unknown is not "no reasoning": every level offered, none sent (levels-unknown.ts).
+	const levelsUnknown = values.reasoning_levels === null;
+	const unknownLevels = levelsUnknown
+		? { reasoning: true, thinkingLevelMap: everyLevelOffered(), levelsUnknown: true as const }
+		: undefined;
 	const common = {
 		id,
 		name,
@@ -919,6 +936,7 @@ export function toPiModel(
 			api: claudeFormat.api ?? ANTHROPIC_MESSAGES_API,
 			reasoning: hasReasoning,
 			...(thinkingLevelMap ? { thinkingLevelMap } : {}),
+			...unknownLevels,
 			...(compat ? { compat } : {}),
 			...(declared ? { promptCache: { ...declared } } : {}),
 		};
@@ -929,6 +947,7 @@ export function toPiModel(
 		...common,
 		reasoning: hasReasoning,
 		thinkingLevelMap: buildThinkingLevelMap(levels),
+		...unknownLevels,
 		...(compat ? { compat } : {}),
 	};
 }
@@ -1207,6 +1226,23 @@ export function piCostOf(data: Dataset, route: Route, situation: Situation): PiP
 	return tiers.length > 0 ? { ...base, tiers } : base;
 }
 
+/** An account that names no providers.dev entry: no answer of it named one, and the gateway states none it expects. */
+const namesNone = (account: Account): boolean => (account.answered?.length ?? 0) === 0 && !account.expected;
+
+/**
+ * The models with an account that names no entry, as the gateway lists them: `first` where one of the accounts it tries
+ * first (`likelyAccounts`) names none, `fallback` where only a fallback does.
+ */
+export function unnamedAccountsOf(ids: readonly string[], accounts: ReadonlyMap<string, Account[]>): UnnamedAccounts {
+	const unnamed: UnnamedAccounts = { first: [], fallback: [] };
+	for (const id of ids) {
+		const listed = accounts.get(id) ?? [];
+		if (likelyAccounts(listed).some(namesNone)) unnamed.first.push(id);
+		else if (listed.some(namesNone)) unnamed.fallback.push(id);
+	}
+	return unnamed;
+}
+
 /**
  * The gateway's models, each with providers.dev's values for the entries the gateway names for it (registered.ts).
  * The gateway says which models it serves, their ids, names and request formats, and which entries answered; every
@@ -1288,7 +1324,11 @@ export async function loadMappedModels(
 				: undefined;
 			const mapped = toPiModel(model, values, priced.standardCost, claudeFormat, source, promptCache);
 			if (!mapped) return null;
-			if (mapped.reasoning && (values.effort_updates === null || values.default_effort === null))
+			if (
+				mapped.reasoning &&
+				!mapped.levelsUnknown &&
+				(values.effort_updates === null || values.default_effort === null)
+			)
 				effortUnknown.push(mapped.id);
 			// The route is kept with the model: a saved list is priced again at the instant it is used (R4).
 			const kept: PiProviderModel = {
@@ -1304,6 +1344,10 @@ export async function loadMappedModels(
 		.filter((model): model is PiProviderModel => model !== null);
 	// The models a Fast or Ultra Fast tier may be sent with: those whose entry offers one.
 	const fastModelIds = models.filter((model) => (model.serviceTiers?.length ?? 0) > 0).map((model) => model.id);
+	const unnamedAccounts = unnamedAccountsOf(
+		models.map((model) => model.id),
+		sources.accounts,
+	);
 
 	// Empty catalog is valid: credentials passed (HTTP 200), just no usable models yet.
 	const mappedModels: MappedModels = {
@@ -1317,6 +1361,7 @@ export async function loadMappedModels(
 		...(sources.read ? { listsCredentials: sources.accounts.size > 0 } : {}),
 		namesEntries: refs.length > 0,
 		effortUnknown,
+		unnamedAccounts,
 		...("held" in data ? { providersDev: (data as HeldDataset).held } : {}),
 		...nextChangeOf(data, refs, at),
 		values: VALUES_SOURCE,

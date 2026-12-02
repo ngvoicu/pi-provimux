@@ -10,6 +10,8 @@
  *   `:high` (`local-assistant:high`) is that model, at no level;
  * - everywhere else pi's move stays, and a request never names a level the model lacks: the Codex-format stream moves
  *   it the way pi does before sending it, so the proxy never picks a variant of its own.
+ * A model whose levels are unknown (levels-unknown.ts) offers every level and sends none: in a one-shot run any level
+ * asked on the command line is refused, with that reason and the way through (`unknownLevelsMessage`).
  */
 
 /** pi's thinking levels, in its order (pi-ai's `clampThinkingLevel` walks this list). */
@@ -21,6 +23,10 @@ export interface LevelModel {
 	id?: string;
 	reasoning?: boolean;
 	thinkingLevelMap?: Partial<Record<string, string | null | undefined>>;
+	/** Its levels are unknown: every level offered, none sent (levels-unknown.ts). */
+	levelsUnknown?: true;
+	/** The providers.dev entries its values were read from; none: the gateway names none yet. */
+	entries?: readonly string[];
 }
 
 export function isPiLevel(value: unknown): value is PiLevel {
@@ -241,6 +247,27 @@ export function unsupportedLevelMessage(model: LevelModel, requested: RequestedL
 	);
 }
 
+/**
+ * Why a one-shot run that asks a level for a model of unknown levels is refused: the level would not be sent. Where
+ * the gateway names no entry yet, a run without the level lets an answer name it, and the gateway remembers it.
+ */
+export function unknownLevelsMessage(model: LevelModel, requested: RequestedLevel): string {
+	const name = model.provider && model.id ? `${model.provider}/${model.id}` : (model.id ?? "the model");
+	const asked = `"${requested.level}" (asked with ${requested.asked})`;
+	const entries = model.entries ?? [];
+	if (entries.length > 0)
+		return (
+			`[pi-provimux] ${name}: providers.dev lists no thinking levels for ${entries.join(", ")}, so no level is sent ` +
+			`for it, and ${asked} would not be. Nothing was sent: run again without --thinking (the request then carries ` +
+			`no level, and the provider's default applies).`
+		);
+	return (
+		`[pi-provimux] ${name}: its thinking levels are not known yet, so ${asked} would not be sent: the server names ` +
+		`no providers.dev entry for the model until one of its answers does. Nothing was sent: run once without ` +
+		`--thinking (the server then remembers the model's entry), then again with it.`
+	);
+}
+
 /** The modes that run the prompts on the command line once and exit. */
 const ONE_SHOT_MODES = new Set(["print", "json"]);
 
@@ -312,10 +339,13 @@ export function registerThinkingLevelGuard(
 			}
 		})().catch(() => undefined);
 		const requested = await requestedOnce;
-		if (!requested || supportedThinkingLevels(model).includes(requested.level)) return { action: "continue" };
+		if (!requested) return { action: "continue" };
+		// Levels not known: every level is offered and none is sent, so a level asked is refused whatever it is.
+		const unknown = model.levelsUnknown === true;
+		if (!unknown && supportedThinkingLevels(model).includes(requested.level)) return { action: "continue" };
 		if (!reported) {
 			reported = true;
-			report(unsupportedLevelMessage(model, requested));
+			report(unknown ? unknownLevelsMessage(model, requested) : unsupportedLevelMessage(model, requested));
 		}
 		process.exitCode = 1;
 		return { action: "handled" };

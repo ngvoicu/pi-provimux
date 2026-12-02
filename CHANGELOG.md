@@ -4,6 +4,43 @@ To update an installed pi-provimux to any version below: `pi update --extension 
 `pi update --extension git:github.com/ngvoicu/pi-provimux` for a Git install), then `/reload` in each Pi that is open,
 or start Pi again. A bare `pi update` updates Pi itself, not this extension.
 
+## 105.0.15
+
+**Your thinking level is kept on a model whose levels are not known yet.** This is a fix for 105.0.13 and 105.0.14.
+
+**What you saw in 105.0.13 and 105.0.14** on a Devin, Muse or Antigravity model (also Vertex, Copilot, Kimi, and a
+ChatGPT login with WebSockets on): before the model's first answer your server names no providers.dev entry for it,
+so its thinking levels were unknown, and pi-provimux registered it as a model with no thinking. Pi then set the
+session's thinking level to off and saved that in the session: the footer showed no level, the picker offered only
+off, and `pi -p --thinking high` was refused with "its levels: off". After the first answer the model got its levels,
+but the session stayed at off, and later requests were sent at the model's lowest level, whatever you had chosen.
+Nothing said which models were affected.
+
+**What you see now:**
+
+- **Before the first answer:** Pi keeps the level you chose and saves it in the session; the picker offers every
+  level; the footer shows your level, and a line under it says `thinking level not sent: levels unknown until an
+  answer names the model's entry`. Requests carry no level, as before: the provider's default applies.
+- **After the first answer:** the model has its own levels and your level is sent. If the model lacks your level, Pi
+  moves it to the nearest one it has, by its own rule, and the footer shows where it went. A level you set is never
+  changed if the model has it.
+- **`pi -p --thinking <level>`** on such a model is refused with the real reason: the levels are not known until an
+  answer names the model's entry. Run once without `--thinking`; your server then remembers the entry, and the next
+  run with `--thinking` goes through.
+- **Pi's log says which models,** once when pi-provimux loads: those with an account your server tries first that
+  names no entry yet, and those where only a fallback account names none (their values are unknown too, and Fast is
+  not offered on them). When such a fallback answers, the footer says so: `answered: Antigravity sub, values
+  unknown`.
+
+**A session you started on such a model with 105.0.13 or 105.0.14 still holds off:** nothing can tell it from an off
+you chose, so it is not changed (once the levels are known, a model without off runs at its lowest level, as before).
+Set the thinking level once in that session (Shift+Tab, or the picker).
+
+Nothing that costs money changes: a model whose window is unknown is still not compacted by Pi's threshold, no cache
+lifetime is declared where it is not known, and Fast stays off on these models.
+
+**Update** with `pi update --extension npm:pi-provimux`, then `/reload`.
+
 ## 105.0.14
 
 **A long wait on a Claude login gets the one cache refresh it needs.** Pi refreshes a prompt cache during a long wait

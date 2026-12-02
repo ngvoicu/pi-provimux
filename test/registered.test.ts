@@ -188,7 +188,8 @@ describe("every value from providers.dev, for the entry the gateway names", () =
 		expect(large.contextWindow).toBe(0);
 		expect(large).toMatchObject({ maxTokens: 0, compat: { supportsMaxOutputTokens: false } });
 		expect(large.cost).toEqual({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0 });
-		expect(large.reasoning).toBe(false);
+		// Levels not known: reasoning, every level offered, none sent (levels-unknown.ts).
+		expect(large).toMatchObject({ reasoning: true, levelsUnknown: true });
 		expect(large.entries).toEqual(["acme/acme-large"]);
 	});
 
@@ -214,8 +215,17 @@ describe("every value from providers.dev, for the entry the gateway names", () =
 		expect(unnamed.contextWindow).toBe(0);
 		expect(unnamed).toMatchObject({ maxTokens: 0, compat: { supportsMaxOutputTokens: false } });
 		expect(unnamed).not.toHaveProperty("serviceTiers");
-		expect(unnamed.reasoning).toBe(false);
-		expect(unnamed.thinkingLevelMap).toBeUndefined();
+		// Levels not known, not "no reasoning": every one of Pi's levels offered, and the mark (levels-unknown.ts).
+		expect(unnamed).toMatchObject({ reasoning: true, levelsUnknown: true });
+		expect(unnamed.thinkingLevelMap).toEqual({
+			off: "none",
+			minimal: "minimal",
+			low: "low",
+			medium: "medium",
+			high: "high",
+			xhigh: "xhigh",
+			max: "max",
+		});
 		expect(unnamed.input).toEqual(["text"]);
 		expect(unnamed.entries).toEqual([]);
 	});

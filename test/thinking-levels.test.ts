@@ -262,6 +262,34 @@ describe("a one-shot run (pi -p) with a level the model lacks", () => {
 		expect(process.exitCode).toBe(previousExitCode);
 	});
 
+	it("a model whose levels are unknown: any level asked is refused, with the true reason and the way through", async () => {
+		const unknown = (values = UNKNOWN_VALUES) =>
+			({
+				...toPiModel({ slug: "swe-2-1" }, values)!,
+				api: PROVIMUX_CODEX_API,
+				provider: "provimux",
+				baseUrl: "http://127.0.0.1:1",
+			}) as unknown as Model<Api>;
+		// No entry named yet: run once without --thinking.
+		const first = setUp(["-p", "--thinking", "medium"]);
+		expect(await first.input({ mode: "print", model: unknown() })).toEqual({ action: "handled" });
+		expect(process.exitCode).toBe(1);
+		expect(first.reports).toEqual([
+			'[pi-provimux] provimux/swe-2-1: its thinking levels are not known yet, so "medium" (asked with --thinking medium) would not be sent: the server names no providers.dev entry for the model until one of its answers does. Nothing was sent: run once without --thinking (the server then remembers the model\'s entry), then again with it.',
+		]);
+		// An entry named, whose listing lists no levels: a run without --thinking is the way through.
+		const listing = setUp(["-p", "--thinking", "high"]);
+		const named = unknown({ ...UNKNOWN_VALUES, entries: ["devin/swe-2-1"] });
+		expect(await listing.input({ mode: "print", model: named })).toEqual({ action: "handled" });
+		expect(listing.reports).toEqual([
+			'[pi-provimux] provimux/swe-2-1: providers.dev lists no thinking levels for devin/swe-2-1, so no level is sent for it, and "high" (asked with --thinking high) would not be. Nothing was sent: run again without --thinking (the request then carries no level, and the provider\'s default applies).',
+		]);
+		// In the TUI, the level is kept, and not sent: nothing refused.
+		expect(await setUp(["--thinking", "high"]).input({ mode: "tui", model: unknown() })).toEqual({
+			action: "continue",
+		});
+	});
+
 	it("in the TUI and over RPC, pi's own move stays: nothing is refused", async () => {
 		const { input, reports } = setUp(["--thinking", "low"]);
 		for (const mode of ["tui", "rpc"]) {
