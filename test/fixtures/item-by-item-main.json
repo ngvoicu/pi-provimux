@@ -1,0 +1,2963 @@
+{
+	"off": {
+		"list": {
+			"fastModelIds": [
+				"terra-shape",
+				"terra-expected",
+				"terra-key-first",
+				"one-account",
+				"one-key",
+				"claude-opus-4-8"
+			],
+			"inferenceBaseUrl": "http://fixture.invalid/backend-api/",
+			"modelsUrl": "http://fixture.invalid/v1/models?client_version=pi",
+			"fastMode": false,
+			"claudeMessages": "auto",
+			"listsCredentials": true,
+			"namesEntries": true,
+			"effortUnknown": [
+				"opus-shape",
+				"claude-opus-5-5",
+				"claude-sonnet-5-5",
+				"claude-haiku-5-5",
+				"claude-opus-4-8"
+			],
+			"nextPriceChange": "2027-02-01T00:00:00Z",
+			"values": "providers.dev as published, 3",
+			"formats": "openai-responses for API-key OpenAI models"
+		},
+		"models": {
+			"terra-shape": {
+				"id": "terra-shape",
+				"name": "terra-shape \u00b7 OpenAI sub, fallback api",
+				"input": [
+					"text"
+				],
+				"cost": {
+					"input": 2,
+					"output": 10,
+					"cacheRead": 0.2,
+					"cacheWrite": 2.5
+				},
+				"contextWindow": 920870,
+				"maxTokens": 128000,
+				"entries": [
+					"codex-login/terra",
+					"openai-key/terra"
+				],
+				"reasoning": false,
+				"route": {
+					"kind": "provimux",
+					"model": "terra-shape",
+					"accounts": [
+						{
+							"access": "login",
+							"answered": [
+								"codex-login/terra"
+							],
+							"expected": null,
+							"adds": {}
+						},
+						{
+							"access": "key",
+							"answered": [
+								"openai-key/terra"
+							],
+							"expected": null,
+							"adds": {}
+						}
+					]
+				},
+				"standardCost": {
+					"input": 2,
+					"output": 10,
+					"cacheRead": 0.2,
+					"cacheWrite": 2.5
+				},
+				"tierCosts": {
+					"priority": {
+						"input": 6,
+						"output": 30,
+						"cacheRead": 0.6000000000000001,
+						"cacheWrite": 7.5
+					},
+					"ultrafast": {
+						"input": 12,
+						"output": 60,
+						"cacheRead": 1.2,
+						"cacheWrite": 15
+					}
+				},
+				"serviceTiers": [
+					"priority",
+					"ultrafast"
+				]
+			},
+			"terra-expected": {
+				"id": "terra-expected",
+				"name": "terra-expected \u00b7 OpenAI sub, fallback api",
+				"input": [
+					"text"
+				],
+				"cost": {
+					"input": 2,
+					"output": 10,
+					"cacheRead": 0.2,
+					"cacheWrite": 2.5
+				},
+				"contextWindow": 920870,
+				"maxTokens": 128000,
+				"entries": [
+					"codex-login/terra",
+					"openai-key/terra"
+				],
+				"reasoning": false,
+				"route": {
+					"kind": "provimux",
+					"model": "terra-expected",
+					"accounts": [
+						{
+							"access": "login",
+							"answered": [],
+							"expected": "codex-login/terra",
+							"adds": {}
+						},
+						{
+							"access": "key",
+							"answered": [],
+							"expected": "openai-key/terra",
+							"adds": {}
+						}
+					]
+				},
+				"standardCost": {
+					"input": 2,
+					"output": 10,
+					"cacheRead": 0.2,
+					"cacheWrite": 2.5
+				},
+				"tierCosts": {
+					"priority": {
+						"input": 6,
+						"output": 30,
+						"cacheRead": 0.6000000000000001,
+						"cacheWrite": 7.5
+					},
+					"ultrafast": {
+						"input": 12,
+						"output": 60,
+						"cacheRead": 1.2,
+						"cacheWrite": 15
+					}
+				},
+				"serviceTiers": [
+					"priority",
+					"ultrafast"
+				]
+			},
+			"terra-key-first": {
+				"id": "terra-key-first",
+				"name": "terra-key-first \u00b7 OpenAI api, fallback sub",
+				"input": [
+					"text"
+				],
+				"cost": {
+					"input": 2,
+					"output": 10,
+					"cacheRead": 0.2,
+					"cacheWrite": 2.5
+				},
+				"contextWindow": 920870,
+				"maxTokens": 128000,
+				"entries": [
+					"openai-key/terra",
+					"codex-login/terra"
+				],
+				"reasoning": false,
+				"route": {
+					"kind": "provimux",
+					"model": "terra-key-first",
+					"accounts": [
+						{
+							"access": "key",
+							"answered": [
+								"openai-key/terra"
+							],
+							"expected": null,
+							"adds": {}
+						},
+						{
+							"access": "login",
+							"answered": [
+								"codex-login/terra"
+							],
+							"expected": null,
+							"adds": {}
+						}
+					]
+				},
+				"standardCost": {
+					"input": 2,
+					"output": 10,
+					"cacheRead": 0.2,
+					"cacheWrite": 2.5
+				},
+				"tierCosts": {
+					"priority": {
+						"input": 6,
+						"output": 30,
+						"cacheRead": 0.6000000000000001,
+						"cacheWrite": 7.5
+					},
+					"ultrafast": {
+						"input": 12,
+						"output": 60,
+						"cacheRead": 1.2,
+						"cacheWrite": 15
+					}
+				},
+				"serviceTiers": [
+					"priority",
+					"ultrafast"
+				]
+			},
+			"opus-shape": {
+				"id": "opus-shape",
+				"name": "opus-shape \u00b7 Anthropic sub, fallback api",
+				"input": [
+					"text"
+				],
+				"cost": {
+					"input": 3,
+					"output": 15,
+					"cacheRead": 0.30000000000000004,
+					"cacheWrite": 3.75,
+					"tiers": [
+						{
+							"input": 4,
+							"output": 15,
+							"cacheRead": 0.2,
+							"cacheWrite": 5,
+							"inputTokensAbove": 200000
+						}
+					]
+				},
+				"contextWindow": 1000000,
+				"maxTokens": 128000,
+				"entries": [
+					"claude-login/opus",
+					"anthropic-key/opus"
+				],
+				"reasoning": true,
+				"thinkingLevelMap": {
+					"off": null,
+					"minimal": null,
+					"low": "low",
+					"medium": "medium",
+					"high": "high",
+					"xhigh": "xhigh",
+					"max": "max"
+				},
+				"route": {
+					"kind": "provimux",
+					"model": "opus-shape",
+					"accounts": [
+						{
+							"access": "login",
+							"answered": [
+								"claude-login/opus"
+							],
+							"expected": null,
+							"adds": {}
+						},
+						{
+							"access": "login",
+							"answered": [
+								"claude-login/opus"
+							],
+							"expected": null,
+							"adds": {}
+						},
+						{
+							"access": "key",
+							"answered": [
+								"anthropic-key/opus"
+							],
+							"expected": null,
+							"adds": {}
+						},
+						{
+							"access": "key",
+							"answered": [
+								"anthropic-key/opus"
+							],
+							"expected": null,
+							"adds": {}
+						}
+					]
+				},
+				"serviceTiersUnknown": true
+			},
+			"no-kinds": {
+				"id": "no-kinds",
+				"name": "no-kinds \u00b7 OpenAI sub, fallback api",
+				"input": [
+					"text"
+				],
+				"cost": {
+					"input": 2,
+					"output": 10,
+					"cacheRead": 0.2,
+					"cacheWrite": 2.5,
+					"tiers": [
+						{
+							"input": 4,
+							"output": 15,
+							"cacheRead": 0.2,
+							"cacheWrite": 5,
+							"inputTokensAbove": 200000
+						}
+					]
+				},
+				"contextWindow": 920870,
+				"maxTokens": 128000,
+				"entries": [
+					"codex-login/terra",
+					"openai-key/terra-nokinds"
+				],
+				"reasoning": false,
+				"route": {
+					"kind": "provimux",
+					"model": "no-kinds",
+					"accounts": [
+						{
+							"access": "login",
+							"answered": [
+								"codex-login/terra"
+							],
+							"expected": null,
+							"adds": {}
+						},
+						{
+							"access": "key",
+							"answered": [
+								"openai-key/terra-nokinds"
+							],
+							"expected": null,
+							"adds": {}
+						}
+					]
+				},
+				"serviceTiersUnknown": true
+			},
+			"no-common-level": {
+				"id": "no-common-level",
+				"name": "no-common-level \u00b7 OpenAI sub, fallback api",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 2,
+					"output": 10,
+					"cacheRead": 0.2,
+					"cacheWrite": 2.5,
+					"tiers": [
+						{
+							"input": 4,
+							"output": 15,
+							"cacheRead": 0.2,
+							"cacheWrite": 5,
+							"inputTokensAbove": 200000
+						}
+					]
+				},
+				"contextWindow": 400000,
+				"maxTokens": 64000,
+				"entries": [
+					"codex-login/lowonly",
+					"openai-key/highonly"
+				],
+				"reasoning": false,
+				"route": {
+					"kind": "provimux",
+					"model": "no-common-level",
+					"accounts": [
+						{
+							"access": "login",
+							"answered": [
+								"codex-login/lowonly"
+							],
+							"expected": null,
+							"adds": {}
+						},
+						{
+							"access": "key",
+							"answered": [
+								"openai-key/highonly"
+							],
+							"expected": null,
+							"adds": {}
+						}
+					]
+				},
+				"serviceTiersUnknown": true
+			},
+			"only-off-common": {
+				"id": "only-off-common",
+				"name": "only-off-common \u00b7 OpenAI sub, fallback api",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 2,
+					"output": 10,
+					"cacheRead": 0.2,
+					"cacheWrite": 2.5,
+					"tiers": [
+						{
+							"input": 4,
+							"output": 15,
+							"cacheRead": 0.2,
+							"cacheWrite": 5,
+							"inputTokensAbove": 200000
+						}
+					]
+				},
+				"contextWindow": 400000,
+				"maxTokens": 64000,
+				"entries": [
+					"codex-login/offlow",
+					"openai-key/offhigh"
+				],
+				"reasoning": false,
+				"route": {
+					"kind": "provimux",
+					"model": "only-off-common",
+					"accounts": [
+						{
+							"access": "login",
+							"answered": [
+								"codex-login/offlow"
+							],
+							"expected": null,
+							"adds": {}
+						},
+						{
+							"access": "key",
+							"answered": [
+								"openai-key/offhigh"
+							],
+							"expected": null,
+							"adds": {}
+						}
+					]
+				},
+				"serviceTiersUnknown": true
+			},
+			"unnamed-first": {
+				"id": "unnamed-first",
+				"name": "unnamed-first \u00b7 OpenAI sub, fallback api",
+				"input": [
+					"text"
+				],
+				"cost": {
+					"input": 0,
+					"output": 0,
+					"cacheRead": 0,
+					"cacheWrite": 0
+				},
+				"contextWindow": 0,
+				"maxTokens": 0,
+				"entries": [
+					"openai-key/terra"
+				],
+				"reasoning": false,
+				"compat": {
+					"supportsMaxOutputTokens": false
+				},
+				"route": {
+					"kind": "provimux",
+					"model": "unnamed-first",
+					"accounts": [
+						{
+							"access": "login",
+							"answered": [],
+							"expected": null,
+							"adds": {}
+						},
+						{
+							"access": "key",
+							"answered": [
+								"openai-key/terra"
+							],
+							"expected": null,
+							"adds": {}
+						}
+					]
+				},
+				"serviceTiersUnknown": true
+			},
+			"unnamed-fallback": {
+				"id": "unnamed-fallback",
+				"name": "unnamed-fallback \u00b7 OpenAI sub, fallback api",
+				"input": [
+					"text"
+				],
+				"cost": {
+					"input": 0,
+					"output": 0,
+					"cacheRead": 0,
+					"cacheWrite": 0
+				},
+				"contextWindow": 0,
+				"maxTokens": 0,
+				"entries": [
+					"codex-login/terra"
+				],
+				"reasoning": false,
+				"compat": {
+					"supportsMaxOutputTokens": false
+				},
+				"route": {
+					"kind": "provimux",
+					"model": "unnamed-fallback",
+					"accounts": [
+						{
+							"access": "login",
+							"answered": [
+								"codex-login/terra"
+							],
+							"expected": null,
+							"adds": {}
+						},
+						{
+							"access": "key",
+							"answered": [],
+							"expected": null,
+							"adds": {}
+						}
+					]
+				},
+				"serviceTiersUnknown": true
+			},
+			"one-account": {
+				"id": "one-account",
+				"name": "one-account \u00b7 OpenAI sub",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 2,
+					"output": 10,
+					"cacheRead": 0.2,
+					"cacheWrite": 2.5
+				},
+				"contextWindow": 920870,
+				"maxTokens": 128000,
+				"reasoningDefault": "medium",
+				"entries": [
+					"codex-login/terra"
+				],
+				"reasoning": true,
+				"thinkingLevelMap": {
+					"off": null,
+					"minimal": null,
+					"low": "low",
+					"medium": "medium",
+					"high": "high",
+					"xhigh": "xhigh",
+					"max": "max"
+				},
+				"compat": {
+					"supportsMidConvoEffort": true
+				},
+				"route": {
+					"kind": "provimux",
+					"model": "one-account",
+					"accounts": [
+						{
+							"access": "login",
+							"answered": [
+								"codex-login/terra"
+							],
+							"expected": null,
+							"adds": {}
+						}
+					]
+				},
+				"standardCost": {
+					"input": 2,
+					"output": 10,
+					"cacheRead": 0.2,
+					"cacheWrite": 2.5
+				},
+				"tierCosts": {
+					"priority": {
+						"input": 4,
+						"output": 20,
+						"cacheRead": 0.4,
+						"cacheWrite": 5
+					},
+					"ultrafast": {
+						"input": 12,
+						"output": 60,
+						"cacheRead": 1.2,
+						"cacheWrite": 15
+					}
+				},
+				"serviceTiers": [
+					"priority",
+					"ultrafast"
+				]
+			},
+			"one-key": {
+				"id": "one-key",
+				"name": "one-key \u00b7 OpenAI api",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 2,
+					"output": 10,
+					"cacheRead": 0.2,
+					"cacheWrite": 2.5
+				},
+				"contextWindow": 922000,
+				"maxTokens": 128000,
+				"reasoningDefault": "medium",
+				"entries": [
+					"openai-key/terra"
+				],
+				"reasoning": true,
+				"thinkingLevelMap": {
+					"off": "none",
+					"minimal": null,
+					"low": "low",
+					"medium": "medium",
+					"high": "high",
+					"xhigh": "xhigh",
+					"max": "max"
+				},
+				"compat": {
+					"supportsMidConvoEffort": true
+				},
+				"route": {
+					"kind": "provimux",
+					"model": "one-key",
+					"accounts": [
+						{
+							"access": "key",
+							"answered": [
+								"openai-key/terra"
+							],
+							"expected": null,
+							"adds": {}
+						}
+					]
+				},
+				"standardCost": {
+					"input": 2,
+					"output": 10,
+					"cacheRead": 0.2,
+					"cacheWrite": 2.5
+				},
+				"tierCosts": {
+					"priority": {
+						"input": 6,
+						"output": 30,
+						"cacheRead": 0.6000000000000001,
+						"cacheWrite": 7.5
+					},
+					"ultrafast": {
+						"input": 12,
+						"output": 60,
+						"cacheRead": 1.2,
+						"cacheWrite": 15
+					}
+				},
+				"serviceTiers": [
+					"priority",
+					"ultrafast"
+				]
+			},
+			"claude-opus-5-5": {
+				"id": "claude-opus-5-5",
+				"name": "claude-opus-5-5 \u00b7 Anthropic sub, fallback api",
+				"input": [
+					"text"
+				],
+				"cost": {
+					"input": 3,
+					"output": 15,
+					"cacheRead": 0.30000000000000004,
+					"cacheWrite": 3.75,
+					"tiers": [
+						{
+							"input": 4,
+							"output": 15,
+							"cacheRead": 0.2,
+							"cacheWrite": 5,
+							"inputTokensAbove": 200000
+						}
+					]
+				},
+				"contextWindow": 1000000,
+				"maxTokens": 128000,
+				"entries": [
+					"claude-login/opus",
+					"anthropic-key/opus"
+				],
+				"api": "anthropic-messages",
+				"reasoning": true,
+				"thinkingLevelMap": {
+					"off": null,
+					"minimal": null,
+					"low": "low",
+					"medium": "medium",
+					"high": "high",
+					"xhigh": "xhigh",
+					"max": "max"
+				},
+				"compat": {
+					"forceAdaptiveThinking": true,
+					"supportsTemperature": false,
+					"supportsMidConvoSystemMessages": true,
+					"supportsMidConvoToolChanges": true,
+					"supportsStrictTools": true
+				},
+				"route": {
+					"kind": "provimux",
+					"model": "claude-opus-5-5",
+					"accounts": [
+						{
+							"access": "login",
+							"answered": [
+								"claude-login/opus"
+							],
+							"expected": null,
+							"adds": {}
+						},
+						{
+							"access": "login",
+							"answered": [
+								"claude-login/opus"
+							],
+							"expected": null,
+							"adds": {}
+						},
+						{
+							"access": "key",
+							"answered": [
+								"anthropic-key/opus"
+							],
+							"expected": null,
+							"adds": {}
+						},
+						{
+							"access": "key",
+							"answered": [
+								"anthropic-key/opus"
+							],
+							"expected": null,
+							"adds": {}
+						}
+					]
+				}
+			},
+			"claude-sonnet-5-5": {
+				"id": "claude-sonnet-5-5",
+				"name": "claude-sonnet-5-5 \u00b7 Anthropic sub, fallback api",
+				"input": [
+					"text"
+				],
+				"cost": {
+					"input": 2,
+					"output": 10,
+					"cacheRead": 0.2,
+					"cacheWrite": 2.5,
+					"tiers": [
+						{
+							"input": 4,
+							"output": 15,
+							"cacheRead": 0.2,
+							"cacheWrite": 5,
+							"inputTokensAbove": 200000
+						}
+					]
+				},
+				"contextWindow": 850000,
+				"maxTokens": 50000,
+				"entries": [
+					"claude-login/opus",
+					"anthropic-key/opus-small"
+				],
+				"api": "anthropic-messages",
+				"reasoning": true,
+				"thinkingLevelMap": {
+					"off": null,
+					"minimal": null,
+					"low": "low",
+					"medium": "medium",
+					"high": "high",
+					"xhigh": "xhigh",
+					"max": "max"
+				},
+				"compat": {
+					"forceAdaptiveThinking": true,
+					"supportsTemperature": false,
+					"supportsMidConvoSystemMessages": true,
+					"supportsMidConvoToolChanges": true,
+					"supportsStrictTools": true
+				},
+				"route": {
+					"kind": "provimux",
+					"model": "claude-sonnet-5-5",
+					"accounts": [
+						{
+							"access": "login",
+							"answered": [
+								"claude-login/opus"
+							],
+							"expected": null,
+							"adds": {}
+						},
+						{
+							"access": "key",
+							"answered": [
+								"anthropic-key/opus-small"
+							],
+							"expected": null,
+							"adds": {}
+						}
+					]
+				}
+			},
+			"claude-haiku-5-5": {
+				"id": "claude-haiku-5-5",
+				"name": "claude-haiku-5-5 \u00b7 Anthropic sub, fallback api",
+				"input": [
+					"text"
+				],
+				"cost": {
+					"input": 2,
+					"output": 10,
+					"cacheRead": 0.2,
+					"cacheWrite": 2.5,
+					"tiers": [
+						{
+							"input": 4,
+							"output": 15,
+							"cacheRead": 0.2,
+							"cacheWrite": 5,
+							"inputTokensAbove": 200000
+						}
+					]
+				},
+				"contextWindow": 0,
+				"maxTokens": 8192,
+				"entries": [
+					"claude-login/opus-32k",
+					"anthropic-key/opus-nowindow"
+				],
+				"api": "anthropic-messages",
+				"reasoning": true,
+				"thinkingLevelMap": {
+					"off": null,
+					"minimal": null,
+					"low": "low",
+					"medium": "medium",
+					"high": "high",
+					"xhigh": "xhigh",
+					"max": "max"
+				},
+				"compat": {
+					"forceAdaptiveThinking": true,
+					"supportsTemperature": false,
+					"supportsMidConvoSystemMessages": true,
+					"supportsMidConvoToolChanges": true,
+					"supportsStrictTools": true
+				},
+				"route": {
+					"kind": "provimux",
+					"model": "claude-haiku-5-5",
+					"accounts": [
+						{
+							"access": "login",
+							"answered": [
+								"claude-login/opus-32k"
+							],
+							"expected": null,
+							"adds": {}
+						},
+						{
+							"access": "key",
+							"answered": [
+								"anthropic-key/opus-nowindow"
+							],
+							"expected": null,
+							"adds": {}
+						}
+					]
+				}
+			},
+			"claude-opus-4-8": {
+				"id": "claude-opus-4-8",
+				"name": "claude-opus-4-8 \u00b7 Anthropic sub, fallback api",
+				"input": [
+					"text"
+				],
+				"cost": {
+					"input": 2,
+					"output": 10,
+					"cacheRead": 0.2,
+					"cacheWrite": 2.5
+				},
+				"contextWindow": 920870,
+				"maxTokens": 0,
+				"entries": [
+					"codex-login/terra",
+					"anthropic-key/opus-nocap"
+				],
+				"reasoning": true,
+				"thinkingLevelMap": {
+					"off": null,
+					"minimal": null,
+					"low": "low",
+					"medium": "medium",
+					"high": "high",
+					"xhigh": "xhigh",
+					"max": "max"
+				},
+				"compat": {
+					"supportsMaxOutputTokens": false
+				},
+				"route": {
+					"kind": "provimux",
+					"model": "claude-opus-4-8",
+					"accounts": [
+						{
+							"access": "login",
+							"answered": [
+								"codex-login/terra"
+							],
+							"expected": null,
+							"adds": {
+								"cache.retention": "1h"
+							}
+						},
+						{
+							"access": "key",
+							"answered": [
+								"anthropic-key/opus-nocap"
+							],
+							"expected": null,
+							"adds": {}
+						}
+					]
+				},
+				"standardCost": {
+					"input": 2,
+					"output": 10,
+					"cacheRead": 0.2,
+					"cacheWrite": 2.5
+				},
+				"tierCosts": {
+					"priority": {
+						"input": 4,
+						"output": 20,
+						"cacheRead": 0.4,
+						"cacheWrite": 5
+					},
+					"ultrafast": {
+						"input": 12,
+						"output": 60,
+						"cacheRead": 1.2,
+						"cacheWrite": 15
+					}
+				},
+				"serviceTiers": [
+					"priority",
+					"ultrafast"
+				]
+			}
+		}
+	},
+	"fast": {
+		"list": {
+			"fastModelIds": [
+				"terra-shape",
+				"terra-expected",
+				"terra-key-first",
+				"one-account",
+				"one-key",
+				"claude-opus-4-8"
+			],
+			"inferenceBaseUrl": "http://fixture.invalid/backend-api/",
+			"modelsUrl": "http://fixture.invalid/v1/models?client_version=pi",
+			"fastMode": true,
+			"claudeMessages": "auto",
+			"listsCredentials": true,
+			"namesEntries": true,
+			"effortUnknown": [
+				"opus-shape",
+				"claude-opus-5-5",
+				"claude-sonnet-5-5",
+				"claude-haiku-5-5",
+				"claude-opus-4-8"
+			],
+			"nextPriceChange": "2027-02-01T00:00:00Z",
+			"values": "providers.dev as published, 3",
+			"formats": "openai-responses for API-key OpenAI models"
+		},
+		"models": {
+			"terra-shape": {
+				"id": "terra-shape",
+				"name": "terra-shape \u00b7 OpenAI sub, fallback api",
+				"input": [
+					"text"
+				],
+				"cost": {
+					"input": 6,
+					"output": 30,
+					"cacheRead": 0.6000000000000001,
+					"cacheWrite": 7.5
+				},
+				"contextWindow": 920870,
+				"maxTokens": 128000,
+				"entries": [
+					"codex-login/terra",
+					"openai-key/terra"
+				],
+				"reasoning": false,
+				"route": {
+					"kind": "provimux",
+					"model": "terra-shape",
+					"accounts": [
+						{
+							"access": "login",
+							"answered": [
+								"codex-login/terra"
+							],
+							"expected": null,
+							"adds": {}
+						},
+						{
+							"access": "key",
+							"answered": [
+								"openai-key/terra"
+							],
+							"expected": null,
+							"adds": {}
+						}
+					]
+				},
+				"standardCost": {
+					"input": 2,
+					"output": 10,
+					"cacheRead": 0.2,
+					"cacheWrite": 2.5
+				},
+				"tierCosts": {
+					"priority": {
+						"input": 6,
+						"output": 30,
+						"cacheRead": 0.6000000000000001,
+						"cacheWrite": 7.5
+					},
+					"ultrafast": {
+						"input": 12,
+						"output": 60,
+						"cacheRead": 1.2,
+						"cacheWrite": 15
+					}
+				},
+				"serviceTiers": [
+					"priority",
+					"ultrafast"
+				]
+			},
+			"terra-expected": {
+				"id": "terra-expected",
+				"name": "terra-expected \u00b7 OpenAI sub, fallback api",
+				"input": [
+					"text"
+				],
+				"cost": {
+					"input": 6,
+					"output": 30,
+					"cacheRead": 0.6000000000000001,
+					"cacheWrite": 7.5
+				},
+				"contextWindow": 920870,
+				"maxTokens": 128000,
+				"entries": [
+					"codex-login/terra",
+					"openai-key/terra"
+				],
+				"reasoning": false,
+				"route": {
+					"kind": "provimux",
+					"model": "terra-expected",
+					"accounts": [
+						{
+							"access": "login",
+							"answered": [],
+							"expected": "codex-login/terra",
+							"adds": {}
+						},
+						{
+							"access": "key",
+							"answered": [],
+							"expected": "openai-key/terra",
+							"adds": {}
+						}
+					]
+				},
+				"standardCost": {
+					"input": 2,
+					"output": 10,
+					"cacheRead": 0.2,
+					"cacheWrite": 2.5
+				},
+				"tierCosts": {
+					"priority": {
+						"input": 6,
+						"output": 30,
+						"cacheRead": 0.6000000000000001,
+						"cacheWrite": 7.5
+					},
+					"ultrafast": {
+						"input": 12,
+						"output": 60,
+						"cacheRead": 1.2,
+						"cacheWrite": 15
+					}
+				},
+				"serviceTiers": [
+					"priority",
+					"ultrafast"
+				]
+			},
+			"terra-key-first": {
+				"id": "terra-key-first",
+				"name": "terra-key-first \u00b7 OpenAI api, fallback sub",
+				"input": [
+					"text"
+				],
+				"cost": {
+					"input": 6,
+					"output": 30,
+					"cacheRead": 0.6000000000000001,
+					"cacheWrite": 7.5
+				},
+				"contextWindow": 920870,
+				"maxTokens": 128000,
+				"entries": [
+					"openai-key/terra",
+					"codex-login/terra"
+				],
+				"reasoning": false,
+				"route": {
+					"kind": "provimux",
+					"model": "terra-key-first",
+					"accounts": [
+						{
+							"access": "key",
+							"answered": [
+								"openai-key/terra"
+							],
+							"expected": null,
+							"adds": {}
+						},
+						{
+							"access": "login",
+							"answered": [
+								"codex-login/terra"
+							],
+							"expected": null,
+							"adds": {}
+						}
+					]
+				},
+				"standardCost": {
+					"input": 2,
+					"output": 10,
+					"cacheRead": 0.2,
+					"cacheWrite": 2.5
+				},
+				"tierCosts": {
+					"priority": {
+						"input": 6,
+						"output": 30,
+						"cacheRead": 0.6000000000000001,
+						"cacheWrite": 7.5
+					},
+					"ultrafast": {
+						"input": 12,
+						"output": 60,
+						"cacheRead": 1.2,
+						"cacheWrite": 15
+					}
+				},
+				"serviceTiers": [
+					"priority",
+					"ultrafast"
+				]
+			},
+			"opus-shape": {
+				"id": "opus-shape",
+				"name": "opus-shape \u00b7 Anthropic sub, fallback api",
+				"input": [
+					"text"
+				],
+				"cost": {
+					"input": 3,
+					"output": 15,
+					"cacheRead": 0.30000000000000004,
+					"cacheWrite": 3.75,
+					"tiers": [
+						{
+							"input": 4,
+							"output": 15,
+							"cacheRead": 0.2,
+							"cacheWrite": 5,
+							"inputTokensAbove": 200000
+						}
+					]
+				},
+				"contextWindow": 1000000,
+				"maxTokens": 128000,
+				"entries": [
+					"claude-login/opus",
+					"anthropic-key/opus"
+				],
+				"reasoning": true,
+				"thinkingLevelMap": {
+					"off": null,
+					"minimal": null,
+					"low": "low",
+					"medium": "medium",
+					"high": "high",
+					"xhigh": "xhigh",
+					"max": "max"
+				},
+				"route": {
+					"kind": "provimux",
+					"model": "opus-shape",
+					"accounts": [
+						{
+							"access": "login",
+							"answered": [
+								"claude-login/opus"
+							],
+							"expected": null,
+							"adds": {}
+						},
+						{
+							"access": "login",
+							"answered": [
+								"claude-login/opus"
+							],
+							"expected": null,
+							"adds": {}
+						},
+						{
+							"access": "key",
+							"answered": [
+								"anthropic-key/opus"
+							],
+							"expected": null,
+							"adds": {}
+						},
+						{
+							"access": "key",
+							"answered": [
+								"anthropic-key/opus"
+							],
+							"expected": null,
+							"adds": {}
+						}
+					]
+				},
+				"serviceTiersUnknown": true
+			},
+			"no-kinds": {
+				"id": "no-kinds",
+				"name": "no-kinds \u00b7 OpenAI sub, fallback api",
+				"input": [
+					"text"
+				],
+				"cost": {
+					"input": 2,
+					"output": 10,
+					"cacheRead": 0.2,
+					"cacheWrite": 2.5,
+					"tiers": [
+						{
+							"input": 4,
+							"output": 15,
+							"cacheRead": 0.2,
+							"cacheWrite": 5,
+							"inputTokensAbove": 200000
+						}
+					]
+				},
+				"contextWindow": 920870,
+				"maxTokens": 128000,
+				"entries": [
+					"codex-login/terra",
+					"openai-key/terra-nokinds"
+				],
+				"reasoning": false,
+				"route": {
+					"kind": "provimux",
+					"model": "no-kinds",
+					"accounts": [
+						{
+							"access": "login",
+							"answered": [
+								"codex-login/terra"
+							],
+							"expected": null,
+							"adds": {}
+						},
+						{
+							"access": "key",
+							"answered": [
+								"openai-key/terra-nokinds"
+							],
+							"expected": null,
+							"adds": {}
+						}
+					]
+				},
+				"serviceTiersUnknown": true
+			},
+			"no-common-level": {
+				"id": "no-common-level",
+				"name": "no-common-level \u00b7 OpenAI sub, fallback api",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 2,
+					"output": 10,
+					"cacheRead": 0.2,
+					"cacheWrite": 2.5,
+					"tiers": [
+						{
+							"input": 4,
+							"output": 15,
+							"cacheRead": 0.2,
+							"cacheWrite": 5,
+							"inputTokensAbove": 200000
+						}
+					]
+				},
+				"contextWindow": 400000,
+				"maxTokens": 64000,
+				"entries": [
+					"codex-login/lowonly",
+					"openai-key/highonly"
+				],
+				"reasoning": false,
+				"route": {
+					"kind": "provimux",
+					"model": "no-common-level",
+					"accounts": [
+						{
+							"access": "login",
+							"answered": [
+								"codex-login/lowonly"
+							],
+							"expected": null,
+							"adds": {}
+						},
+						{
+							"access": "key",
+							"answered": [
+								"openai-key/highonly"
+							],
+							"expected": null,
+							"adds": {}
+						}
+					]
+				},
+				"serviceTiersUnknown": true
+			},
+			"only-off-common": {
+				"id": "only-off-common",
+				"name": "only-off-common \u00b7 OpenAI sub, fallback api",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 2,
+					"output": 10,
+					"cacheRead": 0.2,
+					"cacheWrite": 2.5,
+					"tiers": [
+						{
+							"input": 4,
+							"output": 15,
+							"cacheRead": 0.2,
+							"cacheWrite": 5,
+							"inputTokensAbove": 200000
+						}
+					]
+				},
+				"contextWindow": 400000,
+				"maxTokens": 64000,
+				"entries": [
+					"codex-login/offlow",
+					"openai-key/offhigh"
+				],
+				"reasoning": false,
+				"route": {
+					"kind": "provimux",
+					"model": "only-off-common",
+					"accounts": [
+						{
+							"access": "login",
+							"answered": [
+								"codex-login/offlow"
+							],
+							"expected": null,
+							"adds": {}
+						},
+						{
+							"access": "key",
+							"answered": [
+								"openai-key/offhigh"
+							],
+							"expected": null,
+							"adds": {}
+						}
+					]
+				},
+				"serviceTiersUnknown": true
+			},
+			"unnamed-first": {
+				"id": "unnamed-first",
+				"name": "unnamed-first \u00b7 OpenAI sub, fallback api",
+				"input": [
+					"text"
+				],
+				"cost": {
+					"input": 0,
+					"output": 0,
+					"cacheRead": 0,
+					"cacheWrite": 0
+				},
+				"contextWindow": 0,
+				"maxTokens": 0,
+				"entries": [
+					"openai-key/terra"
+				],
+				"reasoning": false,
+				"compat": {
+					"supportsMaxOutputTokens": false
+				},
+				"route": {
+					"kind": "provimux",
+					"model": "unnamed-first",
+					"accounts": [
+						{
+							"access": "login",
+							"answered": [],
+							"expected": null,
+							"adds": {}
+						},
+						{
+							"access": "key",
+							"answered": [
+								"openai-key/terra"
+							],
+							"expected": null,
+							"adds": {}
+						}
+					]
+				},
+				"serviceTiersUnknown": true
+			},
+			"unnamed-fallback": {
+				"id": "unnamed-fallback",
+				"name": "unnamed-fallback \u00b7 OpenAI sub, fallback api",
+				"input": [
+					"text"
+				],
+				"cost": {
+					"input": 0,
+					"output": 0,
+					"cacheRead": 0,
+					"cacheWrite": 0
+				},
+				"contextWindow": 0,
+				"maxTokens": 0,
+				"entries": [
+					"codex-login/terra"
+				],
+				"reasoning": false,
+				"compat": {
+					"supportsMaxOutputTokens": false
+				},
+				"route": {
+					"kind": "provimux",
+					"model": "unnamed-fallback",
+					"accounts": [
+						{
+							"access": "login",
+							"answered": [
+								"codex-login/terra"
+							],
+							"expected": null,
+							"adds": {}
+						},
+						{
+							"access": "key",
+							"answered": [],
+							"expected": null,
+							"adds": {}
+						}
+					]
+				},
+				"serviceTiersUnknown": true
+			},
+			"one-account": {
+				"id": "one-account",
+				"name": "one-account \u00b7 OpenAI sub",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 4,
+					"output": 20,
+					"cacheRead": 0.4,
+					"cacheWrite": 5
+				},
+				"contextWindow": 920870,
+				"maxTokens": 128000,
+				"reasoningDefault": "medium",
+				"entries": [
+					"codex-login/terra"
+				],
+				"reasoning": true,
+				"thinkingLevelMap": {
+					"off": null,
+					"minimal": null,
+					"low": "low",
+					"medium": "medium",
+					"high": "high",
+					"xhigh": "xhigh",
+					"max": "max"
+				},
+				"compat": {
+					"supportsMidConvoEffort": true
+				},
+				"route": {
+					"kind": "provimux",
+					"model": "one-account",
+					"accounts": [
+						{
+							"access": "login",
+							"answered": [
+								"codex-login/terra"
+							],
+							"expected": null,
+							"adds": {}
+						}
+					]
+				},
+				"standardCost": {
+					"input": 2,
+					"output": 10,
+					"cacheRead": 0.2,
+					"cacheWrite": 2.5
+				},
+				"tierCosts": {
+					"priority": {
+						"input": 4,
+						"output": 20,
+						"cacheRead": 0.4,
+						"cacheWrite": 5
+					},
+					"ultrafast": {
+						"input": 12,
+						"output": 60,
+						"cacheRead": 1.2,
+						"cacheWrite": 15
+					}
+				},
+				"serviceTiers": [
+					"priority",
+					"ultrafast"
+				]
+			},
+			"one-key": {
+				"id": "one-key",
+				"name": "one-key \u00b7 OpenAI api",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 6,
+					"output": 30,
+					"cacheRead": 0.6000000000000001,
+					"cacheWrite": 7.5
+				},
+				"contextWindow": 922000,
+				"maxTokens": 128000,
+				"reasoningDefault": "medium",
+				"entries": [
+					"openai-key/terra"
+				],
+				"reasoning": true,
+				"thinkingLevelMap": {
+					"off": "none",
+					"minimal": null,
+					"low": "low",
+					"medium": "medium",
+					"high": "high",
+					"xhigh": "xhigh",
+					"max": "max"
+				},
+				"compat": {
+					"supportsMidConvoEffort": true
+				},
+				"route": {
+					"kind": "provimux",
+					"model": "one-key",
+					"accounts": [
+						{
+							"access": "key",
+							"answered": [
+								"openai-key/terra"
+							],
+							"expected": null,
+							"adds": {}
+						}
+					]
+				},
+				"standardCost": {
+					"input": 2,
+					"output": 10,
+					"cacheRead": 0.2,
+					"cacheWrite": 2.5
+				},
+				"tierCosts": {
+					"priority": {
+						"input": 6,
+						"output": 30,
+						"cacheRead": 0.6000000000000001,
+						"cacheWrite": 7.5
+					},
+					"ultrafast": {
+						"input": 12,
+						"output": 60,
+						"cacheRead": 1.2,
+						"cacheWrite": 15
+					}
+				},
+				"serviceTiers": [
+					"priority",
+					"ultrafast"
+				]
+			},
+			"claude-opus-5-5": {
+				"id": "claude-opus-5-5",
+				"name": "claude-opus-5-5 \u00b7 Anthropic sub, fallback api",
+				"input": [
+					"text"
+				],
+				"cost": {
+					"input": 3,
+					"output": 15,
+					"cacheRead": 0.30000000000000004,
+					"cacheWrite": 3.75,
+					"tiers": [
+						{
+							"input": 4,
+							"output": 15,
+							"cacheRead": 0.2,
+							"cacheWrite": 5,
+							"inputTokensAbove": 200000
+						}
+					]
+				},
+				"contextWindow": 1000000,
+				"maxTokens": 128000,
+				"entries": [
+					"claude-login/opus",
+					"anthropic-key/opus"
+				],
+				"api": "anthropic-messages",
+				"reasoning": true,
+				"thinkingLevelMap": {
+					"off": null,
+					"minimal": null,
+					"low": "low",
+					"medium": "medium",
+					"high": "high",
+					"xhigh": "xhigh",
+					"max": "max"
+				},
+				"compat": {
+					"forceAdaptiveThinking": true,
+					"supportsTemperature": false,
+					"supportsMidConvoSystemMessages": true,
+					"supportsMidConvoToolChanges": true,
+					"supportsStrictTools": true
+				},
+				"route": {
+					"kind": "provimux",
+					"model": "claude-opus-5-5",
+					"accounts": [
+						{
+							"access": "login",
+							"answered": [
+								"claude-login/opus"
+							],
+							"expected": null,
+							"adds": {}
+						},
+						{
+							"access": "login",
+							"answered": [
+								"claude-login/opus"
+							],
+							"expected": null,
+							"adds": {}
+						},
+						{
+							"access": "key",
+							"answered": [
+								"anthropic-key/opus"
+							],
+							"expected": null,
+							"adds": {}
+						},
+						{
+							"access": "key",
+							"answered": [
+								"anthropic-key/opus"
+							],
+							"expected": null,
+							"adds": {}
+						}
+					]
+				}
+			},
+			"claude-sonnet-5-5": {
+				"id": "claude-sonnet-5-5",
+				"name": "claude-sonnet-5-5 \u00b7 Anthropic sub, fallback api",
+				"input": [
+					"text"
+				],
+				"cost": {
+					"input": 2,
+					"output": 10,
+					"cacheRead": 0.2,
+					"cacheWrite": 2.5,
+					"tiers": [
+						{
+							"input": 4,
+							"output": 15,
+							"cacheRead": 0.2,
+							"cacheWrite": 5,
+							"inputTokensAbove": 200000
+						}
+					]
+				},
+				"contextWindow": 850000,
+				"maxTokens": 50000,
+				"entries": [
+					"claude-login/opus",
+					"anthropic-key/opus-small"
+				],
+				"api": "anthropic-messages",
+				"reasoning": true,
+				"thinkingLevelMap": {
+					"off": null,
+					"minimal": null,
+					"low": "low",
+					"medium": "medium",
+					"high": "high",
+					"xhigh": "xhigh",
+					"max": "max"
+				},
+				"compat": {
+					"forceAdaptiveThinking": true,
+					"supportsTemperature": false,
+					"supportsMidConvoSystemMessages": true,
+					"supportsMidConvoToolChanges": true,
+					"supportsStrictTools": true
+				},
+				"route": {
+					"kind": "provimux",
+					"model": "claude-sonnet-5-5",
+					"accounts": [
+						{
+							"access": "login",
+							"answered": [
+								"claude-login/opus"
+							],
+							"expected": null,
+							"adds": {}
+						},
+						{
+							"access": "key",
+							"answered": [
+								"anthropic-key/opus-small"
+							],
+							"expected": null,
+							"adds": {}
+						}
+					]
+				}
+			},
+			"claude-haiku-5-5": {
+				"id": "claude-haiku-5-5",
+				"name": "claude-haiku-5-5 \u00b7 Anthropic sub, fallback api",
+				"input": [
+					"text"
+				],
+				"cost": {
+					"input": 2,
+					"output": 10,
+					"cacheRead": 0.2,
+					"cacheWrite": 2.5,
+					"tiers": [
+						{
+							"input": 4,
+							"output": 15,
+							"cacheRead": 0.2,
+							"cacheWrite": 5,
+							"inputTokensAbove": 200000
+						}
+					]
+				},
+				"contextWindow": 0,
+				"maxTokens": 8192,
+				"entries": [
+					"claude-login/opus-32k",
+					"anthropic-key/opus-nowindow"
+				],
+				"api": "anthropic-messages",
+				"reasoning": true,
+				"thinkingLevelMap": {
+					"off": null,
+					"minimal": null,
+					"low": "low",
+					"medium": "medium",
+					"high": "high",
+					"xhigh": "xhigh",
+					"max": "max"
+				},
+				"compat": {
+					"forceAdaptiveThinking": true,
+					"supportsTemperature": false,
+					"supportsMidConvoSystemMessages": true,
+					"supportsMidConvoToolChanges": true,
+					"supportsStrictTools": true
+				},
+				"route": {
+					"kind": "provimux",
+					"model": "claude-haiku-5-5",
+					"accounts": [
+						{
+							"access": "login",
+							"answered": [
+								"claude-login/opus-32k"
+							],
+							"expected": null,
+							"adds": {}
+						},
+						{
+							"access": "key",
+							"answered": [
+								"anthropic-key/opus-nowindow"
+							],
+							"expected": null,
+							"adds": {}
+						}
+					]
+				}
+			},
+			"claude-opus-4-8": {
+				"id": "claude-opus-4-8",
+				"name": "claude-opus-4-8 \u00b7 Anthropic sub, fallback api",
+				"input": [
+					"text"
+				],
+				"cost": {
+					"input": 4,
+					"output": 20,
+					"cacheRead": 0.4,
+					"cacheWrite": 5
+				},
+				"contextWindow": 920870,
+				"maxTokens": 0,
+				"entries": [
+					"codex-login/terra",
+					"anthropic-key/opus-nocap"
+				],
+				"reasoning": true,
+				"thinkingLevelMap": {
+					"off": null,
+					"minimal": null,
+					"low": "low",
+					"medium": "medium",
+					"high": "high",
+					"xhigh": "xhigh",
+					"max": "max"
+				},
+				"compat": {
+					"supportsMaxOutputTokens": false
+				},
+				"route": {
+					"kind": "provimux",
+					"model": "claude-opus-4-8",
+					"accounts": [
+						{
+							"access": "login",
+							"answered": [
+								"codex-login/terra"
+							],
+							"expected": null,
+							"adds": {
+								"cache.retention": "1h"
+							}
+						},
+						{
+							"access": "key",
+							"answered": [
+								"anthropic-key/opus-nocap"
+							],
+							"expected": null,
+							"adds": {}
+						}
+					]
+				},
+				"standardCost": {
+					"input": 2,
+					"output": 10,
+					"cacheRead": 0.2,
+					"cacheWrite": 2.5
+				},
+				"tierCosts": {
+					"priority": {
+						"input": 4,
+						"output": 20,
+						"cacheRead": 0.4,
+						"cacheWrite": 5
+					},
+					"ultrafast": {
+						"input": 12,
+						"output": 60,
+						"cacheRead": 1.2,
+						"cacheWrite": 15
+					}
+				},
+				"serviceTiers": [
+					"priority",
+					"ultrafast"
+				]
+			}
+		}
+	},
+	"ultrafast": {
+		"list": {
+			"fastModelIds": [
+				"terra-shape",
+				"terra-expected",
+				"terra-key-first",
+				"one-account",
+				"one-key",
+				"claude-opus-4-8"
+			],
+			"inferenceBaseUrl": "http://fixture.invalid/backend-api/",
+			"modelsUrl": "http://fixture.invalid/v1/models?client_version=pi",
+			"fastMode": "ultrafast",
+			"claudeMessages": "auto",
+			"listsCredentials": true,
+			"namesEntries": true,
+			"effortUnknown": [
+				"opus-shape",
+				"claude-opus-5-5",
+				"claude-sonnet-5-5",
+				"claude-haiku-5-5",
+				"claude-opus-4-8"
+			],
+			"nextPriceChange": "2027-02-01T00:00:00Z",
+			"values": "providers.dev as published, 3",
+			"formats": "openai-responses for API-key OpenAI models"
+		},
+		"models": {
+			"terra-shape": {
+				"id": "terra-shape",
+				"name": "terra-shape \u00b7 OpenAI sub, fallback api",
+				"input": [
+					"text"
+				],
+				"cost": {
+					"input": 12,
+					"output": 60,
+					"cacheRead": 1.2,
+					"cacheWrite": 15
+				},
+				"contextWindow": 920870,
+				"maxTokens": 128000,
+				"entries": [
+					"codex-login/terra",
+					"openai-key/terra"
+				],
+				"reasoning": false,
+				"route": {
+					"kind": "provimux",
+					"model": "terra-shape",
+					"accounts": [
+						{
+							"access": "login",
+							"answered": [
+								"codex-login/terra"
+							],
+							"expected": null,
+							"adds": {}
+						},
+						{
+							"access": "key",
+							"answered": [
+								"openai-key/terra"
+							],
+							"expected": null,
+							"adds": {}
+						}
+					]
+				},
+				"standardCost": {
+					"input": 2,
+					"output": 10,
+					"cacheRead": 0.2,
+					"cacheWrite": 2.5
+				},
+				"tierCosts": {
+					"priority": {
+						"input": 6,
+						"output": 30,
+						"cacheRead": 0.6000000000000001,
+						"cacheWrite": 7.5
+					},
+					"ultrafast": {
+						"input": 12,
+						"output": 60,
+						"cacheRead": 1.2,
+						"cacheWrite": 15
+					}
+				},
+				"serviceTiers": [
+					"priority",
+					"ultrafast"
+				]
+			},
+			"terra-expected": {
+				"id": "terra-expected",
+				"name": "terra-expected \u00b7 OpenAI sub, fallback api",
+				"input": [
+					"text"
+				],
+				"cost": {
+					"input": 12,
+					"output": 60,
+					"cacheRead": 1.2,
+					"cacheWrite": 15
+				},
+				"contextWindow": 920870,
+				"maxTokens": 128000,
+				"entries": [
+					"codex-login/terra",
+					"openai-key/terra"
+				],
+				"reasoning": false,
+				"route": {
+					"kind": "provimux",
+					"model": "terra-expected",
+					"accounts": [
+						{
+							"access": "login",
+							"answered": [],
+							"expected": "codex-login/terra",
+							"adds": {}
+						},
+						{
+							"access": "key",
+							"answered": [],
+							"expected": "openai-key/terra",
+							"adds": {}
+						}
+					]
+				},
+				"standardCost": {
+					"input": 2,
+					"output": 10,
+					"cacheRead": 0.2,
+					"cacheWrite": 2.5
+				},
+				"tierCosts": {
+					"priority": {
+						"input": 6,
+						"output": 30,
+						"cacheRead": 0.6000000000000001,
+						"cacheWrite": 7.5
+					},
+					"ultrafast": {
+						"input": 12,
+						"output": 60,
+						"cacheRead": 1.2,
+						"cacheWrite": 15
+					}
+				},
+				"serviceTiers": [
+					"priority",
+					"ultrafast"
+				]
+			},
+			"terra-key-first": {
+				"id": "terra-key-first",
+				"name": "terra-key-first \u00b7 OpenAI api, fallback sub",
+				"input": [
+					"text"
+				],
+				"cost": {
+					"input": 12,
+					"output": 60,
+					"cacheRead": 1.2,
+					"cacheWrite": 15
+				},
+				"contextWindow": 920870,
+				"maxTokens": 128000,
+				"entries": [
+					"openai-key/terra",
+					"codex-login/terra"
+				],
+				"reasoning": false,
+				"route": {
+					"kind": "provimux",
+					"model": "terra-key-first",
+					"accounts": [
+						{
+							"access": "key",
+							"answered": [
+								"openai-key/terra"
+							],
+							"expected": null,
+							"adds": {}
+						},
+						{
+							"access": "login",
+							"answered": [
+								"codex-login/terra"
+							],
+							"expected": null,
+							"adds": {}
+						}
+					]
+				},
+				"standardCost": {
+					"input": 2,
+					"output": 10,
+					"cacheRead": 0.2,
+					"cacheWrite": 2.5
+				},
+				"tierCosts": {
+					"priority": {
+						"input": 6,
+						"output": 30,
+						"cacheRead": 0.6000000000000001,
+						"cacheWrite": 7.5
+					},
+					"ultrafast": {
+						"input": 12,
+						"output": 60,
+						"cacheRead": 1.2,
+						"cacheWrite": 15
+					}
+				},
+				"serviceTiers": [
+					"priority",
+					"ultrafast"
+				]
+			},
+			"opus-shape": {
+				"id": "opus-shape",
+				"name": "opus-shape \u00b7 Anthropic sub, fallback api",
+				"input": [
+					"text"
+				],
+				"cost": {
+					"input": 3,
+					"output": 15,
+					"cacheRead": 0.30000000000000004,
+					"cacheWrite": 3.75,
+					"tiers": [
+						{
+							"input": 4,
+							"output": 15,
+							"cacheRead": 0.2,
+							"cacheWrite": 5,
+							"inputTokensAbove": 200000
+						}
+					]
+				},
+				"contextWindow": 1000000,
+				"maxTokens": 128000,
+				"entries": [
+					"claude-login/opus",
+					"anthropic-key/opus"
+				],
+				"reasoning": true,
+				"thinkingLevelMap": {
+					"off": null,
+					"minimal": null,
+					"low": "low",
+					"medium": "medium",
+					"high": "high",
+					"xhigh": "xhigh",
+					"max": "max"
+				},
+				"route": {
+					"kind": "provimux",
+					"model": "opus-shape",
+					"accounts": [
+						{
+							"access": "login",
+							"answered": [
+								"claude-login/opus"
+							],
+							"expected": null,
+							"adds": {}
+						},
+						{
+							"access": "login",
+							"answered": [
+								"claude-login/opus"
+							],
+							"expected": null,
+							"adds": {}
+						},
+						{
+							"access": "key",
+							"answered": [
+								"anthropic-key/opus"
+							],
+							"expected": null,
+							"adds": {}
+						},
+						{
+							"access": "key",
+							"answered": [
+								"anthropic-key/opus"
+							],
+							"expected": null,
+							"adds": {}
+						}
+					]
+				},
+				"serviceTiersUnknown": true
+			},
+			"no-kinds": {
+				"id": "no-kinds",
+				"name": "no-kinds \u00b7 OpenAI sub, fallback api",
+				"input": [
+					"text"
+				],
+				"cost": {
+					"input": 2,
+					"output": 10,
+					"cacheRead": 0.2,
+					"cacheWrite": 2.5,
+					"tiers": [
+						{
+							"input": 4,
+							"output": 15,
+							"cacheRead": 0.2,
+							"cacheWrite": 5,
+							"inputTokensAbove": 200000
+						}
+					]
+				},
+				"contextWindow": 920870,
+				"maxTokens": 128000,
+				"entries": [
+					"codex-login/terra",
+					"openai-key/terra-nokinds"
+				],
+				"reasoning": false,
+				"route": {
+					"kind": "provimux",
+					"model": "no-kinds",
+					"accounts": [
+						{
+							"access": "login",
+							"answered": [
+								"codex-login/terra"
+							],
+							"expected": null,
+							"adds": {}
+						},
+						{
+							"access": "key",
+							"answered": [
+								"openai-key/terra-nokinds"
+							],
+							"expected": null,
+							"adds": {}
+						}
+					]
+				},
+				"serviceTiersUnknown": true
+			},
+			"no-common-level": {
+				"id": "no-common-level",
+				"name": "no-common-level \u00b7 OpenAI sub, fallback api",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 2,
+					"output": 10,
+					"cacheRead": 0.2,
+					"cacheWrite": 2.5,
+					"tiers": [
+						{
+							"input": 4,
+							"output": 15,
+							"cacheRead": 0.2,
+							"cacheWrite": 5,
+							"inputTokensAbove": 200000
+						}
+					]
+				},
+				"contextWindow": 400000,
+				"maxTokens": 64000,
+				"entries": [
+					"codex-login/lowonly",
+					"openai-key/highonly"
+				],
+				"reasoning": false,
+				"route": {
+					"kind": "provimux",
+					"model": "no-common-level",
+					"accounts": [
+						{
+							"access": "login",
+							"answered": [
+								"codex-login/lowonly"
+							],
+							"expected": null,
+							"adds": {}
+						},
+						{
+							"access": "key",
+							"answered": [
+								"openai-key/highonly"
+							],
+							"expected": null,
+							"adds": {}
+						}
+					]
+				},
+				"serviceTiersUnknown": true
+			},
+			"only-off-common": {
+				"id": "only-off-common",
+				"name": "only-off-common \u00b7 OpenAI sub, fallback api",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 2,
+					"output": 10,
+					"cacheRead": 0.2,
+					"cacheWrite": 2.5,
+					"tiers": [
+						{
+							"input": 4,
+							"output": 15,
+							"cacheRead": 0.2,
+							"cacheWrite": 5,
+							"inputTokensAbove": 200000
+						}
+					]
+				},
+				"contextWindow": 400000,
+				"maxTokens": 64000,
+				"entries": [
+					"codex-login/offlow",
+					"openai-key/offhigh"
+				],
+				"reasoning": false,
+				"route": {
+					"kind": "provimux",
+					"model": "only-off-common",
+					"accounts": [
+						{
+							"access": "login",
+							"answered": [
+								"codex-login/offlow"
+							],
+							"expected": null,
+							"adds": {}
+						},
+						{
+							"access": "key",
+							"answered": [
+								"openai-key/offhigh"
+							],
+							"expected": null,
+							"adds": {}
+						}
+					]
+				},
+				"serviceTiersUnknown": true
+			},
+			"unnamed-first": {
+				"id": "unnamed-first",
+				"name": "unnamed-first \u00b7 OpenAI sub, fallback api",
+				"input": [
+					"text"
+				],
+				"cost": {
+					"input": 0,
+					"output": 0,
+					"cacheRead": 0,
+					"cacheWrite": 0
+				},
+				"contextWindow": 0,
+				"maxTokens": 0,
+				"entries": [
+					"openai-key/terra"
+				],
+				"reasoning": false,
+				"compat": {
+					"supportsMaxOutputTokens": false
+				},
+				"route": {
+					"kind": "provimux",
+					"model": "unnamed-first",
+					"accounts": [
+						{
+							"access": "login",
+							"answered": [],
+							"expected": null,
+							"adds": {}
+						},
+						{
+							"access": "key",
+							"answered": [
+								"openai-key/terra"
+							],
+							"expected": null,
+							"adds": {}
+						}
+					]
+				},
+				"serviceTiersUnknown": true
+			},
+			"unnamed-fallback": {
+				"id": "unnamed-fallback",
+				"name": "unnamed-fallback \u00b7 OpenAI sub, fallback api",
+				"input": [
+					"text"
+				],
+				"cost": {
+					"input": 0,
+					"output": 0,
+					"cacheRead": 0,
+					"cacheWrite": 0
+				},
+				"contextWindow": 0,
+				"maxTokens": 0,
+				"entries": [
+					"codex-login/terra"
+				],
+				"reasoning": false,
+				"compat": {
+					"supportsMaxOutputTokens": false
+				},
+				"route": {
+					"kind": "provimux",
+					"model": "unnamed-fallback",
+					"accounts": [
+						{
+							"access": "login",
+							"answered": [
+								"codex-login/terra"
+							],
+							"expected": null,
+							"adds": {}
+						},
+						{
+							"access": "key",
+							"answered": [],
+							"expected": null,
+							"adds": {}
+						}
+					]
+				},
+				"serviceTiersUnknown": true
+			},
+			"one-account": {
+				"id": "one-account",
+				"name": "one-account \u00b7 OpenAI sub",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 12,
+					"output": 60,
+					"cacheRead": 1.2,
+					"cacheWrite": 15
+				},
+				"contextWindow": 920870,
+				"maxTokens": 128000,
+				"reasoningDefault": "medium",
+				"entries": [
+					"codex-login/terra"
+				],
+				"reasoning": true,
+				"thinkingLevelMap": {
+					"off": null,
+					"minimal": null,
+					"low": "low",
+					"medium": "medium",
+					"high": "high",
+					"xhigh": "xhigh",
+					"max": "max"
+				},
+				"compat": {
+					"supportsMidConvoEffort": true
+				},
+				"route": {
+					"kind": "provimux",
+					"model": "one-account",
+					"accounts": [
+						{
+							"access": "login",
+							"answered": [
+								"codex-login/terra"
+							],
+							"expected": null,
+							"adds": {}
+						}
+					]
+				},
+				"standardCost": {
+					"input": 2,
+					"output": 10,
+					"cacheRead": 0.2,
+					"cacheWrite": 2.5
+				},
+				"tierCosts": {
+					"priority": {
+						"input": 4,
+						"output": 20,
+						"cacheRead": 0.4,
+						"cacheWrite": 5
+					},
+					"ultrafast": {
+						"input": 12,
+						"output": 60,
+						"cacheRead": 1.2,
+						"cacheWrite": 15
+					}
+				},
+				"serviceTiers": [
+					"priority",
+					"ultrafast"
+				]
+			},
+			"one-key": {
+				"id": "one-key",
+				"name": "one-key \u00b7 OpenAI api",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 12,
+					"output": 60,
+					"cacheRead": 1.2,
+					"cacheWrite": 15
+				},
+				"contextWindow": 922000,
+				"maxTokens": 128000,
+				"reasoningDefault": "medium",
+				"entries": [
+					"openai-key/terra"
+				],
+				"reasoning": true,
+				"thinkingLevelMap": {
+					"off": "none",
+					"minimal": null,
+					"low": "low",
+					"medium": "medium",
+					"high": "high",
+					"xhigh": "xhigh",
+					"max": "max"
+				},
+				"compat": {
+					"supportsMidConvoEffort": true
+				},
+				"route": {
+					"kind": "provimux",
+					"model": "one-key",
+					"accounts": [
+						{
+							"access": "key",
+							"answered": [
+								"openai-key/terra"
+							],
+							"expected": null,
+							"adds": {}
+						}
+					]
+				},
+				"standardCost": {
+					"input": 2,
+					"output": 10,
+					"cacheRead": 0.2,
+					"cacheWrite": 2.5
+				},
+				"tierCosts": {
+					"priority": {
+						"input": 6,
+						"output": 30,
+						"cacheRead": 0.6000000000000001,
+						"cacheWrite": 7.5
+					},
+					"ultrafast": {
+						"input": 12,
+						"output": 60,
+						"cacheRead": 1.2,
+						"cacheWrite": 15
+					}
+				},
+				"serviceTiers": [
+					"priority",
+					"ultrafast"
+				]
+			},
+			"claude-opus-5-5": {
+				"id": "claude-opus-5-5",
+				"name": "claude-opus-5-5 \u00b7 Anthropic sub, fallback api",
+				"input": [
+					"text"
+				],
+				"cost": {
+					"input": 3,
+					"output": 15,
+					"cacheRead": 0.30000000000000004,
+					"cacheWrite": 3.75,
+					"tiers": [
+						{
+							"input": 4,
+							"output": 15,
+							"cacheRead": 0.2,
+							"cacheWrite": 5,
+							"inputTokensAbove": 200000
+						}
+					]
+				},
+				"contextWindow": 1000000,
+				"maxTokens": 128000,
+				"entries": [
+					"claude-login/opus",
+					"anthropic-key/opus"
+				],
+				"api": "anthropic-messages",
+				"reasoning": true,
+				"thinkingLevelMap": {
+					"off": null,
+					"minimal": null,
+					"low": "low",
+					"medium": "medium",
+					"high": "high",
+					"xhigh": "xhigh",
+					"max": "max"
+				},
+				"compat": {
+					"forceAdaptiveThinking": true,
+					"supportsTemperature": false,
+					"supportsMidConvoSystemMessages": true,
+					"supportsMidConvoToolChanges": true,
+					"supportsStrictTools": true
+				},
+				"route": {
+					"kind": "provimux",
+					"model": "claude-opus-5-5",
+					"accounts": [
+						{
+							"access": "login",
+							"answered": [
+								"claude-login/opus"
+							],
+							"expected": null,
+							"adds": {}
+						},
+						{
+							"access": "login",
+							"answered": [
+								"claude-login/opus"
+							],
+							"expected": null,
+							"adds": {}
+						},
+						{
+							"access": "key",
+							"answered": [
+								"anthropic-key/opus"
+							],
+							"expected": null,
+							"adds": {}
+						},
+						{
+							"access": "key",
+							"answered": [
+								"anthropic-key/opus"
+							],
+							"expected": null,
+							"adds": {}
+						}
+					]
+				}
+			},
+			"claude-sonnet-5-5": {
+				"id": "claude-sonnet-5-5",
+				"name": "claude-sonnet-5-5 \u00b7 Anthropic sub, fallback api",
+				"input": [
+					"text"
+				],
+				"cost": {
+					"input": 2,
+					"output": 10,
+					"cacheRead": 0.2,
+					"cacheWrite": 2.5,
+					"tiers": [
+						{
+							"input": 4,
+							"output": 15,
+							"cacheRead": 0.2,
+							"cacheWrite": 5,
+							"inputTokensAbove": 200000
+						}
+					]
+				},
+				"contextWindow": 850000,
+				"maxTokens": 50000,
+				"entries": [
+					"claude-login/opus",
+					"anthropic-key/opus-small"
+				],
+				"api": "anthropic-messages",
+				"reasoning": true,
+				"thinkingLevelMap": {
+					"off": null,
+					"minimal": null,
+					"low": "low",
+					"medium": "medium",
+					"high": "high",
+					"xhigh": "xhigh",
+					"max": "max"
+				},
+				"compat": {
+					"forceAdaptiveThinking": true,
+					"supportsTemperature": false,
+					"supportsMidConvoSystemMessages": true,
+					"supportsMidConvoToolChanges": true,
+					"supportsStrictTools": true
+				},
+				"route": {
+					"kind": "provimux",
+					"model": "claude-sonnet-5-5",
+					"accounts": [
+						{
+							"access": "login",
+							"answered": [
+								"claude-login/opus"
+							],
+							"expected": null,
+							"adds": {}
+						},
+						{
+							"access": "key",
+							"answered": [
+								"anthropic-key/opus-small"
+							],
+							"expected": null,
+							"adds": {}
+						}
+					]
+				}
+			},
+			"claude-haiku-5-5": {
+				"id": "claude-haiku-5-5",
+				"name": "claude-haiku-5-5 \u00b7 Anthropic sub, fallback api",
+				"input": [
+					"text"
+				],
+				"cost": {
+					"input": 2,
+					"output": 10,
+					"cacheRead": 0.2,
+					"cacheWrite": 2.5,
+					"tiers": [
+						{
+							"input": 4,
+							"output": 15,
+							"cacheRead": 0.2,
+							"cacheWrite": 5,
+							"inputTokensAbove": 200000
+						}
+					]
+				},
+				"contextWindow": 0,
+				"maxTokens": 8192,
+				"entries": [
+					"claude-login/opus-32k",
+					"anthropic-key/opus-nowindow"
+				],
+				"api": "anthropic-messages",
+				"reasoning": true,
+				"thinkingLevelMap": {
+					"off": null,
+					"minimal": null,
+					"low": "low",
+					"medium": "medium",
+					"high": "high",
+					"xhigh": "xhigh",
+					"max": "max"
+				},
+				"compat": {
+					"forceAdaptiveThinking": true,
+					"supportsTemperature": false,
+					"supportsMidConvoSystemMessages": true,
+					"supportsMidConvoToolChanges": true,
+					"supportsStrictTools": true
+				},
+				"route": {
+					"kind": "provimux",
+					"model": "claude-haiku-5-5",
+					"accounts": [
+						{
+							"access": "login",
+							"answered": [
+								"claude-login/opus-32k"
+							],
+							"expected": null,
+							"adds": {}
+						},
+						{
+							"access": "key",
+							"answered": [
+								"anthropic-key/opus-nowindow"
+							],
+							"expected": null,
+							"adds": {}
+						}
+					]
+				}
+			},
+			"claude-opus-4-8": {
+				"id": "claude-opus-4-8",
+				"name": "claude-opus-4-8 \u00b7 Anthropic sub, fallback api",
+				"input": [
+					"text"
+				],
+				"cost": {
+					"input": 12,
+					"output": 60,
+					"cacheRead": 1.2,
+					"cacheWrite": 15
+				},
+				"contextWindow": 920870,
+				"maxTokens": 0,
+				"entries": [
+					"codex-login/terra",
+					"anthropic-key/opus-nocap"
+				],
+				"reasoning": true,
+				"thinkingLevelMap": {
+					"off": null,
+					"minimal": null,
+					"low": "low",
+					"medium": "medium",
+					"high": "high",
+					"xhigh": "xhigh",
+					"max": "max"
+				},
+				"compat": {
+					"supportsMaxOutputTokens": false
+				},
+				"route": {
+					"kind": "provimux",
+					"model": "claude-opus-4-8",
+					"accounts": [
+						{
+							"access": "login",
+							"answered": [
+								"codex-login/terra"
+							],
+							"expected": null,
+							"adds": {
+								"cache.retention": "1h"
+							}
+						},
+						{
+							"access": "key",
+							"answered": [
+								"anthropic-key/opus-nocap"
+							],
+							"expected": null,
+							"adds": {}
+						}
+					]
+				},
+				"standardCost": {
+					"input": 2,
+					"output": 10,
+					"cacheRead": 0.2,
+					"cacheWrite": 2.5
+				},
+				"tierCosts": {
+					"priority": {
+						"input": 4,
+						"output": 20,
+						"cacheRead": 0.4,
+						"cacheWrite": 5
+					},
+					"ultrafast": {
+						"input": 12,
+						"output": 60,
+						"cacheRead": 1.2,
+						"cacheWrite": 15
+					}
+				},
+				"serviceTiers": [
+					"priority",
+					"ultrafast"
+				]
+			}
+		}
+	}
+}

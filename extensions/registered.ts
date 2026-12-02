@@ -11,7 +11,8 @@
  *   no cache-write price, where the gateway says what it adds is unknown), and for a
  *   request that names a service tier (Fast, Ultra Fast), that tier's own published price; none published: unknown.
  * - **The window and the output limit** (rows 12 and 13): the entry's safe values, else the provider's listing (R7).
- * - **Reasoning and kinds of input** (rows 19 and 20): the provider's listing.
+ * - **Reasoning and kinds of input** (rows 19 and 20): the provider's listing. Several entries behind a gateway's
+ *   model whose lists differ: item by item, a kind every entry states and a level every entry lists (`itemByItem`).
  *
  * Unknown is null here, and 0 in Pi's model, which needs a number (lib.ts). `registeredValues` has no side effect:
  * lib.ts registers what it gives, and providers.dev's consistency check (`npm run check:clients`) calls it too.
@@ -73,10 +74,8 @@ export function registeredValues(
 	const values = read(data, route, situation);
 	const levels =
 		values.reasoning_levels === null
-			? null
-			: values.reasoning_levels.filter(
-					(level) => level === OFF_LEVEL || (PI_LEVELS as readonly string[]).includes(level),
-				);
+			? itemByItem(data, route, situation, "reasoning_levels", isPiLevel)
+			: values.reasoning_levels.filter(isPiLevel);
 	return {
 		entries: values.entries,
 		access: values.access,
@@ -86,7 +85,10 @@ export function registeredValues(
 		window: values.window,
 		max_output: values.max_output,
 		reasoning_levels: levels,
-		input_kinds: values.input_kinds === null ? null : values.input_kinds.filter((kind) => PI_INPUT_KINDS.has(kind)),
+		input_kinds:
+			values.input_kinds === null
+				? itemByItem(data, route, situation, "input_kinds", isPiInputKind)
+				: values.input_kinds.filter(isPiInputKind),
 		from_listing: [...values.from_listing],
 		service_tiers: hasUnnamedAccount(route)
 			? null
@@ -94,6 +96,36 @@ export function registeredValues(
 		effort_updates: agreed(values.entries.map((ref) => effortUpdatesOf(fullOf(data, ref), format))),
 		default_effort: agreed(values.entries.map((ref) => defaultEffortOf(fullOf(data, ref), format))),
 	};
+}
+
+const isPiLevel = (level: string) => level === OFF_LEVEL || (PI_LEVELS as readonly string[]).includes(level);
+const isPiInputKind = (kind: string) => PI_INPUT_KINDS.has(kind);
+
+/**
+ * Kinds of input and thinking levels where the entries behind a gateway's model state different lists (the reader's
+ * R8 gives unknown): the items every entry states, of those Pi has a place for, in the first entry's order. Each
+ * entry's own list is the reader's for that entry alone. Unknown, as the reader gives it, where an account names no
+ * entry, where an entry states no list, and where no item is common to all (no level but off, for levels). Only what
+ * every entry accepts is offered, so no account the gateway falls back to can refuse it.
+ */
+function itemByItem(
+	data: Dataset,
+	route: Route,
+	situation: Situation,
+	field: "input_kinds" | "reasoning_levels",
+	kept: (item: string) => boolean,
+): string[] | null {
+	if (route.kind !== "provimux" || hasUnnamedAccount(route)) return null;
+	const lists = route.accounts.flatMap((account) =>
+		[...new Set(account.answered.length > 0 ? account.answered : account.expected ? [account.expected] : [])].map(
+			(ref) =>
+				read(data, { ...route, accounts: [{ ...account, answered: [ref], expected: null }] }, situation)[field],
+		),
+	);
+	if (lists.length === 0 || lists.some((list) => list === null)) return null;
+	const [first, ...rest] = (lists as string[][]).map((list) => list.filter(kept));
+	const common = [...new Set(first)].filter((item) => rest.every((list) => list.includes(item)));
+	return common.some((item) => field === "input_kinds" || item !== OFF_LEVEL) ? common : null;
 }
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>

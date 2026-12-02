@@ -4,6 +4,42 @@ To update an installed pi-provimux to any version below: `pi update --extension 
 `pi update --extension git:github.com/ngvoicu/pi-provimux` for a Git install), then `/reload` in each Pi that is open,
 or start Pi again. A bare `pi update` updates Pi itself, not this extension.
 
+## Unreleased
+
+**Images and thinking levels on a model your server serves through several accounts.** A model behind a login with a
+key as its fallback (a ChatGPT login and an OpenAI key; Claude logins and Anthropic keys) got its kinds of input and
+its thinking levels only where every account's providers.dev entry stated the very same list. A Claude login's entry
+states text and image, an Anthropic key's text, image and PDF: the lists differed, so the model was registered as text
+only, and an image you attached was not sent. Now each is read item by item: a kind of input is registered when every
+entry states it, and a thinking level is offered when every entry lists it. PDF, which Pi has no place for, no longer
+counts. Nothing is offered that one of the accounts would refuse, whichever of them the server ends up using.
+
+- **Every Claude model with a login and a key, GPT-6.2 Sol and Astra, GPT-6.1 Terra:** an attached image is sent.
+- **GPT-6.1 Terra with a ChatGPT login and an OpenAI key:** the levels low to max (it showed none). The OpenAI key's
+  entry can turn thinking off, the login's cannot, so off is not offered.
+- **Unchanged:** a model with one account; a model with an account that names no entry; a model where one entry
+  states no list, or where the entries have nothing in common (no kind, or no level but off). These stay as before.
+- **Nothing else changes:** the window, the output limit, the price, the request format, Fast and its prices, the
+  declared cache lifetime, the effort switch and the default effort providers.dev publishes, and the saved model list.
+  105.0.14 and this version can share that list.
+- **What comes with levels:** a model that gains levels sends the thinking level you choose, and with none chosen, Pi's
+  default level. 105.0.14 sent no effort there. Where the entries say the effort may change mid-conversation
+  (Terra's do), Pi's cache-keeping switch is used. Where they state no default effort, the start's notice names the
+  model.
+
+**One command that worked now stops: `--thinking off` on GPT-6.1 Terra behind a ChatGPT login.** With a login first
+and a key as fallback, `pi -p --model provimux/gpt-6.1-terra --thinking off …` is now refused before anything is sent:
+it exits with 1 and says the model has no level "off". It already did this for a Terra with the login alone. On 105.0.14
+the same command went through, with no effort in the request. Type `--thinking low` (the lowest level Terra has)
+instead, or leave `--thinking` out to get Pi's default level.
+
+**After the update, until the list is read again.** The model list 105.0.14 saved keeps its old registration. Started
+offline (`--offline`), Pi uses that list as it is: those models stay text only (Pi sends its note that an image was
+omitted, not the image), Terra has no levels (`--thinking high` is refused, `--thinking off` goes through), and nothing
+changes until you start Pi online once or type `/provimux-refresh`. That reads the new list and saves it. On the
+first start online, the saved list is used until the start's own read of the server's list finishes. A one-shot
+command that runs before then gets the old registration, so run it again if an image or a level was missing.
+
 ## 105.0.14
 
 **A long wait on a Claude login gets the one cache refresh it needs.** Pi refreshes a prompt cache during a long wait
