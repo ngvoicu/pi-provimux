@@ -811,14 +811,21 @@ that answers, with what your server adds there (Provimux's `adds`, such as the 1
   does not have or an answer that names none, no list (plain CLIProxyAPI, Provimux before 8.1.8-pmx.4), a published
   lifetime of 0 or none, and every model on the Codex format (a ChatGPT login, Devin, Muse, OpenRouter: a refresh
   there is not measured yet).
-- **A guard on Pi's refreshes:** pi-provimux stops a refresh when the last answer's lifetime is unknown or is not the
-  one Pi timed the run on (a fallback answered, the account went on usage credits, a `models.json` value sits on top).
-  It never sends one Pi would not. A refresh that wrote more than a tenth of its prompt again stops refreshes on that
-  account until an answer reports its own write.
+- **A guard on Pi's refreshes, which stops unless it has proof.** A refresh goes out only where the request that
+  started the run ended without an error; its answer named its account and its entry itself, and the server's
+  current list has that account; the lifetime Pi timed the request on, as it was sent, is the one that account's row
+  gives now; the answer's own report of its cache write does not say otherwise; and no refresh of the run so far was
+  answered by another account, failed, or wrote more than a tenth of its prompt again. Anything else stops warming
+  for that run: what is not known costs a wait without a refresh, never a paid request. A refresh that wrote again
+  also stops refreshes on that account until an answer reports its own write. pi-provimux never sends a refresh Pi
+  would not.
+- **Pi started offline** keeps the lifetime saved with the model list, and Pi shows it, but pi-provimux reads no list
+  of the server's accounts then, so every refresh is stopped until Pi is started online.
 
 On a Claude login that adds the hour this is one refresh, 54 minutes after the request, where Pi sent 13 when 300 s was
-declared. It needs [pi-cache-keeper](https://github.com/ngvoicu/pi-cache-keeper) 0.12.0 or later, if you use it: up to
-0.11.5 it wrote 300 s into `models.json` for these models, on top of pi-provimux's value.
+declared. It needs [pi-cache-keeper](https://github.com/ngvoicu/pi-cache-keeper) 0.12.1 or later, if you use it: up to
+0.11.5 it wrote 300 s into `models.json` for these models, on top of pi-provimux's value, and 0.12.0 still sends its
+own refresh and summary where what the server adds is unknown, which pi-provimux cannot stop.
 
 To check your own runs: `python3 scripts/warm-records.py --provider provimux` (from a clone of this repository) reads
 only the usage records of Pi's session files and prints numbers. `--since 2026-12-03` keeps the sessions started after

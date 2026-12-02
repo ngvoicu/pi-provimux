@@ -30,6 +30,7 @@ import {
 } from "../extensions/lifetimes.ts";
 import type { Dataset, Route } from "../extensions/reading.ts";
 import { type Account, parseAccounts } from "../extensions/sources.ts";
+import { answeredClaudeMessages } from "../extensions/upstreams.ts";
 import {
 	answerLifetime,
 	answerRow,
@@ -293,28 +294,48 @@ describe("4. Pi's own arithmetic on the declared value (what would have caught t
 	});
 });
 
-describe("5. the guard's table (section 4.3)", () => {
-	const base = { piAction: "warm" as const, scheduledMs: 3_600_000, answerSeconds: 3600, against: false };
-	it("every row", () => {
-		expect(guard({ ...base, answerSeconds: null })).toBe("stop");
-		expect(guard({ ...base, against: true })).toBe("stop");
-		expect(guard({ ...base, answering: true })).toBe("stop");
-		expect(guard({ ...base, unsettled: true })).toBe("stop");
-		expect(guard({ ...base, answerSeconds: 300 })).toBe("stop");
-		expect(guard({ ...base, scheduledMs: undefined })).toBe("stop");
-		expect(guard(base)).toBeUndefined();
+describe("5. the guard's rule: stop unless the run's own request proves the lifetime", () => {
+	const proven = {
+		piAction: "warm" as const,
+		answering: false,
+		settled: true,
+		named: true,
+		scheduledMs: 3_600_000,
+		rowSeconds: 3600,
+		reportSeconds: 3600,
+		spoiled: false,
+		against: false,
+		unsettled: false,
+	};
+	it("silent only where every condition holds; any one missing is stop", () => {
+		expect(guard(proven)).toBeUndefined();
+		expect(guard({ ...proven, reportSeconds: undefined })).toBeUndefined();
+		for (const missing of [
+			{ answering: true },
+			{ settled: false },
+			{ named: false },
+			{ scheduledMs: undefined },
+			{ scheduledMs: 300_000 },
+			{ rowSeconds: null },
+			{ reportSeconds: 300 },
+			{ reportSeconds: null },
+			{ spoiled: true },
+			{ against: true },
+			{ unsettled: true },
+		])
+			expect(guard({ ...proven, ...missing }), JSON.stringify(missing)).toBe("stop");
 		// Where Pi stops, nothing.
-		expect(guard({ ...base, piAction: "stop", answerSeconds: null })).toBeUndefined();
+		expect(guard({ ...proven, piAction: "stop", settled: false })).toBeUndefined();
 	});
 	it("never says warm", () => {
 		const seen = new Set<unknown>();
 		for (const piAction of ["warm", "stop"] as const)
-			for (const scheduledMs of [undefined, 300_000, 3_600_000])
-				for (const answerSeconds of [null, 300, 3600])
-					for (const against of [false, true])
-						for (const answering of [false, true])
-							for (const unsettled of [false, true])
-								seen.add(guard({ piAction, scheduledMs, answerSeconds, against, answering, unsettled }));
+			for (const settled of [false, true])
+				for (const named of [false, true])
+					for (const scheduledMs of [undefined, 300_000, 3_600_000])
+						for (const rowSeconds of [null, 300, 3600])
+							for (const spoiled of [false, true])
+								seen.add(guard({ ...proven, piAction, settled, named, scheduledMs, rowSeconds, spoiled }));
 		expect([...seen].sort()).toEqual(["stop", undefined].sort());
 	});
 	it("an answer's report and its lifetime, by R5's order", () => {
@@ -333,13 +354,31 @@ describe("5. the guard's table (section 4.3)", () => {
 	});
 });
 
-// --- Pi's events, as the extension hears them ------------------------------------------------------------------------
+// --- Pi's events and this provider's requests, as the extension hears them -------------------------------------------
 
-const ANSWER = Symbol.for("pi-provimux.answer");
 type Handler = (event: any, ctx: any) => any;
+let harnesses = 0;
+const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
 
-/** The extension's guard in a stand-in for Pi: its handlers, the registrations it asks for, the list reads. */
+/** What the stand-in gateway answers a request with. */
+interface Plan {
+	account?: string;
+	/** The entry the answer names; `false`: none. Default: the entry the row of its account expects. */
+	entry?: string | false;
+	five?: number;
+	hour?: number;
+	read?: number;
+	/** No split in the stream: Pi's usage alone. */
+	raw?: boolean;
+	fail?: boolean;
+}
+
+/**
+ * The extension's guard in a stand-in for Pi: its handlers, and each request sent through the extension's own wrap of
+ * a pi-ai implementation (a stand-in that answers as the gateway would: headers, its stream's usage, its message).
+ */
 function piWith(rowsOf: Record<string, Account[]>, options: { data?: Dataset } = {}) {
+	const providerId = `provimux-${++harnesses}`;
 	const handlers = new Map<string, Handler[]>();
 	const pi = {
 		on: (name: string, handler: Handler) => handlers.set(name, [...(handlers.get(name) ?? []), handler]),
@@ -351,12 +390,7 @@ function piWith(rowsOf: Record<string, Account[]>, options: { data?: Dataset } =
 	};
 	const rows = new Map(Object.entries(rowsOf));
 	const data = options.data ?? published();
-	const lifetimes = new CacheLifetimes({
-		rows: (id) => rows.get(id),
-		dataset: () => data,
-		now: () => Date.parse(AT),
-		env: () => ({}),
-	});
+	const lifetimes = new CacheLifetimes({ rows: (id) => rows.get(id), dataset: () => data, now: () => Date.parse(AT) });
 	// As loaded: each model's forecast over the accounts tried first.
 	const loaded: DeclaringModel[] = Object.keys(rowsOf).map((id) => {
 		const declared = declaredLifetimes(data, forecastRoute(id, rows.get(id)), MESSAGES, AT);
@@ -366,7 +400,7 @@ function piWith(rowsOf: Record<string, Account[]>, options: { data?: Dataset } =
 	const registrations: Array<DeclaredLifetimes | undefined> = [];
 	let listReads = 0;
 	registerWarmGuard(pi, {
-		providerId: "provimux",
+		providerId,
 		lifetimes,
 		registered: (id) => registered.get(id),
 		declareAgain: () => {
@@ -377,107 +411,122 @@ function piWith(rowsOf: Record<string, Account[]>, options: { data?: Dataset } =
 			listReads++;
 		},
 	});
-	const piModel = (id = OPUS, promptCache?: DeclaredLifetimes) =>
-		({
-			...registered.get(id),
-			provider: "provimux",
-			...(promptCache ? { promptCache } : {}),
-		}) as unknown as Model<Api>;
-	const stream = (data: unknown, id = OPUS) =>
-		emit("provider_stream_event", { type: "provider_stream_event", provider: "provimux", api: "x", model: id, data });
-	return {
-		rows,
-		registrations,
-		listReads: () => listReads,
-		declared: (id = OPUS) => registered.get(id)?.promptCache,
-		/** A real request starts, Pi scheduling on its model (or on a value `models.json` puts on top). */
-		request: (id = OPUS, onTop?: DeclaredLifetimes) =>
-			emit("turn_start", { type: "turn_start", turnIndex: 0, timestamp: 0 }, { model: piModel(id, onTop) }),
-		/**
-		 * Its answer: the provider's own split (`raw`, Anthropic's message_start), then message_end with the account the
-		 * answer named. `raw: false`: only Pi's usage, which shows a missing split as 0.
-		 */
-		answer: (
-			account: string | undefined,
-			write: { five?: number; hour?: number },
-			options: { raw?: boolean; id?: string; entry?: string } = {},
-		) => {
-			const five = write.five ?? 0;
-			const hour = write.hour ?? 0;
-			if (options.raw !== false)
-				stream(
-					{
-						type: "message_start",
-						message: {
-							usage: {
-								input_tokens: 10,
-								cache_read_input_tokens: 0,
-								cache_creation_input_tokens: five + hour,
-								cache_creation: { ephemeral_5m_input_tokens: five, ephemeral_1h_input_tokens: hour },
-							},
-						},
-					},
-					options.id,
-				);
-			emit("message_end", {
-				type: "message_end",
-				message: {
-					role: "assistant",
-					provider: "provimux",
-					model: options.id ?? OPUS,
-					stopReason: "stop",
-					usage: {
-						input: 10,
-						output: 1,
-						cacheRead: 0,
-						cacheWrite: five + hour,
-						cacheWrite1h: options.raw === false ? 0 : hour,
-					},
-					[ANSWER]: {
-						kind: "oauth",
-						provider: "claude",
-						host: undefined,
-						...(account ? { account } : {}),
-						...(options.entry ? { entry: options.entry } : {}),
-					},
-				},
-			});
+	// The stand-in implementation, wrapped by the extension as pi-ai's own is.
+	let plan: Plan = {};
+	const entryOf = (id: string, account: string | undefined) =>
+		(rows.get(id) ?? []).find((row) => row.account === account)?.expected;
+	const implementation = {
+		stream: () => {
+			throw new Error("not used");
 		},
-		/** A request that ended with an error: no account, no write. */
-		fail: (id = OPUS) =>
-			emit("message_end", {
-				type: "message_end",
-				message: {
-					role: "assistant",
-					provider: "provimux",
-					model: id,
-					stopReason: "error",
-					usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+		streamSimple: (model: { id: string; provider: string }, _context: unknown, given: any) => {
+			const five = plan.five ?? 0;
+			const hour = plan.hour ?? 0;
+			const entry = plan.entry === false ? undefined : (plan.entry ?? entryOf(model.id, plan.account));
+			given?.onResponse?.(
+				{
+					status: 200,
+					headers: {
+						...(plan.account ? { "X-Provimux-Account": plan.account } : {}),
+						...(entry ? { "X-Provimux-Entry": entry } : {}),
+					},
 				},
-			}),
-		/** A refresh's usage, as its stream event reports it. */
-		refresh: (usage: { read: number; written: number }, id = OPUS) =>
-			stream(
+				model,
+			);
+			const split =
+				plan.raw === false
+					? {}
+					: { cache_creation: { ephemeral_5m_input_tokens: five, ephemeral_1h_input_tokens: hour } };
+			given?.onProviderStreamEvent?.(
 				{
 					type: "message_start",
 					message: {
 						usage: {
-							input_tokens: 3,
-							cache_read_input_tokens: usage.read,
-							cache_creation_input_tokens: usage.written,
-							cache_creation: { ephemeral_5m_input_tokens: 0, ephemeral_1h_input_tokens: usage.written },
+							input_tokens: 10,
+							cache_read_input_tokens: plan.read ?? 0,
+							cache_creation_input_tokens: five + hour,
+							...split,
 						},
 					},
 				},
-				id,
-			),
+				model,
+			);
+			const message = {
+				role: "assistant",
+				provider: model.provider,
+				model: model.id,
+				stopReason: plan.fail ? "error" : "stop",
+				usage: {
+					input: 10,
+					output: 1,
+					cacheRead: plan.read ?? 0,
+					cacheWrite: five + hour,
+					cacheWrite1h: plan.raw === false ? 0 : hour,
+				},
+			};
+			return { result: async () => message };
+		},
+	};
+	const api = `stand-in-${providerId}`;
+	answeredClaudeMessages(providerId, () => implementation, api);
+	const piModel = (id = OPUS, promptCache?: DeclaredLifetimes) =>
+		({
+			...registered.get(id),
+			provider: providerId,
+			...(promptCache ? { promptCache } : {}),
+		}) as unknown as Model<Api>;
+	const send = async (model: Model<Api>, given: Record<string, unknown>) => {
+		const stream = (implementation.streamSimple as any)(model, {}, given);
+		const message = await stream.result();
+		await tick();
+		return message;
+	};
+	const callbacks = { onResponse: () => {}, onProviderStreamEvent: () => {} };
+	let out: Model<Api> | undefined;
+	return {
+		providerId,
+		rows,
+		registrations,
+		listReads: () => listReads,
+		declared: (id = OPUS) => registered.get(id)?.promptCache,
+		/** A turn starts; its request will go out on the model as registered now (or with a value on top). */
+		request: (id = OPUS, onTop?: DeclaredLifetimes) => {
+			emit("turn_start", { type: "turn_start", turnIndex: 0, timestamp: 0 }, { model: piModel(id, onTop) });
+			out = piModel(id, onTop);
+		},
+		/** The turn's request is sent and answered as `plan` says; its message ends (`message_end`). */
+		answer: async (account: string | undefined, write: Plan = {}) => {
+			plan = { account, ...write };
+			const message = await send(out ?? piModel(), callbacks);
+			emit("message_end", { type: "message_end", message });
+		},
+		/** Pi's refresh of the run (one output token, no continuation), answered as `plan` says. */
+		refresh: async (account: string | undefined, write: Plan = {}) => {
+			plan = { account, ...write };
+			await send(out ?? piModel(), { ...callbacks, maxTokens: 1, disableContinuation: true });
+			await tick();
+		},
 		/** Pi would warm: what the guard answers. */
-		decide: (id = OPUS, onTop?: DeclaredLifetimes) =>
+		decide: (id = OPUS) =>
 			emit(
 				"cache_warming_decision",
 				{ type: "cache_warming_decision", warmCost: 0.05, missCost: 2, continuationProbability: 1, action: "warm" },
-				{ model: piModel(id, onTop) },
+				{ model: piModel(id) },
 			),
+		shutdown: () => emit("session_shutdown", { type: "session_shutdown" }),
+		/** The list read again says `next`: registered again where a declaration follows from it (index.ts). */
+		listRead: (id: string, next: Account[]) => {
+			rows.set(id, next);
+			const now = lifetimes.declare(loaded);
+			if (
+				now.some(
+					(model) => JSON.stringify(model.promptCache) !== JSON.stringify(registered.get(model.id)?.promptCache),
+				)
+			) {
+				registered = new Map(now.map((model) => [model.id, model]));
+				registrations.push(registered.get(OPUS)?.promptCache);
+			}
+		},
 	};
 }
 const STOP = { action: "stop" };
@@ -485,64 +534,78 @@ const LOGIN = marker("login");
 const KEY = marker("key");
 
 describe("6. the settlement: the answering account's lifetimes, registered again where they differ", () => {
-	it("a login and a key sharing the highest priority: R8's 300 until the login answers, then 3600 once", () => {
+	it("a login and a key sharing the highest priority: R8's 300 until the login answers, then 3600 once", async () => {
 		const pi = piWith({ [OPUS]: [login(5), key(5)] });
 		expect(pi.declared()).toEqual({ short: 300, long: 3600 });
 		pi.request();
-		pi.answer(LOGIN, { hour: 1000 });
+		await pi.answer(LOGIN, { hour: 1000 });
 		expect(pi.registrations).toEqual([{ short: 3600, long: 3600 }]);
 		// Pi scheduled on 300; the answer wrote the hour: stopped, also as nothing shows the conversation stays.
 		expect(pi.decide()).toEqual(STOP);
 		pi.request();
-		pi.answer(LOGIN, { hour: 1000 });
+		await pi.answer(LOGIN, { hour: 1000 });
 		expect(pi.registrations).toHaveLength(1);
 		// Scheduled on 3600, the hour, two answers running from the login: Pi's decision stands.
 		expect(pi.decide()).toBeUndefined();
 		pi.request();
-		pi.answer(KEY, { five: 1000 });
+		await pi.answer(KEY, { five: 1000 });
 		expect(pi.registrations.at(-1)).toEqual({ short: 300, long: 3600 });
 		pi.request();
-		pi.answer(undefined, { five: 1000 });
+		await pi.answer(undefined, { five: 1000 });
 		expect(pi.registrations.at(-1)).toBeUndefined();
 		expect(pi.registrations).toHaveLength(3);
 		expect(pi.decide()).toEqual(STOP);
 	});
 
-	it("an answer that failed changes nothing; the decision while the answer streams is stop", () => {
+	it("a request that failed: its run is not warmed, and the declaration stays; while an answer streams: stop", async () => {
 		const pi = piWith({ [OPUS]: [login(5)] });
 		pi.request();
 		expect(pi.decide()).toEqual(STOP);
-		pi.answer(LOGIN, { hour: 1000 });
+		await pi.answer(LOGIN, { hour: 1000 });
+		expect(pi.decide()).toBeUndefined();
 		pi.request();
 		expect(pi.decide()).toEqual(STOP);
 		const before = pi.registrations.length;
-		pi.fail();
+		await pi.answer(LOGIN, { hour: 1000, fail: true });
 		expect(pi.registrations).toHaveLength(before);
 		expect(pi.declared()).toEqual({ short: 3600, long: 3600 });
-		expect(pi.decide()).toBeUndefined();
+		expect(pi.decide()).toEqual(STOP);
 	});
 });
 
-describe("7. the reverse case: a refresh that wrote puts the account in against (D6)", () => {
-	it("against until an answer reports its whole write in one cache", () => {
+describe("7. the reverse case: a refresh that wrote again ends the run and puts the account in against (D6)", () => {
+	it("against until an answer reports its whole write in one cache", async () => {
 		const pi = piWith({ [OPUS]: [login(5)] });
 		pi.request();
-		pi.answer(LOGIN, { hour: 1000 });
+		await pi.answer(LOGIN, { hour: 1000 });
 		expect(pi.decide()).toBeUndefined();
 		// A refresh that only read: nothing.
-		pi.refresh({ read: 277_262, written: 0 });
+		await pi.refresh(LOGIN, { read: 277_262 });
 		expect(pi.decide()).toBeUndefined();
 		// The one that wrote the context again (30 Nov 03:56 UTC in the records): 277,262 tokens.
-		pi.refresh({ read: 0, written: 277_262 });
+		await pi.refresh(LOGIN, { hour: 277_262 });
 		expect(pi.decide()).toEqual(STOP);
 		expect(pi.declared()).toBeUndefined();
+		// Nothing declared, so Pi timed the next request on nothing: not warmed. Its whole 1-hour write clears it.
 		pi.request();
-		pi.answer(LOGIN, { hour: 1200 });
+		await pi.answer(LOGIN, { hour: 1200 });
 		expect(pi.declared()).toEqual({ short: 3600, long: 3600 });
-		pi.request();
 		expect(pi.decide()).toEqual(STOP);
-		pi.answer(LOGIN, { hour: 10 });
+		pi.request();
+		await pi.answer(LOGIN, { hour: 10 });
 		expect(pi.decide()).toBeUndefined();
+	});
+	it("a refresh answered by another account, or that failed, ends the run's warming", async () => {
+		const pi = piWith({ [OPUS]: [login(5), key(1)] });
+		pi.request();
+		await pi.answer(LOGIN, { hour: 1000 });
+		await pi.refresh(KEY, { read: 1000 });
+		expect(pi.decide()).toEqual(STOP);
+		pi.request();
+		await pi.answer(LOGIN, { hour: 10 });
+		expect(pi.decide()).toBeUndefined();
+		await pi.refresh(LOGIN, { read: 1000, fail: true });
+		expect(pi.decide()).toEqual(STOP);
 	});
 	it("a tenth of the prompt is the line", () => {
 		expect(wroteAgain({ input: 0, cacheRead: 900, cacheWrite: 100 })).toBe(false);
@@ -551,14 +614,14 @@ describe("7. the reverse case: a refresh that wrote puts the account in against 
 	});
 });
 
-describe("8. what Pi scheduled on is Pi's own value, not what was declared", () => {
-	it("a models.json value of 300 on top of a declared 3600, an answer that wrote the hour: stop", () => {
+describe("8. what Pi scheduled on is read from the model the request was sent with", () => {
+	it("a models.json value of 300 on top of a declared 3600, an answer that wrote the hour: stop", async () => {
 		const pi = piWith({ [OPUS]: [login(5)] });
 		pi.request(OPUS, { short: 300, long: 3600 });
-		pi.answer(LOGIN, { hour: 1000 });
-		expect(pi.decide(OPUS, { short: 300, long: 3600 })).toEqual(STOP);
+		await pi.answer(LOGIN, { hour: 1000 });
+		expect(pi.decide()).toEqual(STOP);
 		pi.request();
-		pi.answer(LOGIN, { hour: 1000 });
+		await pi.answer(LOGIN, { hour: 1000 });
 		expect(pi.decide()).toBeUndefined();
 	});
 });
@@ -569,7 +632,7 @@ describe("9. only providers.dev's values (section 4.8)", () => {
 	const fableLogin = () => row({ kind: "oauth", priority: 5, seed: "fable", entry: LOGIN_FABLE, adds: HOUR });
 	const summaryOf = (data: ReturnType<typeof published>) => data.summaries.find((one) => one.ref === LOGIN_FABLE)!;
 
-	it("the 1h option through this client says 3300: 3300 declared, and an answer that wrote the hour is not stopped", () => {
+	it("the 1h option through this client says 3300: 3300 declared, and an answer that wrote the hour is not stopped", async () => {
 		const data = published();
 		expect(declaredLifetimes(data, forecastRoute(FABLE, [fableLogin()]), MESSAGES, AT)).toEqual({
 			short: 3300,
@@ -578,7 +641,7 @@ describe("9. only providers.dev's values (section 4.8)", () => {
 		const pi = piWith({ [FABLE]: [fableLogin()] }, { data });
 		expect(pi.declared(FABLE)).toEqual({ short: 3300, long: 3300 });
 		pi.request(FABLE);
-		pi.answer(marker("fable"), { hour: 1000 }, { id: FABLE });
+		await pi.answer(marker("fable"), { hour: 1000 });
 		expect(pi.decide(FABLE)).toBeUndefined();
 	});
 
@@ -645,29 +708,45 @@ describe("10. a model on the Codex-format transport declares nothing (D1)", () =
 });
 
 describe("11. a change of state: the login on usage credits, and back (section 4.10)", () => {
-	it("a whole 5-minute write on a row that adds 1h: stop, the 5m value, the list read once; a whole 1-hour write: back", () => {
+	it("a whole 5-minute write on a row that adds 1h: stop, the 5m value, the list read once; the current row decides after", async () => {
 		const pi = piWith({ [OPUS]: [login(5)] });
 		pi.request();
-		pi.answer(LOGIN, { five: 1000 });
+		await pi.answer(LOGIN, { five: 1000 });
 		expect(pi.decide()).toEqual(STOP);
 		expect(pi.declared()).toEqual({ short: 300, long: 3600 });
 		expect(pi.listReads()).toBe(1);
+		// The list still says the hour: the current row (3600) is not what Pi timed this request on (300). Stop.
 		pi.request();
-		pi.answer(LOGIN, { five: 1000 });
+		await pi.answer(LOGIN, { five: 1000 });
 		expect(pi.listReads()).toBe(1);
-		expect(pi.decide()).toBeUndefined();
-		pi.request();
-		pi.answer(LOGIN, { hour: 1000 });
-		expect(pi.declared()).toEqual({ short: 3600, long: 3600 });
 		expect(pi.decide()).toEqual(STOP);
+		// The list now says it adds nothing there: the row and the report agree on 300.
+		pi.listRead(OPUS, [login(5, "login", LOGIN_OPUS, {})]);
+		pi.request();
+		await pi.answer(LOGIN, { five: 1000 });
+		expect(pi.decide()).toBeUndefined();
+		// Back within the plan: a whole 1-hour write contradicts the row, so stop, and the hour is declared.
+		pi.request();
+		await pi.answer(LOGIN, { hour: 1000 });
+		expect(pi.decide()).toEqual(STOP);
+		expect(pi.declared()).toEqual({ short: 3600, long: 3600 });
 	});
-	it("with Pi's usage alone (no split), the first is not told and takes the row", () => {
+	it("with Pi's usage alone (no split), the write is not told and the row decides", async () => {
 		const pi = piWith({ [OPUS]: [login(5)] });
 		pi.request();
-		pi.answer(LOGIN, { five: 1000 }, { raw: false });
+		await pi.answer(LOGIN, { five: 1000, raw: false });
 		expect(pi.declared()).toEqual({ short: 3600, long: 3600 });
 		expect(pi.listReads()).toBe(0);
 		expect(pi.decide()).toBeUndefined();
+	});
+	it("an earlier answer's report counts for nothing once the list changed", async () => {
+		const pi = piWith({ [OPUS]: [login(5, "login", LOGIN_OPUS, {})] });
+		pi.request();
+		await pi.answer(LOGIN, { five: 1000 });
+		expect(pi.declared()).toEqual({ short: 300, long: 3600 });
+		pi.listRead(OPUS, [login(5)]);
+		// The reloaded list adds the hour: the old 5-minute report no longer sets the short tier; the row does.
+		expect(pi.declared()).toEqual({ short: 3600, long: 3600 });
 	});
 });
 
@@ -676,20 +755,20 @@ describe("12. virtual models (section 4.11)", () => {
 		expect(piWith({ [OPUS]: [login(5), key(1)] }).declared()).toEqual({ short: 3600, long: 3600 });
 	});
 
-	it("2: two logins at one priority, one entry and adds: declared; stopped until two answers running from one", () => {
+	it("2: two logins at one priority, one entry and adds: declared; stopped until two answers running from one", async () => {
 		const pi = piWith({ [OPUS]: [login(5, "a"), login(5, "b")] });
 		expect(pi.declared()).toEqual({ short: 3600, long: 3600 });
 		pi.request();
-		pi.answer(marker("a"), { hour: 100 });
+		await pi.answer(marker("a"), { hour: 100 });
 		expect(pi.decide()).toEqual(STOP);
 		pi.request();
-		pi.answer(marker("a"), { hour: 100 });
+		await pi.answer(marker("a"), { hour: 100 });
 		expect(pi.decide()).toBeUndefined();
 		pi.request();
-		pi.answer(marker("b"), { hour: 100 });
+		await pi.answer(marker("b"), { hour: 100 });
 		expect(pi.decide()).toEqual(STOP);
 		pi.request();
-		pi.answer(marker("b"), { hour: 100 });
+		await pi.answer(marker("b"), { hour: 100 });
 		expect(pi.decide()).toBeUndefined();
 	});
 
@@ -697,30 +776,38 @@ describe("12. virtual models (section 4.11)", () => {
 		expect(piWith({ [OPUS]: [login(5), key(5)] }).declared()).toEqual({ short: 300, long: 3600 });
 	});
 
-	it("4: expected null: nothing until an answer names its entry; then that entry on that row", () => {
+	it("4: expected null: nothing until an answer names its entry; then that entry on that row", async () => {
 		const pi = piWith({ [OPUS]: [login(5, "pool", null)] });
 		expect(pi.declared()).toBeUndefined();
 		pi.request();
-		pi.answer(marker("pool"), { hour: 100 }, { entry: LOGIN_OPUS });
+		await pi.answer(marker("pool"), { hour: 100, entry: LOGIN_OPUS });
 		expect(pi.declared()).toEqual({ short: 3600, long: 3600 });
 	});
 
-	it("5: a fallback's answer and the return each stop one wait, then declare right", () => {
+	it("5: a fallback's answer and the return each stop one wait, then declare right", async () => {
 		const pi = piWith({ [OPUS]: [login(5), key(1)] });
 		pi.request();
-		pi.answer(KEY, { five: 1000 });
+		await pi.answer(KEY, { five: 1000 });
 		expect(pi.decide()).toEqual(STOP);
 		expect(pi.declared()).toEqual({ short: 300, long: 3600 });
 		pi.request();
-		pi.answer(KEY, { five: 1000 });
+		await pi.answer(KEY, { five: 1000 });
 		expect(pi.decide()).toBeUndefined();
 		pi.request();
-		pi.answer(LOGIN, { hour: 1000 });
+		await pi.answer(LOGIN, { hour: 1000 });
 		expect(pi.decide()).toEqual(STOP);
 		expect(pi.declared()).toEqual({ short: 3600, long: 3600 });
 		pi.request();
-		pi.answer(LOGIN, { hour: 1000 });
+		await pi.answer(LOGIN, { hour: 1000 });
 		expect(pi.decide()).toBeUndefined();
+	});
+
+	it("an answer that names its account and no entry: nothing declared, and stop (the row's expected entry is not used)", async () => {
+		const pi = piWith({ [OPUS]: [login(5)] });
+		pi.request();
+		await pi.answer(LOGIN, { hour: 1000, entry: false });
+		expect(pi.declared()).toBeUndefined();
+		expect(pi.decide()).toEqual(STOP);
 	});
 
 	it("an answer's row for the guard: unknown on adds null and on the Codex transport", () => {

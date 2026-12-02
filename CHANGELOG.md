@@ -33,14 +33,23 @@ have, and an answer that names none; a server without Provimux's contract 2 (pla
 login, Devin, Muse, OpenRouter, a Claude name Pi's catalog lacks, or one whose fallback names no entry), where a
 refresh is not measured yet.
 
-No refresh goes out on a lifetime known to be wrong. pi-provimux stops a refresh when the last answer's own lifetime
-is unknown, or is not the one Pi timed the run on. A refresh that wrote more than a tenth of its prompt again stops
+**No refresh goes out without proof.** pi-provimux lets Pi refresh only where the request that started the run ended
+without an error, its answer named its account and its entry itself, that account is in the server's current list,
+the lifetime Pi timed the request on (as it was sent) is the one that account's row gives now, the answer's own report
+of its write does not say otherwise, and no refresh of the run so far was answered by another account, failed, or wrote
+more than a tenth of its prompt again. Anything else stops warming for that run: a wait without a refresh, never a paid
+request. So a refresh that fails over to a fallback costs that one write, and then no more; and when an account goes on
+usage credits, its waits get no refresh until the server's list says so. A refresh that wrote again also stops
 refreshes on that account until an answer reports its own cache write. pi-provimux never sends a refresh Pi would not.
 
+**Started offline,** Pi shows the lifetime saved with the model list, but every refresh is stopped: pi-provimux reads
+no list of the server's accounts then. Start Pi online for the refreshes.
+
 **Needs** Pi 1.6.0 or later and, for the accounts, Provimux 8.1.8-pmx.4. With
-[pi-cache-keeper](https://github.com/ngvoicu/pi-cache-keeper), **version 0.12.0 or later**: up to 0.11.5 it wrote
-300 s into `models.json` for these models, on top of pi-provimux's value. With such a keeper every refresh on them is
-stopped: nothing is spent, and nothing is protected, until you update it.
+[pi-cache-keeper](https://github.com/ngvoicu/pi-cache-keeper), **version 0.12.1 or later**: up to 0.11.5 it wrote
+300 s into `models.json` for these models, on top of pi-provimux's value (with such a keeper every refresh on them is
+stopped: nothing is spent, and nothing is protected). 0.12.0 still sends its own refresh and summary where what the
+server adds is unknown, and pi-provimux cannot stop another extension's request. Update it.
 
 `scripts/warm-records.py` counts Pi's cache refreshes in your own session files and prints numbers only (README,
 [Cache refreshes during a long wait](README.md#cache-refreshes-during-a-long-wait)).

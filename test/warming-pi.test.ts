@@ -1,0 +1,460 @@
+/**
+ * The guard through Pi's own runner: a real Pi session with this extension, a stand-in gateway answered in memory (no
+ * server, no model), and Pi's own cache warmer driven at the instants it schedules, its clock moved on to each. Each
+ * case counts the refreshes Pi sends (a request with `max_tokens: 1`). The six cases of the review of 106.0.1's first
+ * build, each of which sent paid refreshes it should not have, and the cases that must keep working.
+ */
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import {
+	createAgentSessionFromServices,
+	createAgentSessionRuntime,
+	createAgentSessionServices,
+	type ExtensionAPI,
+	SessionManager,
+	SettingsManager,
+} from "@earendil-works/pi-coding-agent";
+import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import providerExtension from "../extensions/index.ts";
+import type { Dataset } from "../extensions/reading.ts";
+import { providersDevAnswer } from "./providers-dev-fixture.ts";
+
+const ID = "claude-opus-5-5";
+const LOGIN_ENTRY = `claude-subscription/${ID}`;
+const KEY_ENTRY = `anthropic/${ID}`;
+const GATEWAY = "http://127.0.0.1:18567";
+const PROMPT = 275_000;
+const PUBLISHED = (await import("./fixtures/providers-dev-cache-entries.json", { with: { type: "json" } })).default
+	.dataset as unknown as Dataset;
+
+interface Row {
+	provider: string;
+	kind: string;
+	priority: number;
+	host?: string;
+	account: string;
+	expected: string;
+	answered: unknown[];
+	adds: Record<string, string> | null;
+}
+const account = (letter: string) => `a.${letter.repeat(20)}`;
+/** What one answer is: the account that answers, what it reports of its write, and how it ends. */
+interface Plan {
+	row: Row;
+	/** "hour" or "five": a whole write in that cache, with the split; "untold": a write with no split; "read": a read. */
+	report: "hour" | "five" | "untold" | "read";
+	/** The answer names no entry. */
+	noEntry?: boolean;
+	/** The answer ends with an error, after its usage. */
+	fail?: boolean;
+	/** The answer is held open after its usage until released. */
+	hold?: boolean;
+}
+
+let rows: Row[] = [];
+let next: Plan;
+let posts: Array<{ account: string; refresh: boolean; report: string }> = [];
+let release: (() => void) | undefined;
+let drift = 0;
+const realNow = Date.now.bind(Date);
+const realFetch = globalThis.fetch;
+
+function standIn(input: string | URL | Request, init?: RequestInit): Promise<Response> {
+	const url = new URL(input instanceof Request ? input.url : String(input));
+	if (url.hostname === "providers.dev")
+		return Promise.resolve(
+			providersDevAnswer(structuredClone(PUBLISHED) as never, url.href) ?? Response.json({}, { status: 404 }),
+		);
+	if (url.origin !== GATEWAY) return Promise.reject(new Error(`refused: ${url.href}`));
+	if (url.pathname === "/v1/models") {
+		if (url.searchParams.has("client_version"))
+			return Promise.resolve(Response.json({ models: [{ slug: ID, display_name: ID }] }));
+		return Promise.resolve(
+			Response.json({
+				object: "list",
+				contract: 2,
+				data: [{ id: ID, object: "model", created: 0, owned_by: "anthropic", accounts: structuredClone(rows) }],
+			}),
+		);
+	}
+	if (url.pathname !== "/v1/messages") return Promise.reject(new Error(`unexpected ${url.href}`));
+	const body = JSON.parse(String(init?.body ?? "{}"));
+	const plan = next;
+	const refresh = body.max_tokens === 1;
+	posts.push({ account: plan.row.account, refresh, report: plan.report });
+	const written = plan.report === "read" ? 0 : PROMPT;
+	const usage: Record<string, unknown> = {
+		input_tokens: 2,
+		cache_read_input_tokens: plan.report === "read" ? PROMPT : 0,
+		cache_creation_input_tokens: written,
+		output_tokens: 1,
+	};
+	if (plan.report === "hour" || plan.report === "five")
+		usage.cache_creation = {
+			ephemeral_1h_input_tokens: plan.report === "hour" ? written : 0,
+			ephemeral_5m_input_tokens: plan.report === "five" ? written : 0,
+		};
+	const frames: unknown[] = [
+		{
+			type: "message_start",
+			message: {
+				id: `msg_${posts.length}`,
+				type: "message",
+				role: "assistant",
+				model: ID,
+				content: [],
+				stop_reason: null,
+				usage,
+			},
+		},
+		...(plan.fail
+			? [{ type: "error", error: { type: "invalid_request_error", message: "stand-in: failed after usage" } }]
+			: [
+					{ type: "content_block_start", index: 0, content_block: { type: "text", text: "" } },
+					{ type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "ok" } },
+					{ type: "content_block_stop", index: 0 },
+					{ type: "message_delta", delta: { stop_reason: "end_turn" }, usage: { output_tokens: 1 } },
+					{ type: "message_stop" },
+				]),
+	];
+	const encode = (frame: unknown) =>
+		new TextEncoder().encode(`event: ${(frame as { type: string }).type}\ndata: ${JSON.stringify(frame)}\n\n`);
+	const stream = new ReadableStream({
+		start(controller) {
+			controller.enqueue(encode(frames[0]));
+			const finish = () => {
+				for (const frame of frames.slice(1)) controller.enqueue(encode(frame));
+				controller.close();
+			};
+			if (plan.hold) release = finish;
+			else finish();
+		},
+	});
+	return Promise.resolve(
+		new Response(stream, {
+			headers: {
+				"content-type": "text/event-stream",
+				"x-cpa-auth-kind": plan.row.kind,
+				"x-cpa-auth-provider": "claude",
+				"x-provimux-account": plan.row.account,
+				...(plan.noEntry ? {} : { "x-provimux-entry": plan.row.expected }),
+			},
+		}),
+	);
+}
+
+const dirs: string[] = [];
+beforeAll(() => {
+	Date.now = () => realNow() + drift;
+	globalThis.fetch = standIn as typeof fetch;
+});
+afterAll(() => {
+	Date.now = realNow;
+	globalThis.fetch = realFetch;
+	for (const dir of dirs) rmSync(dir, { recursive: true, force: true });
+});
+
+const pause = (ms = 5) => new Promise((resolve) => setTimeout(resolve, ms));
+async function until(what: string, ready: () => unknown) {
+	const deadline = realNow() + 10_000;
+	while (!ready()) {
+		if (realNow() > deadline) throw new Error(`timed out: ${what}`);
+		await pause();
+	}
+}
+
+/** A Pi session with this extension, against the stand-in gateway. */
+async function startPi(mode: "streaming" | "idle" = "streaming", declared = true) {
+	const root = mkdtempSync(join(tmpdir(), "pi-provimux-warming-"));
+	dirs.push(root);
+	const agentDir = join(root, "agent");
+	const cwd = join(root, "project");
+	mkdirSync(agentDir, { recursive: true });
+	mkdirSync(cwd, { recursive: true });
+	process.env.PI_CODING_AGENT_DIR = agentDir;
+	for (const name of [
+		"PROVIMUX_API_KEY",
+		"PROVIMUX_BASE_URL",
+		"PROVIMUX_PROVIDER_ID",
+		"PI_OFFLINE",
+		"PI_CACHE_RETENTION",
+	])
+		delete process.env[name];
+	writeFileSync(
+		join(agentDir, "provimux.json"),
+		JSON.stringify({ baseUrl: GATEWAY, apiKey: "sk-stand-in", apiKeyFor: GATEWAY, claudeMessages: true }),
+	);
+	let refreshList: ((args: string, ctx: unknown) => Promise<void>) | undefined;
+	const hooks: { turnStart?: (ctx: any) => Promise<void>; turnEnd?: () => Promise<void> } = {};
+	// The extension as Pi loads it, its /provimux-refresh kept to read the list again on demand.
+	const provider = (pi: ExtensionAPI) =>
+		providerExtension(
+			new Proxy(pi, {
+				get(target, key) {
+					if (key === "registerCommand")
+						return (name: string, options: { handler: (args: string, ctx: unknown) => Promise<void> }) => {
+							if (name === "provimux-refresh") refreshList = options.handler;
+							return target.registerCommand(name, options as never);
+						};
+					return (target as any)[key];
+				},
+			}),
+		);
+	const monitor = (pi: ExtensionAPI) => {
+		pi.on("turn_start", async (_event, ctx) => hooks.turnStart?.(ctx));
+		pi.on("turn_end", async () => hooks.turnEnd?.());
+	};
+	const settingsManager = SettingsManager.inMemory({ compaction: { enabled: false } });
+	settingsManager.setRetryEnabled(false);
+	settingsManager.setCacheWarmingMode(mode);
+	const services = await createAgentSessionServices({
+		cwd,
+		agentDir,
+		settingsManager,
+		resourceLoaderOptions: {
+			noExtensions: true,
+			noSkills: true,
+			noPromptTemplates: true,
+			noThemes: true,
+			noContextFiles: true,
+			extensionFactories: [provider, monitor],
+		},
+	});
+	const runtime = await createAgentSessionRuntime(
+		async (target) => {
+			const result = await createAgentSessionFromServices({ ...target, services, noTools: "all" });
+			return { ...result, services, diagnostics: services.diagnostics };
+		},
+		{ cwd, agentDir, sessionManager: SessionManager.inMemory(cwd) },
+	);
+	const session = runtime.session as any;
+	const ui = new Proxy({ theme: { fg: (_color: string, text: string) => text } } as any, {
+		get: (target, name) => (name in target ? target[name] : () => undefined),
+	});
+	await session.bindExtensions({ mode: "print", uiContext: ui, onError: (error: unknown) => console.error(error) });
+	const model = () => session.modelRuntime.getModel("provimux", ID);
+	await until("the models", () => model()?.api === "anthropic-messages" && (!declared || model()?.promptCache));
+	await session.setModel(model());
+	session.setThinkingLevel("off");
+	const warmer = () => session._cacheWarmer;
+	/** Pi's warmer reaches its next refresh: the clock is moved on to it, and Pi decides and sends (or not). */
+	const due = async () => {
+		const run = warmer().run;
+		if (!run) return false;
+		clearTimeout(run.timer);
+		drift += run.nextWarmAt - Date.now();
+		await warmer().refresh(run);
+		return true;
+	};
+	/** Every refresh Pi sends for the current run, each answered as `answer` says; how many it sent. */
+	const warmAll = async (answer: (index: number) => Plan) => {
+		const before = posts.filter((post) => post.refresh).length;
+		let index = 0;
+		for (;;) {
+			next = answer(index++);
+			if (!(await due())) break;
+			if (index > 20) throw new Error("more than 20 refreshes");
+		}
+		return posts.filter((post) => post.refresh).length - before;
+	};
+	/** One turn answered as `plan` says; `atEnd` runs at the turn's end, while Pi's run is still going. */
+	const turn = async (plan: Plan, atEnd?: () => Promise<void>) => {
+		next = plan;
+		hooks.turnEnd = atEnd;
+		await session.prompt(`turn ${posts.length}`);
+		hooks.turnEnd = undefined;
+	};
+	return {
+		session,
+		model,
+		warmer,
+		due,
+		warmAll,
+		turn,
+		hooks,
+		refreshList: async () => {
+			await refreshList!("", { ui, hasUI: false, model: session.model });
+			await pause(20);
+		},
+		dispose: () => runtime.dispose(),
+	};
+}
+
+const HOUR = { "cache.retention": "1h" };
+const rowsOf = () => {
+	const l: Row = {
+		provider: "claude",
+		kind: "oauth",
+		priority: 9,
+		account: account("l"),
+		expected: LOGIN_ENTRY,
+		answered: [],
+		adds: HOUR,
+	};
+	const k: Row = {
+		provider: "claude",
+		kind: "apikey",
+		priority: 1,
+		host: "api.anthropic.com",
+		account: account("k"),
+		expected: KEY_ENTRY,
+		answered: [],
+		adds: {},
+	};
+	const b: Row = { ...k, priority: 0, account: account("b") };
+	const c: Row = { ...k, priority: 0, account: account("c") };
+	return { l, k, b, c };
+};
+let pi: Awaited<ReturnType<typeof startPi>> | undefined;
+afterEach(async () => {
+	release?.();
+	release = undefined;
+	await pi?.dispose();
+	pi = undefined;
+	posts = [];
+});
+
+describe("what must keep working, through Pi's runner", () => {
+	it("the ordinary login: one refresh, 54 minutes after the request; the cache it renews outlasts minute 59", async () => {
+		const { l, k } = rowsOf();
+		rows = [l, k];
+		pi = await startPi();
+		expect(pi.model().promptCache).toEqual({ short: 3600, long: 3600 });
+		let sent = 0;
+		let dueAfter = 0;
+		await pi.turn({ row: l, report: "hour" }, async () => {
+			const run = pi!.warmer().run;
+			dueAfter = run.nextWarmAt - run.startedAt;
+			sent = await pi!.warmAll(() => ({ row: l, report: "read" }));
+		});
+		expect(dueAfter).toBe(3_240_000);
+		expect(sent).toBe(1);
+		// Renewed at minute 54 for an hour: a request at minute 59 reads the cache.
+		expect(3_240_000 + 3_600_000).toBeGreaterThan(59 * 60_000);
+	});
+
+	it("the tied login and key: the first answer is not warmed", async () => {
+		const { l, k } = rowsOf();
+		rows = [l, { ...k, priority: 9 }];
+		pi = await startPi();
+		let sent = -1;
+		await pi.turn({ row: l, report: "hour" }, async () => {
+			sent = await pi!.warmAll(() => ({ row: l, report: "read" }));
+		});
+		expect(sent).toBe(0);
+	});
+
+	it("adds: null: nothing declared, Pi sends nothing", async () => {
+		const { l } = rowsOf();
+		rows = [{ ...l, adds: null }];
+		pi = await startPi("streaming", false);
+		await pause(50);
+		expect(pi.model().promptCache).toBeUndefined();
+		let sent = -1;
+		await pi.turn({ row: rows[0]!, report: "hour" }, async () => {
+			expect(pi!.warmer().run).toBeUndefined();
+			sent = await pi!.warmAll(() => ({ row: l, report: "read" }));
+		});
+		expect(sent).toBe(0);
+	});
+});
+
+describe("the review's six cases: each ends with no paid refresh beyond the one named", () => {
+	it("1. a refresh that fails over: the fallback's one write, then stop (before: 13 writes of 275k)", async () => {
+		const { l, k, b, c } = rowsOf();
+		rows = [l, k, b, c];
+		pi = await startPi();
+		await pi.turn({ row: k, report: "five" });
+		let sent = -1;
+		await pi.turn({ row: k, report: "five" }, async () => {
+			sent = await pi!.warmAll((index) => ({ row: index % 2 ? c : b, report: "five" }));
+		});
+		expect(sent).toBe(1);
+		expect(posts.filter((post) => post.refresh && post.report !== "read")).toHaveLength(1);
+	});
+
+	it("2. a stale 5-minute report: the reloaded list adds the hour, the next write has no split: the current row decides, one refresh (before: 13)", async () => {
+		const { l } = rowsOf();
+		rows = [{ ...l, adds: {} }];
+		pi = await startPi();
+		await pi.turn({ row: rows[0]!, report: "five" });
+		rows = [l];
+		await pi.refreshList();
+		// The old answer's 5-minute report counts for nothing on the new list: the row's hour is declared.
+		expect(pi.model().promptCache).toEqual({ short: 3600, long: 3600 });
+		let sent = -1;
+		let ttl = 0;
+		await pi.turn({ row: l, report: "untold" }, async () => {
+			ttl = pi!.warmer().run.ttlMs;
+			sent = await pi!.warmAll(() => ({ row: l, report: "read" }));
+		});
+		expect(ttl).toBe(3_600_000);
+		expect(sent).toBe(1);
+	});
+
+	it("3. a list reload between turn_start and the request's dispatch: the value as sent counts: none (before: 13)", async () => {
+		const { l, k } = rowsOf();
+		rows = [l, k];
+		pi = await startPi();
+		pi.hooks.turnStart = async () => {
+			pi!.hooks.turnStart = undefined;
+			rows = [l, { ...k, priority: 11 }];
+			await pi!.refreshList();
+			rows = [l, k];
+		};
+		let sent = -1;
+		await pi.turn({ row: l, report: "hour" }, async () => {
+			expect(pi!.warmer().run.ttlMs).toBe(300_000);
+			sent = await pi!.warmAll(() => ({ row: l, report: "read" }));
+		});
+		expect(sent).toBe(0);
+	});
+
+	it("4. overlapping streams: a held key answer, a side request reporting the hour: none (before: a rewrite at minute 54)", async () => {
+		const { l, k } = rowsOf();
+		rows = [l, k];
+		pi = await startPi();
+		const before = posts.length;
+		next = { row: k, report: "five", hold: true };
+		let sent = -1;
+		pi.hooks.turnEnd = async () => {
+			sent = await pi!.warmAll(() => ({ row: k, report: "five" }));
+		};
+		const foreground = pi.session.prompt("held");
+		await until("the held answer", () => posts.length > before && release);
+		const held = release!;
+		release = undefined;
+		const run = pi.warmer().run;
+		next = { row: l, report: "hour" };
+		const side = await pi.session.modelRuntime.streamSimple(run.model, run.context, run.options).result();
+		expect(side.usage.cacheWrite1h).toBe(PROMPT);
+		held();
+		await foreground;
+		expect(sent).toBe(0);
+	});
+
+	it("5. a listed account answers without naming an entry: none (before: one replay on the row's expected entry)", async () => {
+		const { l } = rowsOf();
+		rows = [l];
+		pi = await startPi();
+		let sent = -1;
+		await pi.turn({ row: l, report: "hour", noEntry: true }, async () => {
+			sent = await pi!.warmAll(() => ({ row: l, report: "read" }));
+		});
+		expect(sent).toBe(0);
+		expect(pi.model().promptCache).toBeUndefined();
+	});
+
+	it("6. a failed response from an unlisted account after streamed usage: no warming for it (before: a replay on the key's values)", async () => {
+		const { l, k } = rowsOf();
+		rows = [l, k];
+		pi = await startPi("idle");
+		await pi.turn({ row: k, report: "five" });
+		next = { row: { ...l, account: account("z") }, report: "hour", fail: true };
+		await pi.session.prompt("fails after its usage");
+		expect(pi.session.messages.at(-1)?.stopReason).toBe("error");
+		const sent = await pi.warmAll(() => ({ row: l, report: "read" }));
+		expect(sent).toBe(0);
+	});
+});

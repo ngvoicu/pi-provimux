@@ -288,14 +288,6 @@ function statements(): WeakMap<object, Statement> {
 }
 
 /**
- * What the attempt a stream event opens said answered it, without taking it off the event: Pi's cache refreshes are
- * told here too, and they bring no message. Undefined for any other event.
- */
-export function statementOfEvent(data: unknown): Statement | undefined {
-	return isRecord(data) ? statements().get(data) : undefined;
-}
-
-/**
  * Where a message carries what its answer said: an own property under a symbol shared by every copy of this module,
  * set on the message pi's agent loop takes from the request's stream and hands to `message_end`. Only the session's
  * own turns get there, never pi's cache warmer or another extension's request. An own enumerable property: a shallow
@@ -325,6 +317,26 @@ function keepWithMessage(stream: unknown, said: (message: Record<string, unknown
 		);
 	} catch {
 		// A stream without a result to wait for: nothing to keep.
+	}
+}
+
+/** Settles a request's record when its stream ends, and keeps the record with the message it ends with (`requestOf`). */
+function keepRequest(stream: unknown, request: SentRequest, settle: (result: unknown) => void): void {
+	const result = (stream as { result?: unknown } | null | undefined)?.result;
+	if (typeof result !== "function") {
+		settle(undefined);
+		return;
+	}
+	try {
+		Promise.resolve((result as () => unknown).call(stream)).then(
+			(message) => {
+				if (isRecord(message)) (message as Record<symbol, unknown>)[REQUEST] = request;
+				settle(message);
+			},
+			() => settle(undefined),
+		);
+	} catch {
+		settle(undefined);
 	}
 }
 
@@ -495,6 +507,101 @@ interface ClaudeScope {
 	wrap?: Wrap;
 }
 
+/**
+ * One request to this provider's models through one of pi-ai's own implementations, as it was sent and as it was
+ * answered: everything here is that request's own, never another's of the same model.
+ */
+export interface SentRequest {
+	provider: string;
+	/** The model object the request was sent with (its `promptCache` is what Pi timed it on), and its options. */
+	model: { provider: string; id?: string; api?: string; compat?: unknown; promptCache?: unknown };
+	options: { cacheRetention?: unknown; env?: unknown; maxTokens?: unknown; disableContinuation?: unknown } | undefined;
+	/** What the response that answered said, from its own headers (the last attempt's); none heard: undefined. */
+	account?: string;
+	/** Its providers.dev entry, decoded; written in a form that cannot be read: null; none: undefined. */
+	entry?: string | null;
+	/** The answering attempt's stream events that carry usage (Anthropic's `message_start`, `message_delta`; OpenAI's `response.completed`). */
+	usageEvents: unknown[];
+	/** Settled once its stream ends: its message's stop reason and usage; a stream that never ended: undefined. */
+	settled?: { stopReason: unknown; usage: unknown };
+	/** Resolves once settled (or failed to). */
+	done: Promise<void>;
+}
+
+const REQUEST = Symbol.for("pi-provimux.request");
+const OBSERVERS_KEY = Symbol.for("pi-provimux.request-observers.v1");
+
+/** Every observer of sent requests in the process, shared by every copy of this module. */
+function observers(): Set<{ providerId: string; observe: (request: SentRequest) => void }> {
+	const global = globalThis as {
+		[OBSERVERS_KEY]?: Set<{ providerId: string; observe: (request: SentRequest) => void }>;
+	};
+	global[OBSERVERS_KEY] ??= new Set();
+	return global[OBSERVERS_KEY];
+}
+
+/** Hears each request to this provider's models sent through pi-ai's own implementations, at dispatch. */
+export function observeRequests(providerId: string, observe: (request: SentRequest) => void): () => void {
+	const entry = { providerId, observe };
+	observers().add(entry);
+	return () => observers().delete(entry);
+}
+
+/** The request a message came from, where it came from one of this provider's requests (`observeRequests`). */
+export function requestOf(message: unknown): SentRequest | undefined {
+	if (!isRecord(message)) return undefined;
+	const request = (message as Record<symbol, unknown>)[REQUEST];
+	return isRecord(request) ? (request as unknown as SentRequest) : undefined;
+}
+
+const USAGE_EVENTS = new Set(["message_start", "message_delta", "response.completed"]);
+
+/**
+ * The request's own record, with options that fill it: each response's headers start a new attempt (a retry is
+ * answered by the last), and its stream events that carry usage are kept with it. The callbacks given are called as
+ * they were.
+ */
+function recorded<O>(
+	model: SentRequest["model"],
+	options: O,
+): { request: SentRequest; options: O; settle: (result: unknown) => void } {
+	let finish = () => {};
+	const request: SentRequest = {
+		provider: model.provider,
+		model,
+		options: options as SentRequest["options"],
+		usageEvents: [],
+		done: new Promise<void>((resolve) => {
+			finish = resolve;
+		}),
+	};
+	const given = (options ?? {}) as AnswerCallbacks<never>;
+	const wrapped = {
+		...(options ?? {}),
+		onResponse: (response: { status: number; headers: Record<string, string> }, m: never) => {
+			const headers = response.headers ?? {};
+			const header = (wanted: string) =>
+				Object.entries(headers).find(([name]) => name.toLowerCase() === wanted)?.[1];
+			const account = header(ACCOUNT_HEADER)?.trim();
+			const entry = header(ENTRY_HEADER)?.trim();
+			request.account = account ? account : undefined;
+			request.entry = entry ? (decodeWireValue(entry) ?? null) : undefined;
+			request.usageEvents = [];
+			return given.onResponse?.(response, m);
+		},
+		onProviderStreamEvent: (data: unknown, m: never) => {
+			if (isRecord(data) && typeof data.type === "string" && USAGE_EVENTS.has(data.type))
+				request.usageEvents.push(data);
+			return given.onProviderStreamEvent?.(data, m);
+		},
+	} as O;
+	const settle = (result: unknown) => {
+		if (isRecord(result)) request.settled = { stopReason: result.stopReason, usage: result.usage };
+		finish();
+	};
+	return { request, options: wrapped, settle };
+}
+
 /** Puts back what was there before, where the wrapper is still in place (a later wrapper of another is kept). */
 function unwrap(wrap: Wrap): void {
 	for (const method of ["stream", "streamSimple"] as const) {
@@ -539,8 +646,19 @@ export function answeredClaudeMessages(
 			(model, context, options) => {
 				if (!scope.providers.has(model.provider)) return original(model, context, options);
 				const kept = keptOptions(options);
-				const result = original(model, context, kept.options);
+				// The request's own record, around what keptOptions does: it decides by the options as given.
+				const own = recorded(model as SentRequest["model"], kept.options);
+				for (const one of observers()) {
+					if (one.providerId !== model.provider) continue;
+					try {
+						one.observe(own.request);
+					} catch {
+						// An observer never stops a request.
+					}
+				}
+				const result = original(model, context, own.options);
 				keepWithMessage(result, kept.said);
+				keepRequest(result, own.request, own.settle);
 				return result;
 			};
 		const wrappers = { stream: wrap(originals.stream), streamSimple: wrap(originals.streamSimple) };
