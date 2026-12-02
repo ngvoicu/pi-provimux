@@ -271,6 +271,98 @@ describe("a one-shot run (pi -p) with a level the model lacks", () => {
 	});
 });
 
+describe("a one-shot run whose model is registered again while Pi starts: the level asked, or nothing", () => {
+	type Handler = (event: unknown, ctx: any) => unknown;
+	/** The guard over a fake Pi whose session level is `level`; `registered` is what the extension tells it. */
+	const setUp = (argv: string[], level: { now: string }) => {
+		const handlers = new Map<string, Handler>();
+		const reports: string[] = [];
+		const guard = registerThinkingLevelGuard(
+			{
+				on: (name: string, handler: Handler) => handlers.set(name, handler),
+				getThinkingLevel: () => level.now,
+			} as never,
+			"provimux",
+			argv,
+			(m) => reports.push(m),
+		);
+		let aborted = 0;
+		const request = (model: Model<Api>) =>
+			handlers.get("before_provider_request")?.(
+				{ type: "before_provider_request", payload: {} },
+				{
+					model,
+					abort: () => aborted++,
+				},
+			);
+		return {
+			reports,
+			guard,
+			aborted: () => aborted,
+			input: (model: Model<Api>, mode = "print") =>
+				handlers.get("input")?.({ type: "input", text: "hi" }, { mode, model }),
+			request,
+		};
+	};
+	const previousExitCode = process.exitCode;
+	afterEach(() => {
+		process.exitCode = previousExitCode;
+	});
+	const noLevels = () => ({ ...nemotron(), reasoning: false, thinkingLevelMap: undefined }) as unknown as Model<Api>;
+	const changed =
+		'[pi-provimux] provimux/nemotron-3-5-super was registered again while Pi was starting (its list was read again from your server), and the request would not carry the thinking level "high" asked with --thinking high. Nothing was sent: run the command again.';
+
+	it("the model gained the level before the first prompt, Pi's level was set without it: stopped, nothing sent", async () => {
+		// Pi set the session to off against the registration it started with; the model now has high.
+		const run = setUp(["-p", "--thinking", "high"], { now: "off" });
+		expect(await run.input(nemotron())).toEqual({ action: "handled" });
+		expect(process.exitCode).toBe(1);
+		expect(run.reports).toEqual([changed]);
+	});
+
+	it("the model lost the level after the first prompt: the request is stopped before it is sent", async () => {
+		const run = setUp(["-p", "--thinking", "high"], { now: "high" });
+		expect(await run.input(nemotron())).toEqual({ action: "continue" });
+		run.guard.registered([noLevels()]);
+		// Pi may build the request with the model it checked or the one registered since: stopped either way.
+		expect(run.request(nemotron())).toBeUndefined();
+		expect(run.aborted()).toBe(1);
+		expect(process.exitCode).toBe(1);
+		expect(run.reports).toEqual([changed]);
+	});
+
+	it("registered again with the same levels: the request goes, as asked", async () => {
+		const run = setUp(["-p", "--thinking", "high"], { now: "high" });
+		expect(await run.input(nemotron())).toEqual({ action: "continue" });
+		run.guard.registered([nemotron()]);
+		expect(run.request(nemotron())).toBeUndefined();
+		expect(run.aborted()).toBe(0);
+		expect(run.reports).toEqual([]);
+		expect(process.exitCode).toBe(previousExitCode);
+	});
+
+	it("Pi's level is no longer the one asked when the request goes: stopped", async () => {
+		const level = { now: "high" };
+		const run = setUp(["-p", "--thinking", "high"], level);
+		expect(await run.input(nemotron())).toEqual({ action: "continue" });
+		level.now = "medium";
+		run.request(nemotron());
+		expect(run.aborted()).toBe(1);
+	});
+
+	it("no level asked, or not a one-shot run: nothing is looked at", async () => {
+		const none = setUp(["-p", "hi"], { now: "off" });
+		none.guard.registered([noLevels()]);
+		expect(none.request(noLevels())).toBeUndefined();
+		expect(none.aborted()).toBe(0);
+		const tui = setUp(["--thinking", "high"], { now: "off" });
+		expect(await tui.input(nemotron(), "tui")).toEqual({ action: "continue" });
+		tui.guard.registered([noLevels()]);
+		expect(tui.request(noLevels())).toBeUndefined();
+		expect(tui.aborted()).toBe(0);
+	});
+});
+
 describe("withSupportedLevel", () => {
 	it("moves only a pi level the model lacks, the way pi does", () => {
 		const model = nemotron();

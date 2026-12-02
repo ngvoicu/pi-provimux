@@ -241,6 +241,20 @@ export function unsupportedLevelMessage(model: LevelModel, requested: RequestedL
 	);
 }
 
+/**
+ * Why a one-shot run is stopped when the model was registered again while Pi started (its list read again from the
+ * server) and the request would not carry the level asked: Pi set the session's level against the registration it
+ * started with, and keeps it when the model is replaced.
+ */
+export function changedRegistrationMessage(model: LevelModel, requested: RequestedLevel): string {
+	const name = model.provider && model.id ? `${model.provider}/${model.id}` : (model.id ?? "the model");
+	return (
+		`[pi-provimux] ${name} was registered again while Pi was starting (its list was read again from your server), ` +
+		`and the request would not carry the thinking level "${requested.level}" asked with ${requested.asked}. ` +
+		"Nothing was sent: run the command again."
+	);
+}
+
 /** The modes that run the prompts on the command line once and exit. */
 const ONE_SHOT_MODES = new Set(["print", "json"]);
 
@@ -251,9 +265,23 @@ export interface InputGuardContext {
 	sessionManager?: { getBranch(): ReadonlyArray<{ type?: string }> };
 }
 
+/** What the guard reads before a request goes out: the session's model now, and a way to stop the run. */
+export interface RequestGuardContext {
+	model?: LevelModel;
+	abort(): void;
+}
+
 interface InputGuardApi {
 	on(event: "input", handler: (event: unknown, ctx: InputGuardContext) => unknown): void;
 	on(event: "session_start", handler: (event: { reason?: string }, ctx: InputGuardContext) => unknown): void;
+	on(event: "before_provider_request", handler: (event: unknown, ctx: RequestGuardContext) => unknown): void;
+	/** The session's level: what Pi sends with the next request (`agent.state.thinkingLevel`). */
+	getThinkingLevel?(): string;
+}
+
+/** Told by the extension each time it registers its models again, so the guard knows what a request may be sent with. */
+export interface LevelGuard {
+	registered(models: readonly LevelModel[]): void;
 }
 
 /** Entries that make a session one pi continues (`buildSessionContext` has messages). */
@@ -272,6 +300,13 @@ async function loadPiResolvers(): Promise<PiResolvers> {
  * In a one-shot run, a level asked on the command line that this provider's model lacks is refused: the message goes
  * to stderr, the run exits with 1, and no prompt is sent. Interactive and RPC sessions keep pi's own move.
  * What was asked is decided once, at the first prompt, against the session's models (`requestedThinkingLevel`).
+ *
+ * Pi sets the session's level once, against the model as registered when the session starts, and keeps it when this
+ * extension registers the model again (its list read again in the background). So a one-shot run sends the level
+ * asked, or nothing: at the first prompt the session's level must be the one asked; and before each request, the
+ * session's level must still be it, the model must still have it, and no registration since the first prompt may have
+ * lacked it (the request may be built with any of them). Otherwise the run stops before the request is sent
+ * (`changedRegistrationMessage`), exits with 1, and the next run reads the list saved meanwhile.
  */
 export function registerThinkingLevelGuard(
 	pi: InputGuardApi,
@@ -279,9 +314,12 @@ export function registerThinkingLevelGuard(
 	argv: readonly string[] = process.argv.slice(2),
 	report: (message: string) => void = (message) => console.error(message),
 	resolvers: () => Promise<PiResolvers> = loadPiResolvers,
-): void {
+): LevelGuard {
 	const line = readCommandLine(argv);
-	if (!mayAskLevel(line)) return;
+	if (!mayAskLevel(line)) return { registered: () => {} };
+	/** The level asked and the model it was checked for, once the first prompt passed; and whether a registration since lacked it. */
+	let checked: { requested: RequestedLevel; id: string } | undefined;
+	let lacking = false;
 	let start: SessionStart | undefined;
 	pi.on("session_start", (event, ctx) => {
 		if (start) return;
@@ -312,14 +350,49 @@ export function registerThinkingLevelGuard(
 			}
 		})().catch(() => undefined);
 		const requested = await requestedOnce;
-		if (!requested || supportedThinkingLevels(model).includes(requested.level)) return { action: "continue" };
+		if (!requested) return { action: "continue" };
+		const level = pi.getThinkingLevel?.();
+		const message = !supportedThinkingLevels(model).includes(requested.level)
+			? unsupportedLevelMessage(model, requested)
+			: level !== undefined && level !== requested.level
+				? changedRegistrationMessage(model, requested)
+				: undefined;
+		if (!message) {
+			if (model.id) checked ??= { requested, id: model.id };
+			return { action: "continue" };
+		}
 		if (!reported) {
 			reported = true;
-			report(unsupportedLevelMessage(model, requested));
+			report(message);
 		}
 		process.exitCode = 1;
 		return { action: "handled" };
 	});
+	pi.on("before_provider_request", (_event, ctx) => {
+		const model = ctx.model;
+		if (!checked || !model || model.provider !== providerId) return undefined;
+		const { requested } = checked;
+		const level = pi.getThinkingLevel?.();
+		const carries =
+			!lacking &&
+			(level === undefined || level === requested.level) &&
+			supportedThinkingLevels(model).includes(requested.level);
+		if (carries) return undefined;
+		if (!reported) {
+			reported = true;
+			report(changedRegistrationMessage(model, requested));
+		}
+		process.exitCode = 1;
+		ctx.abort();
+		return undefined;
+	});
+	return {
+		registered: (models) => {
+			if (!checked) return;
+			const model = models.find((one) => one.id === checked?.id);
+			if (!model || !supportedThinkingLevels(model).includes(checked.requested.level)) lacking = true;
+		},
+	};
 }
 
 /**

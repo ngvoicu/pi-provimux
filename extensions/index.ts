@@ -1061,8 +1061,9 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 		load: (connection, options) => registerConfiguredProvider(connection, options),
 	});
 	registerTransientNetworkErrorRetry(pi, identity.providerId);
-	// `pi -p --thinking low` on a model without low is refused, not moved silently.
-	registerThinkingLevelGuard(pi, identity.providerId);
+	// `pi -p --thinking low` on a model without low is refused, not moved silently; nor is a request sent at another
+	// level because the models were registered again while Pi started.
+	const levelGuard = registerThinkingLevelGuard(pi, identity.providerId);
 	// A model whose window is unknown is compacted by no window, as Pi means it to be.
 	registerUnknownWindowGuard(pi, identity.providerId);
 	// Each answer that names its entry is counted at that entry's price, its cache writes at the lifetime written.
@@ -1104,7 +1105,9 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 		models: [],
 	};
 	const registerDeclared = (): void => {
-		registerProvider(pi, { ...lastRegistration, models: lifetimes.declare(lastRegistration.models) });
+		const models = lifetimes.declare(lastRegistration.models);
+		registerProvider(pi, { ...lastRegistration, models });
+		levelGuard.registered(models);
 	};
 	/** Whether a registered model's declaration is no longer what this process knows. */
 	const declarationsChanged = (): boolean => {
