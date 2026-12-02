@@ -860,6 +860,9 @@ describe("unknown limits, in pi's CLI", { timeout: 120_000 }, () => {
 	});
 
 	it("a prompt sends no output limit, on a model with known limits it sends its own", async () => {
+		// Each run starts without a saved list: with one, Pi starts on the saved list and reloads in the background,
+		// and `-p` can send before that reload lands (it did on Linux), so the request would follow the previous list.
+		rmSync(join(agentDir, "provimux-models.json"), { force: true });
 		plainList = true;
 		const unknown = await pi(["--no-session", "--model", CLAUDE, "-p", "say hi"]);
 		expect(unknown.code, said(unknown)).toBe(0);
@@ -869,6 +872,7 @@ describe("unknown limits, in pi's CLI", { timeout: 120_000 }, () => {
 			[expect.stringMatching(/\/responses$/), "claude-opus-5-5", undefined],
 		]);
 		plainList = false;
+		rmSync(join(agentDir, "provimux-models.json"), { force: true });
 		const named = await pi(["--no-session", "--model", CLAUDE, "-p", "say hi"]);
 		expect(named.code, said(named)).toBe(0);
 		expect(named.requests.map((r) => [r.path, r.limit])).toEqual([
