@@ -515,7 +515,15 @@ export interface SentRequest {
 	provider: string;
 	/** The model object the request was sent with (its `promptCache` is what Pi timed it on), and its options. */
 	model: { provider: string; id?: string; api?: string; compat?: unknown; promptCache?: unknown };
-	options: { cacheRetention?: unknown; env?: unknown; maxTokens?: unknown; disableContinuation?: unknown } | undefined;
+	options:
+		| {
+				cacheRetention?: unknown;
+				env?: unknown;
+				maxTokens?: unknown;
+				disableContinuation?: unknown;
+				sessionId?: unknown;
+		  }
+		| undefined;
 	/** What the response that answered said, from its own headers (the last attempt's); none heard: undefined. */
 	account?: string;
 	/** Its providers.dev entry, decoded; written in a form that cannot be read: null; none: undefined. */
@@ -531,18 +539,31 @@ export interface SentRequest {
 const REQUEST = Symbol.for("pi-provimux.request");
 const OBSERVERS_KEY = Symbol.for("pi-provimux.request-observers.v1");
 
+interface Observer {
+	providerId: string;
+	/** The Pi session the observer belongs to; undefined: not known yet, and it hears nothing. */
+	sessionId: () => string | undefined;
+	observe: (request: SentRequest) => void;
+}
+
 /** Every observer of sent requests in the process, shared by every copy of this module. */
-function observers(): Set<{ providerId: string; observe: (request: SentRequest) => void }> {
-	const global = globalThis as {
-		[OBSERVERS_KEY]?: Set<{ providerId: string; observe: (request: SentRequest) => void }>;
-	};
+function observers(): Set<Observer> {
+	const global = globalThis as { [OBSERVERS_KEY]?: Set<Observer> };
 	global[OBSERVERS_KEY] ??= new Set();
 	return global[OBSERVERS_KEY];
 }
 
-/** Hears each request to this provider's models sent through pi-ai's own implementations, at dispatch. */
-export function observeRequests(providerId: string, observe: (request: SentRequest) => void): () => void {
-	const entry = { providerId, observe };
+/**
+ * Hears each request to this provider's models sent through pi-ai's own implementations, at dispatch, by the Pi
+ * session `sessionId` names (the request's `sessionId`, which Pi's turns and its refreshes carry): another session's
+ * requests in the same process, and a request that names no session, are never heard.
+ */
+export function observeRequests(
+	providerId: string,
+	sessionId: () => string | undefined,
+	observe: (request: SentRequest) => void,
+): () => void {
+	const entry: Observer = { providerId, sessionId, observe };
 	observers().add(entry);
 	return () => observers().delete(entry);
 }
@@ -648,8 +669,11 @@ export function answeredClaudeMessages(
 				const kept = keptOptions(options);
 				// The request's own record, around what keptOptions does: it decides by the options as given.
 				const own = recorded(model as SentRequest["model"], kept.options);
+				const sent = (options as { sessionId?: unknown } | undefined)?.sessionId;
 				for (const one of observers()) {
 					if (one.providerId !== model.provider) continue;
+					const session = one.sessionId();
+					if (typeof sent !== "string" || session === undefined || sent !== session) continue;
 					try {
 						one.observe(own.request);
 					} catch {

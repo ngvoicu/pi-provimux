@@ -207,8 +207,9 @@ export interface PiProviderModel {
 	route?: Extract<Route, { kind: "provimux" }>;
 	/**
 	 * The lifetime, in seconds, of the cache a request of each of Pi's tiers writes: what Pi schedules its refreshes on
-	 * (lifetimes.ts). providers.dev's for the accounts the gateway tries first, with what it adds there (D2, D3); absent
-	 * where unknown (D4), and on the Codex format (D1). After an answer, index.ts declares its account's.
+	 * (lifetimes.ts). providers.dev's for the cache lifetime the gateway adds on every account it tries first (D2, D3,
+	 * S1); absent where it adds none, where unknown (D4), and on the Codex format (D1). After an answer, index.ts
+	 * declares its account's.
 	 */
 	promptCache?: DeclaredLifetimes;
 }

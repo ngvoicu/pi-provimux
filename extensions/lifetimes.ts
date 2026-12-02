@@ -4,13 +4,14 @@
  * Pi refreshes a prompt cache during a long wait on the lifetime the model declares (`model.promptCache[retention]`,
  * pi-ai's `getPromptCacheTtlMs`) and sends nothing where none is declared. A gateway's model is answered by one of
  * several accounts, and what the cache gets is what that account's request carries: Pi's own value for the tier, or
- * what the gateway adds there (`adds`, R5). So the value declared is providers.dev's lifetime for that request on the
- * account that answers, read by the reader's one function (`read`), never a number of this file's own:
- * - before any answer, over the accounts the gateway tries first (those at the highest priority, R8 over them where
- *   there are several); a fallback is never part of the forecast;
- * - after an answer that names its account, that account's row alone.
- * Unknown declares nothing: a tier whose lifetime is unknown, 0 or none published is left out, and so Pi sends no
- * refresh on it. A model on the Codex-format transport declares nothing (a refresh there is not measured yet).
+ * what the gateway adds there (`adds`, R5). Only what the gateway adds is a lifetime nobody else can know, so only there
+ * is one declared (S1): providers.dev's lifetime for what it adds, read by the reader's one function (`read`), never a
+ * number of this file's own:
+ * - before any answer, where every account the gateway tries first (the highest priority) adds the same lifetime; a
+ *   fallback is never part of the forecast;
+ * - after an answer that names its account and entry, that account's row alone.
+ * Everything else declares nothing, and so Pi sends no refresh: an account that adds nothing or adds what is unknown,
+ * a lifetime unknown, 0 or none published, and the Codex-format transport (a refresh there is not measured yet).
  *
  * Pure: no side effect, no file, no request.
  */
@@ -75,7 +76,22 @@ export function tierLifetime(
 	return known(read(data, route, { input_tokens: 0, lifetime, service_tier: null, at }).lifetime_s);
 }
 
-/** The lifetimes of a route (D2): the reader's lifetime_s for each tier's request, with the route's adds. */
+/**
+ * The cache lifetime the gateway adds on every account of a route, alike (`adds["cache.retention"]`, a value of the
+ * entry's control such as "1h"); null where one account adds none, what it adds is unknown, or they differ.
+ */
+export function addedRetention(route: Route): string | null {
+	if (route.kind !== "provimux" || route.accounts.length === 0) return null;
+	const values = route.accounts.map((account) => account.adds?.["cache.retention"]);
+	const [first] = values;
+	return typeof first === "string" && values.every((value) => value === first) ? first : null;
+}
+
+/**
+ * The lifetimes of a route (D2): the reader's lifetime_s for each tier's request, with the route's adds. Through the
+ * gateway, only where it adds a cache lifetime on every account of the route, alike (`addedRetention`): that is the
+ * one lifetime nobody but the gateway can know. Any other gateway route declares nothing, so Pi sends no refresh.
+ */
 export function declaredLifetimes(
 	data: Dataset,
 	route: Route,
@@ -83,6 +99,7 @@ export function declaredLifetimes(
 	at: string,
 ): DeclaredLifetimes {
 	const declared: DeclaredLifetimes = {};
+	if (route.kind === "provimux" && addedRetention(route) === null) return declared;
 	for (const tier of TIERS) {
 		const seconds = tierLifetime(data, route, model, tier, at);
 		if (seconds !== null) declared[tier] = seconds;

@@ -1,25 +1,24 @@
 /**
- * What each answer says of the cache it wrote, the declaration it brings, and the guard on Pi's cache warmer.
+ * The declaration that follows each answer, and the guard on Pi's cache warmer.
  *
  * Pi reads a model's lifetime once, when a real request starts, and refreshes on it for the whole run (pi-coding-agent
- * `CacheWarmer`, 1.6.0 and 1.7.0). The lifetime declared before the answer is a forecast (lifetimes.ts); the answer
- * then names its account (`X-Provimux-Account`) and reports its write (Anthropic's `message_start` usage, read from
- * the provider's own stream event: `cache_creation.ephemeral_5m_input_tokens` and `ephemeral_1h_input_tokens`). So:
- * - **the declaration follows the answer** (D3): at its settlement the model declares the lifetime of that account's
- *   row alone, with what the answer told of its own write (R5's order), and is registered again where that differs;
- *   Pi takes the new model at once and schedules on it from the next real request;
- * - **the guard** (D5) answers Pi's `cache_warming_decision` with "stop" where the answer's own lifetime is unknown or
- *   is not the one Pi scheduled on (`getPromptCacheTtlMs`, read from Pi's model when the request started, so a value
- *   `models.json` puts on top is seen). It never says "warm": where it agrees, Pi's own decision stands;
- * - **the reverse case is bounded** (D6): a refresh that wrote more than a tenth of its prompt is evidence against the
- *   lifetime on that account: unknown there (nothing declared, every refresh stopped) until an answer from it reports
- *   its whole write in one cache.
+ * `CacheWarmer`, 1.6.0 and 1.7.0). Each request this provider sends on Pi's own adapters keeps its own record
+ * (upstreams.ts `observeRequests`): the model and options it was sent with, its own headers, its own write split, its
+ * own result. This session's guard reads only this session's records (S4).
+ * - **The declaration follows the answer** (D3): the row of the account it named, on the entry it named, declares
+ *   the lifetime the gateway adds there, and nothing where it adds none (S1, lifetimes.ts). The answer's own report can
+ *   only take it away.
+ * - **Before a refresh** (S2), the guard stops unless the run's own request proves the lifetime Pi timed it on
+ *   (`guard`).
+ * - **After a refresh** (S3), the refresh must prove it kept the cache (`refreshEnded`), or the run's warming ends and
+ *   its account is marked for the session.
  *
  * Every number of seconds is providers.dev's (lifetimes.ts, the reader); this file has none of its own.
  */
 import { type Api, getPromptCacheTtlMs, type Model } from "@earendil-works/pi-ai";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import {
+	addedRetention,
 	answeringRoute,
 	type CacheCompat,
 	type DeclaredLifetimes,
@@ -46,9 +45,6 @@ export interface RawSplit {
 	fiveMinutes?: number;
 	hour?: number;
 }
-
-/** A report that names the cache the whole write went to, or says it went to both. */
-const TOLD = new Set<WriteReport>(["hour", "five", "split"]);
 
 /**
  * What an answer reports of its cache write: from the provider's own split where the stream gave one (`raw`), else
@@ -124,9 +120,9 @@ export function answerLifetime(report: WriteReport, row: AnswerRow): number | nu
  * 3. the lifetime Pi scheduled on, from the model and tier of the request as it was sent, equals what the current row
  *    of that account declares for that tier (`scheduledMs`, `rowSeconds`);
  * 4. that answer's own write report does not contradict it (`reportSeconds`: undefined where it tells nothing);
- * 5. no refresh of the run was answered by another account, failed, or wrote more than a tenth of its prompt
- *    (`spoiled`);
- * and the account has no evidence against it (D6) and the conversation is shown to stay on it (`unsettled`).
+ * 5. every refresh of the run so far proved it kept the cache (S3), and none is still out (`spoiled`);
+ * and no refresh of this session marked the account (`against`), and the conversation is shown to stay on it
+ * (`unsettled`).
  * Where Pi itself stops, nothing; never "warm".
  */
 export function guard(o: {
@@ -158,11 +154,14 @@ export function guard(o: {
 
 const MS_PER_SECOND = 1000;
 
-/** Whether a refresh's usage is evidence against the lifetime (D6): it wrote more than a tenth of its prompt. */
-export function wroteAgain(usage: { input: number; cacheRead: number; cacheWrite: number }): boolean {
+/** Whether a refresh's usage shows it kept the cache: at least nine tenths of its prompt read from it. */
+export function keptCache(usage: { input: number; cacheRead: number; cacheWrite: number }): boolean {
 	const prompt = usage.input + usage.cacheRead + usage.cacheWrite;
-	return usage.cacheWrite > 0 && usage.cacheWrite * 10 > prompt;
+	return prompt > 0 && usage.cacheRead * 10 >= prompt * 9;
 }
+
+/** The cache an answer's whole write names, as a value of the control: "1h" or "5m"; none: undefined. */
+const NAMED: Partial<Record<WriteReport, string>> = { hour: "1h", five: "5m" };
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
 	typeof value === "object" && value !== null && !Array.isArray(value);
@@ -250,7 +249,7 @@ function stripUndefined(raw: RawSplit): RawSplit {
 const FAILED = new Set(["error", "aborted"]);
 const counted = (value: unknown): number => (typeof value === "number" && Number.isFinite(value) ? value : 0);
 
-/** Pi's usage of a settled request, as the report and D6 read it; OpenAI counts no write: its uncached input is one. */
+/** Pi's usage of a settled request. */
 function usageOf(request: SentRequest): {
 	input: number;
 	cacheRead: number;
@@ -261,7 +260,6 @@ function usageOf(request: SentRequest): {
 	const input = counted(usage.input);
 	const cacheRead = counted(usage.cacheRead);
 	const cacheWrite = counted(usage.cacheWrite);
-	if (request.model.api === "openai-responses") return { input: 0, cacheRead, cacheWrite: cacheWrite + input };
 	return {
 		input,
 		cacheRead,
@@ -295,8 +293,10 @@ interface Run {
 	/** The request whose answer ended last, with its model; undefined: not one of this provider's own adapters. */
 	request?: SentRequest;
 	modelId?: string;
-	/** A refresh of the run was answered by another account, failed, or wrote again: no more warming in it. */
+	/** A refresh of the run did not prove it kept the cache: no more warming in it. */
 	spoiled: boolean;
+	/** The run's refreshes sent and not ended yet. */
+	inFlight: number;
 }
 
 export interface CacheLifetimesOptions {
@@ -316,13 +316,13 @@ export class CacheLifetimes {
 	private answers = new Map<string, Answer>();
 	/** The accounts of the session's last two answers, by model (section 4.11). */
 	private recent = new Map<string, Array<string | undefined>>();
-	/** The accounts with evidence against their lifetime (D6). */
+	/** The accounts a refresh of this session did not prove (S3): nothing declared there, every refresh stopped. */
 	private against = new Set<string>();
 	/** The list reads an answer's report brought, once per model, account and report. */
 	private readFor = new Set<string>();
 	/** What Pi scheduled each request on, from the model and tier it was sent with. */
 	private sent = new WeakMap<SentRequest, { scheduledMs: number | undefined; tier: Tier | undefined }>();
-	private run: Run = { answering: false, spoiled: false };
+	private run: Run = { answering: false, spoiled: false, inFlight: 0 };
 
 	constructor(private readonly options: CacheLifetimesOptions) {}
 
@@ -342,10 +342,11 @@ export class CacheLifetimes {
 	}
 
 	/**
-	 * What a model declares: its forecast (as loaded) until an answer of it is settled; then the lifetimes of the account
-	 * that answer named, on the entry it named, with what that answer itself told of its write for the tier it was sent
-	 * with, while the list says what it said then. Nothing where the answer named no account or no entry, the list has
-	 * no row for it, or the account has evidence against it (D4, D6).
+	 * What a model declares: its forecast (as loaded) until an answer of it is settled; then what the row of the account
+	 * that answer named declares, on the entry it named (the lifetime the gateway adds there, `declaredLifetimes`).
+	 * That answer's own report can only take it away: a whole write in another cache, or split over two, declares
+	 * nothing while the list says what it said then. Nothing where the answer named no account or no entry, the list
+	 * has no row for it, or a refresh did not prove that account (D4, S3).
 	 */
 	declared(model: DeclaringModel): DeclaredLifetimes | undefined {
 		const answer = this.answers.get(model.id);
@@ -353,14 +354,11 @@ export class CacheLifetimes {
 		if (!answer.account || this.against.has(answer.account)) return undefined;
 		const found = this.route(model.id, answer.account, answer.entry);
 		if (!found) return undefined;
-		const at = this.at();
-		const declared = declaredLifetimes(found.data, found.route, model, at);
-		if (answer.tier && TOLD.has(answer.report) && answer.rows === this.rowsKey(model.id)) {
-			const seconds = answerLifetime(answer.report, answerRow(found.data, found.route, model, answer.tier, at));
-			if (seconds === null) delete declared[answer.tier];
-			else declared[answer.tier] = seconds;
-		}
-		return orNone(declared);
+		const added = addedRetention(found.route);
+		const named = NAMED[answer.report];
+		const otherwise = answer.report === "split" || (named !== undefined && named !== added);
+		if (otherwise && answer.rows === this.rowsKey(model.id)) return undefined;
+		return orNone(declaredLifetimes(found.data, found.route, model, this.at()));
 	}
 
 	/** Each model with its declaration (`promptCache`) as this process knows it now. */
@@ -380,17 +378,18 @@ export class CacheLifetimes {
 	/** A session starts: no run, and nothing yet shows a conversation stays on one account. */
 	sessionStarted(): void {
 		this.recent.clear();
-		this.run = { answering: false, spoiled: false };
+		this.against.clear();
+		this.run = { answering: false, spoiled: false, inFlight: 0 };
 	}
 
 	/** A turn of the session starts: its request is about to go out, and the run is its. */
 	turnStarted(): void {
-		this.run = { answering: true, spoiled: false };
+		this.run = { answering: true, spoiled: false, inFlight: 0 };
 	}
 
 	/**
-	 * A request of this provider leaves (`observeRequests`): what Pi timed it on is kept with it. A refresh of the
-	 * current run is watched; `onSpoiled` is told when it spoiled the run and changed what is known against an account.
+	 * A request of this session leaves (`observeRequests`): what Pi timed it on is kept with it. A refresh of the
+	 * current run is watched; `onAgainst` is told when it did not prove its account, newly (S3).
 	 */
 	observed(request: SentRequest, onAgainst?: () => void): void {
 		const model = request.model as Model<Api>;
@@ -404,20 +403,34 @@ export class CacheLifetimes {
 		this.sent.set(request, { scheduledMs, tier });
 		if (!isRefresh(request.options)) return;
 		const run = this.run;
+		run.inFlight++;
 		void request.done.then(() => {
+			run.inFlight--;
 			if (this.refreshEnded(run, request)) onAgainst?.();
 		});
 	}
 
-	/** A refresh ended: another account, a failure or a write again spoils its run (5); a write again is D6. */
+	/**
+	 * A refresh ended (S3). It proves it kept the cache only where it was answered by the run's account, named the run's
+	 * entry, ended without an error, and read at least nine tenths of its prompt from the cache. Anything else ends the
+	 * run's warming and marks the run's account for this session, until an answer from it reports a whole write in the
+	 * cache the gateway adds there. True where that account is newly marked.
+	 */
 	private refreshEnded(run: Run, request: SentRequest): boolean {
-		const failed = !request.settled || FAILED.has(String(request.settled.stopReason));
-		const other = request.account === undefined || request.account !== run.request?.account;
-		const usage = usageOf(request);
-		const wrote = !failed && wroteAgain(usage);
-		if (failed || other || wrote) run.spoiled = true;
-		const account = request.account ?? run.request?.account;
-		if (!wrote || account === undefined || this.against.has(account)) return false;
+		const own = run.request;
+		const proved =
+			!!own &&
+			!!request.settled &&
+			!FAILED.has(String(request.settled.stopReason)) &&
+			request.account !== undefined &&
+			request.account === own.account &&
+			typeof request.entry === "string" &&
+			request.entry === own.entry &&
+			keptCache(usageOf(request));
+		if (proved) return false;
+		run.spoiled = true;
+		const account = own?.account;
+		if (account === undefined || this.against.has(account)) return false;
 		this.against.add(account);
 		return true;
 	}
@@ -433,6 +446,7 @@ export class CacheLifetimes {
 		this.run = {
 			answering: false,
 			spoiled: false,
+			inFlight: 0,
 			...(request ? { request } : {}),
 			...(ours ? { modelId: message.model as string } : {}),
 		};
@@ -467,9 +481,9 @@ export class CacheLifetimes {
 		this.recent.set(modelId, [...(this.recent.get(modelId) ?? []), account].slice(-2));
 		let contradicts = false;
 		if (account && (report === "hour" || report === "five")) {
-			// An answer that reports its whole write in one cache is evidence for that lifetime again (D6).
-			this.against.delete(account);
 			const found = this.route(modelId, account, entry);
+			// A whole write in the cache the gateway adds there clears the account's mark (S3).
+			if (found && NAMED[report] === addedRetention(found.route)) this.against.delete(account);
 			if (found && tier && request) {
 				const row = answerRow(found.data, found.route, request.model as DeclaringModel, tier, this.at());
 				const key = `${modelId}\n${account}\n${report}`;
@@ -514,7 +528,7 @@ export class CacheLifetimes {
 			scheduledMs: sent?.scheduledMs,
 			rowSeconds,
 			reportSeconds,
-			spoiled: run.spoiled,
+			spoiled: run.spoiled || run.inFlight > 0,
 			against: account !== undefined && this.against.has(account),
 			unsettled: shared && !(last !== undefined && before === last && (this.recent.get(modelId)?.length ?? 0) >= 2),
 		});
@@ -549,13 +563,25 @@ export function registerWarmGuard(pi: ExtensionAPI, options: WarmGuardOptions): 
 			options.declareAgain();
 	};
 
-	const release = observeRequests(providerId, (request) =>
-		lifetimes.observed(request, () => {
-			if (typeof request.model.id === "string") declareAgainWhereChanged(request.model.id);
-		}),
+	// Only this session's requests (S4): another Pi session in the process has its own guard and its own run.
+	let sessionId: string | undefined;
+	const release = observeRequests(
+		providerId,
+		() => sessionId,
+		(request) =>
+			lifetimes.observed(request, () => {
+				if (typeof request.model.id === "string") declareAgainWhereChanged(request.model.id);
+			}),
 	);
 	pi.on("session_shutdown", () => release());
-	pi.on("session_start", () => lifetimes.sessionStarted());
+	pi.on("session_start", (_event, ctx) => {
+		try {
+			sessionId = ctx.sessionManager.getSessionId();
+		} catch {
+			sessionId = undefined;
+		}
+		lifetimes.sessionStarted();
+	});
 	pi.on("turn_start", () => lifetimes.turnStarted());
 
 	pi.on("message_end", (event) => {

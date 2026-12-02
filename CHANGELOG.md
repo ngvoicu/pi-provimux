@@ -6,41 +6,38 @@ or start Pi again. A bare `pi update` updates Pi itself, not this extension.
 
 ## 106.0.1 (not released yet)
 
-**A long wait gets the cache refreshes its route needs: one an hour where the cache keeps an hour, none where the
-lifetime is unknown.** Pi refreshes a prompt cache during a long wait on the lifetime the model declares, and sends
-nothing where none is declared. Nobody declared one for a Provimux model, so a 59-minute wait got no refresh; before
-pi-cache-keeper 0.12.0 a wrong 300 s was declared there, and Pi sent 13 refreshes an hour where one would do.
-pi-provimux now declares it, on the models it sends in Claude's format and with Pi's OpenAI Responses adapter:
-providers.dev's lifetime for the account that answers, with what your server adds there.
+**A long wait on a Claude login gets the one cache refresh it needs.** Pi refreshes a prompt cache during a long wait
+on the lifetime the model declares, and sends nothing where none is declared. Nobody declared one for a Provimux model,
+so a 59-minute wait got no refresh; before pi-cache-keeper 0.12.0 a wrong 300 s was declared there, and Pi sent 13
+refreshes an hour where one would do. pi-provimux now declares it where your server adds a cache lifetime to the
+account's requests (Provimux's `adds`, the 1-hour cache on a Claude login within the plan): providers.dev's lifetime
+for what it adds, the one lifetime only the gateway can know.
 
-What a long wait inside a run now gets, with Pi asking for its short cache (the default):
+- **A Claude login that adds the 1-hour cache:** one refresh, 54 minutes after the request, and a wait just under an
+  hour ends on a warm cache. On Claude Fable 5.2 it is 49.5 minutes: providers.dev's lifetime through Provimux there is
+  3,300 s. Pi's own arithmetic allows one refresh in a run on either.
+- **A name served by several accounts:** before the first answer, only where every account your server tries first
+  adds the same lifetime; after an answer, the account that answered. A login first with a key as fallback gets the
+  hour from the first wait. A login and a key at one priority declare nothing until the login has answered, and the
+  first wait of a session gets none until two answers in a row come from one account.
 
-- **A Claude login that adds the 1-hour cache** (Provimux within the plan): one refresh, 54 minutes after the request,
-  and a wait just under an hour ends on a warm cache. On Claude Fable 5.2 it is 49.5 minutes: providers.dev's lifetime
-  through Provimux there is 3,300 s.
-- **A Claude login on usage credits, or with cloaking off, and an Anthropic API key:** a refresh every 4.5 minutes
-  (300 s), each a cache read.
-- **An OpenAI API key:** refreshes at 27 and 54 minutes (1,800 s), also with `PI_CACHE_RETENTION=long`, where Pi asks
-  OpenAI for its 30-minute cache.
-- **A name served by several accounts:** before the first answer, the accounts your server tries first; after an answer,
-  the account that answered. A login first with a key as fallback gets the hour from the first wait. When the fallback
-  answers, the wait after that answer gets no refresh, and the next request is timed on the key. Two accounts sharing
-  the top priority: the first wait of a session gets none, until two answers in a row come from one account.
+**Known limit of 106.0.1: every other account through Provimux declares nothing, so Pi sends no refresh there,** as
+before this release: an API key (Anthropic, OpenAI) and a Claude login on usage credits or with cloaking off (the
+server adds nothing there); an account whose `adds` is null; an account the server's list does not have, and an answer
+that names no account or no entry; a server without Provimux's contract 2 (plain CLIProxyAPI, Provimux before
+8.1.8-pmx.4); and every model on the Codex format (a ChatGPT login, Devin, Muse, OpenRouter, a Claude name Pi's
+catalog lacks, or one whose fallback names no entry). A long wait there can end on an expired cache, as it does today.
 
-What stays unknown, so Pi sends no refresh: an account whose `adds` is null; an account the server's list does not
-have, and an answer that names none; a server without Provimux's contract 2 (plain CLIProxyAPI, Provimux before
-8.1.8-pmx.4); a lifetime providers.dev publishes as 0 or not at all; and every model on the Codex format (a ChatGPT
-login, Devin, Muse, OpenRouter, a Claude name Pi's catalog lacks, or one whose fallback names no entry), where a
-refresh is not measured yet.
-
-**No refresh goes out without proof.** pi-provimux lets Pi refresh only where the request that started the run ended
-without an error, its answer named its account and its entry itself, that account is in the server's current list,
-the lifetime Pi timed the request on (as it was sent) is the one that account's row gives now, the answer's own report
-of its write does not say otherwise, and no refresh of the run so far was answered by another account, failed, or wrote
-more than a tenth of its prompt again. Anything else stops warming for that run: a wait without a refresh, never a paid
-request. So a refresh that fails over to a fallback costs that one write, and then no more; and when an account goes on
-usage credits, its waits get no refresh until the server's list says so. A refresh that wrote again also stops
-refreshes on that account until an answer reports its own cache write. pi-provimux never sends a refresh Pi would not.
+**No refresh goes out without proof, and one that fails to prove itself ends the run's warming.** Before a refresh,
+pi-provimux lets Pi send it only where the request that started the run ended without an error, its own answer named
+its account and its entry, that account is in the server's current list, the lifetime Pi timed the request on (as it
+was sent) is the one that account's row gives now, and that answer's own report of its write does not say otherwise.
+After a refresh, it must show it kept the cache: answered by the run's account, naming the run's entry, without an
+error, with at least nine tenths of its prompt read from the cache. Anything else ends the run's warming and stops
+refreshes on that account for the session, until an answer from it reports a whole write in the 1-hour cache. So the
+most a wait can cost in refreshes is the one that showed the cache was gone. Each Pi session's guard reads only its own
+requests: another session in the same process (a sub-agent, say) never stops or starts it. pi-provimux never sends a
+refresh Pi would not.
 
 **Started offline,** Pi shows the lifetime saved with the model list, but every refresh is stopped: pi-provimux reads
 no list of the server's accounts then. Start Pi online for the refreshes.

@@ -799,26 +799,25 @@ The prices are list prices, for what Pi counts; they are never what your server 
 
 While an agent waits inside a run (a long tool call, `sleep 3540`), Pi refreshes the prompt cache shortly before it
 expires, on the lifetime the model declares (`promptCache`), and sends nothing where none is declared. pi-provimux
-declares it for the models it sends on Pi's own adapters (the [Claude Messages](#claude-messages-format) and
-[OpenAI Responses](#openai-responses-format-api-keys) models): providers.dev's lifetime for that request on the account
-that answers, with what your server adds there (Provimux's `adds`, such as the 1-hour cache on a Claude login).
+declares it for its [Claude Messages](#claude-messages-format) models where your server adds a cache lifetime to the
+account's requests (Provimux's `adds`, the 1-hour cache on a Claude login within the plan): providers.dev's lifetime
+for what it adds.
 
-- **Before any answer** the lifetime is that of the accounts the server tries first (the highest priority; the
-  shortest where several share it). A fallback is not counted.
-- **After an answer** it is the lifetime of the account that answered, with what the answer reported of its own cache
-  write. pi-provimux registers the model again where that changes, and Pi times the next request on it.
-- **Unknown declares nothing,** so Pi sends no refresh: an account whose `adds` is null, an account the server's list
-  does not have or an answer that names none, no list (plain CLIProxyAPI, Provimux before 8.1.8-pmx.4), a published
-  lifetime of 0 or none, and every model on the Codex format (a ChatGPT login, Devin, Muse, OpenRouter: a refresh
-  there is not measured yet).
-- **A guard on Pi's refreshes, which stops unless it has proof.** A refresh goes out only where the request that
-  started the run ended without an error; its answer named its account and its entry itself, and the server's
-  current list has that account; the lifetime Pi timed the request on, as it was sent, is the one that account's row
-  gives now; the answer's own report of its cache write does not say otherwise; and no refresh of the run so far was
-  answered by another account, failed, or wrote more than a tenth of its prompt again. Anything else stops warming
-  for that run: what is not known costs a wait without a refresh, never a paid request. A refresh that wrote again
-  also stops refreshes on that account until an answer reports its own write. pi-provimux never sends a refresh Pi
-  would not.
+- **Before any answer** only where every account the server tries first (the highest priority) adds the same
+  lifetime. A fallback is not counted.
+- **After an answer** the row of the account that answered, on the entry it named. An answer whose own report says
+  its whole write went to another cache declares nothing.
+- **Everything else declares nothing,** so Pi sends no refresh, as before 106.0.1: an API key, a login on usage
+  credits or with cloaking off (the server adds nothing), `adds: null`, an account the list does not have or an answer
+  that names no account or entry, no list (plain CLIProxyAPI, Provimux before 8.1.8-pmx.4), and every model on the
+  Codex format.
+- **Before a refresh** the guard stops unless the request that started the run proves the lifetime: it ended without
+  an error, its own answer named its account and entry, that account is in the current list, the lifetime Pi timed the
+  request on (as sent) is what that row gives now, and the answer's own report does not say otherwise.
+- **After a refresh** the refresh must show it kept the cache: the run's account and entry, no error, at least nine
+  tenths of its prompt read from the cache. Anything else ends the run's warming and stops refreshes on that account
+  for the session, until an answer from it reports a whole 1-hour write.
+- **Each Pi session's guard reads only its own requests.** pi-provimux never sends a refresh Pi would not.
 - **Pi started offline** keeps the lifetime saved with the model list, and Pi shows it, but pi-provimux reads no list
   of the server's accounts then, so every refresh is stopped until Pi is started online.
 
