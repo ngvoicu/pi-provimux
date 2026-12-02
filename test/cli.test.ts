@@ -149,6 +149,8 @@ interface SentRequest {
 	session?: Record<string, string>;
 	/** A session-route request's body. */
 	body?: unknown;
+	/** The output limit the request sent (`max_output_tokens`, or Claude's `max_tokens`); absent: none sent. */
+	limit?: { field: string; value: unknown };
 }
 
 const SESSION_HEADERS = ["x-session-affinity", "session-id", "x-session-id", "x-client-request-id"];
@@ -160,6 +162,8 @@ const sessionHeaders = (req: IncomingMessage): Record<string, string> =>
 let sessionRoute: unknown;
 
 let models: FixtureModel[] = [];
+/** The model list of a gateway that names no entry (plain CLIProxyAPI): no contract, no accounts. */
+let plainList = false;
 let requests: SentRequest[] = [];
 /** Holds the first credential-list request after the session started until the condition on the run's events holds. */
 let holdAccounts: { taken?: boolean; until: (events: Observed[]) => boolean } | undefined;
@@ -191,6 +195,8 @@ function modelsBody(url: URL) {
 				supported_reasoning_levels: m.levels.map((effort) => ({ effort })),
 			})),
 		};
+	if (plainList)
+		return { object: "list", data: models.map((m) => ({ id: m.slug, object: "model", owned_by: m.owner })) };
 	// Provimux's contract 2 (include=entries).
 	return {
 		object: "list",
@@ -352,7 +358,17 @@ async function serve(req: IncomingMessage, res: ServerResponse) {
 	const encoding = req.headers["content-encoding"];
 	const body = JSON.parse(
 		(encoding === "zstd" ? zstdDecompressSync(raw) : encoding === "gzip" ? gunzipSync(raw) : raw).toString("utf8"),
-	) as { model: string; reasoning?: { effort?: string }; input?: Array<{ type?: string; reasoning?: any }> };
+	) as {
+		model: string;
+		reasoning?: { effort?: string };
+		input?: Array<{ type?: string; reasoning?: any }>;
+		max_output_tokens?: unknown;
+		max_tokens?: unknown;
+	};
+	const limitField = ["max_output_tokens", "max_tokens"].find((field) => field in body) as
+		| "max_output_tokens"
+		| "max_tokens"
+		| undefined;
 	const model = models.find((m) => m.slug === body.model);
 	const effort = body.reasoning?.effort;
 	const updates = (body.input ?? [])
@@ -375,6 +391,7 @@ async function serve(req: IncomingMessage, res: ServerResponse) {
 		updates,
 		status: unsupported ? 400 : 200,
 		session: sessionHeaders(req),
+		...(limitField ? { limit: { field: limitField, value: body[limitField] } } : {}),
 	});
 	if (unsupported) {
 		res.writeHead(400, { "content-type": "application/json" });
@@ -466,6 +483,7 @@ beforeEach(() => {
 	atA = [];
 	holdAccounts = undefined;
 	sessionRoute = undefined;
+	plainList = false;
 });
 
 afterEach(() => {
@@ -808,6 +826,54 @@ describe("pi's CLI with this extension, against a fixture proxy", { timeout: 120
 		const third = await pi([...sessions, "--model", CODEX, "-c", "-p", "--thinking", "high", "third"]);
 		expect(third.code, said(third)).toBe(0);
 		expect(third.requests[0]).toMatchObject({ effort: "medium", updates: ["high"], status: 200 });
+	});
+});
+
+/**
+ * A gateway that names no entry (plain CLIProxyAPI): every model's window and output limit are unknown, and the
+ * gateway's own figures (160,000 and 2,000 in its Codex-shaped list) are not read. Pi needs a number for each, so they
+ * are Pi's 0: `pi --list-models` lists them (with no output limit it failed: "Cannot read properties of undefined
+ * (reading 'toString')"), and a request sends no output limit (0 alone would send 16 tokens).
+ */
+describe("unknown limits, in pi's CLI", { timeout: 120_000 }, () => {
+	const rows = (result: Run) =>
+		result.stdout
+			.split("\n")
+			.map((line) => line.trim().split(/\s+/))
+			.filter((cells) => cells[0] === "provimux");
+
+	it("pi --list-models lists every model, its context and max-out 0; nothing but the fixture is reached", async () => {
+		plainList = true;
+		const list = await pi(["--list-models"]);
+		expect(list.code, said(list)).toBe(0);
+		expect(list.stderr).not.toContain("TypeError");
+		expect(
+			rows(list).map(([, id, context, maxOut]) => [id, context, maxOut]),
+			said(list),
+		).toEqual(
+			[...MODELS]
+				.map((m) => m.slug)
+				.sort()
+				.map((id) => [id, "0", "0"]),
+		);
+		captures.push({ name: "unknown limits: --list-models", text: list.stdout });
+	});
+
+	it("a prompt sends no output limit, on a model with known limits it sends its own", async () => {
+		plainList = true;
+		const unknown = await pi(["--no-session", "--model", CLAUDE, "-p", "say hi"]);
+		expect(unknown.code, said(unknown)).toBe(0);
+		expect(unknown.stdout).toContain("fixture-ok");
+		// No entry: not sent in Claude's format (which always sends max_tokens), and no limit.
+		expect(unknown.requests.map((r) => [r.path, r.model, r.limit])).toEqual([
+			[expect.stringMatching(/\/responses$/), "claude-opus-5-5", undefined],
+		]);
+		plainList = false;
+		const named = await pi(["--no-session", "--model", CLAUDE, "-p", "say hi"]);
+		expect(named.code, said(named)).toBe(0);
+		expect(named.requests.map((r) => [r.path, r.limit])).toEqual([
+			[expect.stringMatching(/\/messages$/), { field: "max_tokens", value: 2000 }],
+		]);
 	});
 });
 

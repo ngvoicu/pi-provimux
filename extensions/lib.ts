@@ -175,8 +175,8 @@ export interface PiProviderModel {
 	cost: PiProviderCost;
 	/** 0: unknown, which is how Pi itself marks a window it does not know (see `UNKNOWN_WINDOW`). */
 	contextWindow: number;
-	/** Absent: unknown. Pi then sends no output limit (see `toPiModel`). */
-	maxTokens?: number;
+	/** 0: unknown (`UNKNOWN_OUTPUT`), with `compat.supportsMaxOutputTokens: false` so Pi sends none (see `toPiModel`). */
+	maxTokens: number;
 	thinkingLevelMap?: ThinkingLevelMap;
 	compat?: PiProviderModelCompat;
 	/**
@@ -214,6 +214,17 @@ export interface PiProviderModel {
  * of an unknown window (`unknownWindowCompaction`).
  */
 export const UNKNOWN_WINDOW = 0;
+
+/**
+ * The output limit Pi registers for a model whose output limit is unknown: 0, as Pi marks one itself (its virtual
+ * models; `isRecoverableLength` and a virtual route's cap read a limit of 0 or less as none). Pi needs a number there:
+ * `pi --list-models` prints every model's limit and fails on a model with none (Pi 1.6.0 and 1.7.0, `formatTokenCount`).
+ * Pi would send it, though: `clampMaxTokensToContext` makes 0 at least 1 where the window is 0 too, and the Codex and
+ * Responses adapters send `max_output_tokens: 16` for it. So such a model also gets `supportsMaxOutputTokens: false`,
+ * Pi's own switch that both adapters read: no output limit is sent. A Claude-format model always sends one
+ * (`max_tokens`), so no model of an unknown output limit is sent in that format (`mapCodexModelsToPi`).
+ */
+export const UNKNOWN_OUTPUT = 0;
 
 /** Whether a tier's price is published for a model sent with it: false where the tier is offered and has no price. */
 export function tierPricePublished(model: Pick<PiProviderModel, "tierCosts">, tier: FastServiceTier): boolean {
@@ -275,7 +286,7 @@ export interface MappedModels {
 }
 
 /** What a saved model list records of where its values come from (`MappedModels.values`). */
-export const VALUES_SOURCE = "providers.dev as published, 2";
+export const VALUES_SOURCE = "providers.dev as published, 3";
 
 export interface ModelsCacheFile extends MappedModels {
 	fetchedAt: number;
@@ -871,19 +882,20 @@ export function toPiModel(
 		cost,
 		// Unknown: Pi's own "not known" (UNKNOWN_WINDOW).
 		contextWindow: values.window ?? UNKNOWN_WINDOW,
-		// Unknown: left out. With 0 Pi would send max_output_tokens 16 on a model whose window is unknown too
-		// (`clampMaxTokensToContext` makes it at least 1, the Codex adapter at least 16); left out, it sends none.
-		...(values.max_output !== null ? { maxTokens: values.max_output } : {}),
+		// Unknown: Pi's own 0 (UNKNOWN_OUTPUT), and none sent (`withoutOutputLimit` below).
+		maxTokens: values.max_output ?? UNKNOWN_OUTPUT,
 		...(hasReasoning && values.default_effort !== null ? { reasoningDefault: values.default_effort } : {}),
 		entries: [...values.entries],
 	};
 	// providers.dev's effort_updates for the model's format; unknown: Pi's own behaviour (no switch).
+	// An unknown output limit: Pi's switch that sends no `max_output_tokens` (UNKNOWN_OUTPUT).
 	const effortSwitch = (compat: PiProviderModelCompat | undefined): PiProviderModelCompat | undefined => {
 		const { supportsMidConvoEffort: _pi, ...rest } = compat ?? {};
+		const withoutOutputLimit = values.max_output === null ? { ...rest, supportsMaxOutputTokens: false } : rest;
 		const next =
 			hasReasoning && values.effort_updates !== null
-				? { ...rest, supportsMidConvoEffort: values.effort_updates }
-				: rest;
+				? { ...withoutOutputLimit, supportsMidConvoEffort: values.effort_updates }
+				: withoutOutputLimit;
 		return Object.keys(next).length > 0 ? next : undefined;
 	};
 

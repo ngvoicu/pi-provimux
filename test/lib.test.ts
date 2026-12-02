@@ -29,6 +29,7 @@ import {
 	saveConfigFile,
 	supportsFastServiceTier,
 	toPiModel,
+	UNKNOWN_OUTPUT,
 	UNKNOWN_VALUES,
 	UNKNOWN_WINDOW,
 	ZERO_COST,
@@ -189,25 +190,31 @@ describe("model mapping helpers", () => {
 		});
 	});
 
-	it("unknown stays unknown: the window is 0 (Pi's own mark), the output limit is left out; the gateway's are not read", () => {
+	it("unknown stays unknown: the window and the output limit are 0 (Pi's own mark), and no output limit is sent; the gateway's are not read", () => {
 		const model = toPiModel({ id: "m1", context_window: 400000, max_tokens: 128000 });
 		expect(model?.contextWindow).toBe(UNKNOWN_WINDOW);
 		expect(UNKNOWN_WINDOW).toBe(0);
-		expect(model).not.toHaveProperty("maxTokens");
+		expect(model?.maxTokens).toBe(UNKNOWN_OUTPUT);
+		expect(UNKNOWN_OUTPUT).toBe(0);
+		// Pi's switch, read by its Codex and Responses adapters: no max_output_tokens (Pi would send 16 for 0).
+		expect(model?.compat).toEqual({ supportsMaxOutputTokens: false });
 		expect(model?.cost).toEqual({ ...ZERO_COST });
 		expect(model?.reasoning).toBe(false);
 		expect(model?.input).toEqual(["text"]);
 	});
 
 	it("compat.supportsMidConvoEffort is providers.dev's effort_updates; unknown: Pi's own (no switch); the gateway's flag is not read", () => {
-		const levels = (effort_updates: boolean | null) => values({ reasoning_levels: ["high"], effort_updates });
+		const levels = (effort_updates: boolean | null) =>
+			values({ reasoning_levels: ["high"], effort_updates, max_output: 128_000 });
 		expect(toPiModel({ slug: "gpt-6-sol" }, levels(true))?.compat).toEqual({ supportsMidConvoEffort: true });
 		expect(toPiModel({ slug: "gpt-6-sol" }, levels(false))?.compat).toEqual({ supportsMidConvoEffort: false });
 		expect(
 			toPiModel({ slug: "gpt-6-sol", supports_reasoning_effort_updates: true }, levels(null))?.compat,
 		).toBeUndefined();
 		// A model with no levels has no switch.
-		expect(toPiModel({ slug: "plain-model" }, values({ effort_updates: true }))?.compat).toBeUndefined();
+		expect(
+			toPiModel({ slug: "plain-model" }, values({ effort_updates: true, max_output: 128_000 }))?.compat,
+		).toBeUndefined();
 	});
 
 	it("the default effort is providers.dev's, on a model with levels; unknown: left out", () => {

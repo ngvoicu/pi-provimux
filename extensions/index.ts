@@ -495,15 +495,15 @@ function registerProvider(
 		...(apiKey ? { apiKey } : {}),
 		...(models && models.length > 0
 			? {
-					// Pi's type wants a number for maxTokens; an extension's model is taken as given
-					// (extensionModelFromDefinition), and one with none sends no output limit (UNKNOWN_WINDOW, toPiModel).
+					// An extension's model is taken as given (extensionModelFromDefinition): an unknown window and output
+					// limit stay 0 (UNKNOWN_WINDOW, UNKNOWN_OUTPUT), never Pi's 128K and 16K defaults for models.json.
 					models: models.map((model) =>
 						model.api === ANTHROPIC_MESSAGES_API
 							? { ...withSessionAffinity(model), baseUrl: endpoints.messagesBaseUrl }
 							: model.api === OPENAI_RESPONSES_API
 								? { ...model, baseUrl: endpoints.responsesBaseUrl }
 								: model,
-					) as Array<PiProviderModel & { maxTokens: number }>,
+					),
 				}
 			: {}),
 	});

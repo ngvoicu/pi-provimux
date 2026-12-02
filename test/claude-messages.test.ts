@@ -247,7 +247,10 @@ describe("loadMappedModels with claudeMessages", () => {
 		for (const mode of ["auto", "on"] as const) {
 			mockCpa(false);
 			const withoutLimit = await loadMappedModels("http://cpa.invalid", "key", false, agentDir(), undefined, mode);
-			expect(withoutLimit.models.find((m) => m.id === "claude-opus-5-5")).not.toHaveProperty("maxTokens");
+			expect(withoutLimit.models.find((m) => m.id === "claude-opus-5-5")).toMatchObject({
+				maxTokens: 0,
+				compat: { supportsMaxOutputTokens: false },
+			});
 			expect(withoutLimit.models.find((m) => m.id === "claude-opus-5-5")?.api).toBeUndefined();
 			// On the Codex format, and still sent with no tier: its entry offers none (the gateway lists one).
 			expect(withoutLimit.fastModelIds).not.toContain("claude-opus-5-5");

@@ -1,6 +1,7 @@
 import { type ExtensionAPI, type ExtensionContext, FooterComponent } from "@earendil-works/pi-coding-agent";
 import type { ProactiveCompactionSettings } from "./auto-compact.ts";
 import type { FastModeController, FastServiceTier } from "./fast.ts";
+import { UNKNOWN_WINDOW } from "./lib.ts";
 import { type PauseController, pauseController } from "./pause.ts";
 
 const FAST_FOOTER_PATCH = Symbol.for("pi-provimux/fast-footer-patch");
@@ -66,6 +67,27 @@ export function formatOrangeLabel(theme: { getColorMode: () => string } | undefi
 	return `${ansi}${text}${FG_RESET}`;
 }
 
+/**
+ * Pi's footer for a model whose window is 0 (unknown): Pi knows no usage there (`getContextUsage` gives none) and prints
+ * `0.0%/0`, as if the window were 0 tokens. It is shown as `?/unknown`: Pi's `?` for usage it does not know, and the
+ * window unknown. The line keeps its width: the 3 more characters come out of the padding before the model status, or,
+ * where there is none to spare, it reads `?/?`.
+ */
+const UNKNOWN_WINDOW_SHOWN = /(^|[^\d.])0\.0%\/0(?![\d.kM])/;
+export function showUnknownWindow(lines: string[]): string[] {
+	return lines.map((line) => {
+		const match = UNKNOWN_WINDOW_SHOWN.exec(line);
+		if (!match) return line;
+		const start = match.index + match[1].length;
+		const before = line.slice(0, start);
+		const after = line.slice(start + "0.0%/0".length);
+		const padding = /( {5,})/.exec(after);
+		if (!padding) return `${before}?/?${"   "}${after}`;
+		const at = padding.index;
+		return `${before}?/unknown${after.slice(0, at)}${padding[1].slice(3)}${after.slice(at + padding[1].length)}`;
+	});
+}
+
 function installFooterPatch(controller: FastFooterController): void {
 	const prototype = FooterComponent.prototype as PatchableFooterPrototype;
 	let patchState = prototype[FAST_FOOTER_PATCH];
@@ -109,7 +131,8 @@ function installFooterPatch(controller: FastFooterController): void {
 					footer.autoCompactEnabled ?? false,
 				);
 				try {
-					return originalRender.call(this, width);
+					const lines = originalRender.call(this, width);
+					return originalContextWindow === UNKNOWN_WINDOW ? showUnknownWindow(lines) : lines;
 				} finally {
 					model.id = originalId;
 					model.reasoning = originalReasoning;

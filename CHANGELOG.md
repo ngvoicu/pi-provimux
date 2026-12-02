@@ -47,7 +47,12 @@ What you will see:
   16 tokens.** In Pi 1.6.0 and 1.7.0, a window of 0 compacted a long session after each answer, and an output limit
   of 0 sent `max_output_tokens: 16`. An unknown window is still 0, which is how Pi marks one it doesn't know. The
   compaction that one check of Pi starts for it is cancelled ("Auto-compaction cancelled"). An unknown output limit is
-  left out, and Pi then sends none.
+  0 as well, with Pi's own switch that sends no output limit (`supportsMaxOutputTokens: false`), so the server's or
+  the provider's own applies.
+- **An unknown window or output limit is printed `0` in `pi --list-models`,** where 105.0.12 printed its guessed
+  128K and 16.4K. Pi prints numbers only there, and `0` is how it prints its own models of unknown limits. Leaving
+  the output limit out instead makes `pi --list-models` fail in Pi 1.6.0 and 1.7.0 ("Cannot read properties of
+  undefined (reading 'toString')"). In the footer, an unknown window reads `?/unknown`, not Pi's `0.0%/0`.
 - **Fast is counted once.** Pi's Codex adapter multiplied the cost of a priority answer by its own ×2 on top of the
   tier's published price. A Fast answer of 12 input and 3 output tokens on `gpt-6.1-sol` showed $0.000216 instead
   of $0.000108. In the adapter copy pi-provimux loads for its models, Pi's multiplier now applies none. Ultra Fast,
@@ -158,7 +163,8 @@ The details:
   longer read. Pi's compat flags other than the effort switch, and the value Pi sends for each level of a
   Claude-format model, still come from Pi's catalog, for a model with that exact id.
 - **The models' fields:** `serviceTiers` (the tiers the entry offers), `tierCosts` with `null` for an offered tier with
-  no published price, `reasoningDefault` (the published default effort), `maxTokens` left out where it is unknown,
+  no published price, `reasoningDefault` (the published default effort), `maxTokens` 0 where it is unknown (`UNKNOWN_OUTPUT`) with
+  `compat.supportsMaxOutputTokens: false`,
   and `route` (the accounts as read), so that a saved list is priced at the instant it is used.
 - **`openai-responses` models:** `servedByOpenAIKeysOnly`, `openaiFormatFor` and `loadBuiltinOpenAIFormatCatalog`
   (`extensions/lib.ts`) pick them, from the contract-2 rows' provider and kind. Pi's OpenAI catalog gives their compat
@@ -171,7 +177,9 @@ The details:
   through `registeredValues`. Every test that loads models now reads providers.dev's answers from a fixture, with
   ETags and 304s. In a real Pi session, a model of window 0 starts threshold compactions that are all cancelled (and
   without the guard Pi compacts). Over the wire, window 0 with output limit 0 sends `max_output_tokens: 16`, while
-  the registered form sends none. The review's cases each have a test: Fast's $0.000108, the login-plus-key answer's
+  the registered form (0 and 0 with Pi's switch) sends none, through pi-provimux's Codex adapter and Pi's Responses
+  adapter (`test/unknown-limits.test.ts`). Pi's own CLI, against a gateway that names no entry, lists every model
+  (`0` and `0`) and sends no output limit (`test/cli.test.ts`). Pi's own footer is rendered for a window of 0. The review's cases each have a test: Fast's $0.000108, the login-plus-key answer's
   $0.000006, Fable's $0.010 write, the alias replay, the unnamed fallback, Fable's levels and fallback price, the
   Feb 28 to Mar 1 Ultra Fast change offline and in a session, the partial outage, and the data file's 0600 under
   umask 022.

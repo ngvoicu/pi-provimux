@@ -2,7 +2,8 @@ import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSy
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import type { Api, Model, SimpleStreamOptions } from "@earendil-works/pi-ai";
-import { type ExtensionAPI, type ExtensionContext, FooterComponent } from "@earendil-works/pi-coding-agent";
+import { type ExtensionAPI, type ExtensionContext, FooterComponent, initTheme } from "@earendil-works/pi-coding-agent";
+import { visibleWidth } from "@earendil-works/pi-tui";
 import { describe, expect, it, vi } from "vitest";
 import {
 	applyServiceTierPayloadHook,
@@ -14,7 +15,7 @@ import {
 	wrapStreamForServiceTier,
 } from "../extensions/codex-stream.ts";
 import { FastModeController } from "../extensions/fast.ts";
-import { FastFooterController, formatFastModelStatus } from "../extensions/fast-footer.ts";
+import { FastFooterController, formatFastModelStatus, showUnknownWindow } from "../extensions/fast-footer.ts";
 import { loadMappedModels } from "../extensions/lib.ts";
 import { PauseController } from "../extensions/pause.ts";
 import { exampleDataset, providersDevAnswer, withEntry, withServiceTiers } from "./providers-dev-fixture.ts";
@@ -516,5 +517,69 @@ describe("Fast payload shaping", () => {
 	it("keeps priority when later payload hooks return undefined", async () => {
 		const result = await applyServiceTierPayloadHook({ model: "gpt-5.4" }, model, "priority", () => undefined);
 		expect(result).toEqual({ model: "gpt-5.4", service_tier: "priority" });
+	});
+});
+
+// Pi's own footer (its FooterComponent, rendered for real), on a model whose window is unknown (0): Pi prints `0.0%/0`,
+// as if the window were 0 tokens; pi-provimux shows it as unknown, and the line keeps its width.
+describe("the footer on a model whose window is unknown", () => {
+	const strip = (text: string) => text.replace(/\x1b\[[0-9;]*m/g, "");
+
+	it("showUnknownWindow: ?/unknown out of the padding, ?/? where there is none, anything else untouched", () => {
+		const line = "↑1.2k ↓300 $0.000 0.0%/0 (auto)          gpt-6.2-sol • high";
+		expect(showUnknownWindow([line])).toEqual(["↑1.2k ↓300 $0.000 ?/unknown (auto)       gpt-6.2-sol • high"]);
+		expect(showUnknownWindow([line])[0]!.length).toBe(line.length);
+		expect(showUnknownWindow(["0.0%/0  m"])).toEqual(["?/?     m"]);
+		for (const other of ["10.0%/0 x", "0.0%/0k x", "0.0%/272k        m", "$0.000 ↑0.0%/01"]) {
+			expect(showUnknownWindow([other])).toEqual([other]);
+		}
+	});
+
+	it("Pi's footer, rendered: 0.0%/0 for a window of 0, ?/unknown with pi-provimux, the same width; a known window untouched", () => {
+		initTheme("dark");
+		const displayModel = { id: "gpt-6.2-sol", provider: "provimux", reasoning: false, contextWindow: 0 };
+		const session = {
+			state: { model: displayModel, thinkingLevel: "off" },
+			model: displayModel,
+			sessionManager: {
+				getEntryCount: () => 0,
+				getSessionId: () => "s",
+				getLeafId: () => null,
+				getEntries: () => [],
+				getCwd: () => "/work",
+				getSessionName: () => undefined,
+			},
+			// Pi's getContextUsage gives none for a window of 0 or less.
+			getContextUsage: () => undefined,
+			modelRuntime: { isUsingSubscription: () => false },
+		};
+		const footerData = {
+			getGitBranch: () => null,
+			getAvailableProviderCount: () => 1,
+			getExtensionStatuses: () => new Map(),
+		};
+		const component = new FooterComponent(session as never, footerData as never);
+		const piOwn = component.render(80).map(strip);
+		expect(piOwn[1]).toMatch(/^0\.0%\/0 \(auto\) +gpt-6\.2-sol$/);
+
+		const handlers = new Map<string, (event: unknown, ctx: ExtensionContext) => void>();
+		const pi = {
+			on: (event: string, handler: (event: unknown, ctx: ExtensionContext) => void) => handlers.set(event, handler),
+		} as unknown as ExtensionAPI;
+		const ctx = { mode: "tui" } as ExtensionContext;
+		const footer = new FastFooterController("provimux", new FastModeController(false), () => undefined);
+		footer.register(pi);
+		handlers.get("session_start")?.({}, ctx);
+		try {
+			(component as unknown as { sessionStats?: unknown }).sessionStats = undefined;
+			const shown = component.render(80);
+			expect(strip(shown[1]!)).toMatch(/^\?\/unknown \(auto\) +gpt-6\.2-sol$/);
+			expect(visibleWidth(shown[1]!)).toBe(visibleWidth(component.render(80)[1]!));
+			expect(strip(shown[1]!).length).toBe(piOwn[1]!.length);
+			displayModel.contextWindow = 272_000;
+			expect(strip(component.render(80)[1]!)).toMatch(/^0\.0%\/272k \(auto\) +gpt-6\.2-sol$/);
+		} finally {
+			handlers.get("session_shutdown")?.({}, ctx);
+		}
 	});
 });

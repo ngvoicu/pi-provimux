@@ -595,8 +595,8 @@ instead of the Codex Responses format every other model uses. This happens autom
   and Anthropic writes the 1-hour tier, on API keys too. One-hour cache writes cost 2× the input price instead of
   1.25×. The thinking levels offered are also the model's own, not a generic list.
 - **Limits come from providers.dev**, as for every other model. Unlike the Codex format, Claude's format sends the
-  output limit (`max_tokens`) on every request; the Codex format sends none, so a model whose output limit is unknown
-  stays there.
+  output limit (`max_tokens`) on every request (Pi would send 1 for an unknown one); the Codex format can send none,
+  so a model whose output limit is unknown stays there.
 - **Not available for these models:** Fast mode (a Codex service tier; they keep their standard price under `/fast`
   and `/ultrafast`) and the Codex WebSocket transport. Thinking, tools, images and auto-compaction work as before.
 - Changing the setting refreshes the model list (the cache records it). The first request of an ongoing session after
@@ -741,7 +741,7 @@ owner, not the account's credential or host.
 | Which tiers a request may name | the `service_tier` control of `request_controls`: its options for every request | no tier is sent |
 | A subscription | its `billing: reference` entry already carries the API list price of `price_from` in its own price fields | `billing: not_applicable`: 0 |
 | Context window | `safe.input_window.value`, else the provider's listing (`max_input`, else `context_window`) | 0, Pi's own mark for a window it does not know (below) |
-| Output limit | `safe.max_output.value`, else the listing's `max_output` | left out: no output limit is sent, and the model is not sent in Claude's format |
+| Output limit | `safe.max_output.value`, else the listing's `max_output` | 0, and no output limit is sent; the model is not sent in Claude's format (below) |
 | Effort changed mid-conversation | the entry in full: `api.<format>.capabilities.effort_updates`, else `capabilities.effort_updates` | Pi's own behaviour: no switch |
 | The effort of a request that names none | the entry in full: `capabilities.reasoning.default` (an effort) | Pi's own behaviour: the effort Pi sends |
 | Thinking levels | the listing's `reasoning.levels` (`none` is Pi's off); a level Pi has no slot for is not offered | none: thinking off only |
@@ -774,9 +774,20 @@ cancelled"); a compaction after a context overflow, and `/compact`, go ahead. **
 in the order they were loaded, and pi-provimux cannot run first. Another extension whose own handler of that
 compaction runs before pi-provimux's (one that writes its own summary) may already have started it, and paid for it,
 when pi-provimux cancels. pi-cache-keeper's next release skips its own compaction where the window is unknown, and a
-one-line guard in Pi itself is being proposed. An output limit of 0 would be worse:
-with an unknown window Pi raises it to 1 and the Codex adapter to 16, so every answer would stop at 16 tokens. An
-unknown output limit is left out of the model, and Pi then sends none.
+one-line guard in Pi itself is being proposed.
+
+An unknown output limit is 0 too: Pi needs a number there. `pi --list-models` prints every model's output limit and
+fails on a model that has none ("Cannot read properties of undefined (reading 'toString')", Pi 1.6.0 and 1.7.0), and
+Pi marks an output limit it does not know as 0 itself. But Pi would send it: with an unknown window it raises 0 to 1,
+and the Codex and Responses adapters to 16, so every answer would stop at 16 tokens. So such a model also carries
+Pi's own switch `compat.supportsMaxOutputTokens: false`, which both adapters read: no output limit is sent, and the
+server's or the provider's own applies. Claude's format has no such switch (it always sends `max_tokens`), so a model
+of an unknown output limit is not sent in it.
+
+**Where you see an unknown limit.** Pi has no word for it in `pi --list-models`, which prints numbers only: an
+unknown window or output limit is printed `0` there, as Pi prints its own models of unknown limits. In the footer, Pi
+would print `0.0%/0` for an unknown window, as if it were 0 tokens; pi-provimux shows `?/unknown` (`?` is Pi's own for
+usage it does not know). No 128K, 16K or other default stands in anywhere.
 
 What stays the server's: which models exist, their ids and names, the request format (Codex or Claude's), and which
 account answered. Pi's own adapter switches for a Claude-format model (its compat flags other than the effort switch,

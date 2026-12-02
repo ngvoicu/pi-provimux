@@ -1437,7 +1437,7 @@ describe("the footer only ever shows the route that produced the answer the user
 		const pi = await startPi({ ask: false, transport: "sse" });
 		try {
 			expect(pi.model(CLAUDE)).toMatchObject({ contextWindow: 0, cost: { input: 0 } });
-			expect(pi.model(CLAUDE).maxTokens).toBeUndefined();
+			expect(pi.model(CLAUDE)).toMatchObject({ maxTokens: 0, compat: { supportsMaxOutputTokens: false } });
 			// The server records the answer: its list now names the entry, and the answer names it.
 			listing = DEFAULT_LISTING;
 			await turn(pi, CLAUDE, "firstanswer", { headers: login("claude") });

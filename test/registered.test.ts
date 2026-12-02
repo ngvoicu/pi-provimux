@@ -186,7 +186,7 @@ describe("every value from providers.dev, for the entry the gateway names", () =
 		});
 		const large = models["acme-large"]!;
 		expect(large.contextWindow).toBe(0);
-		expect(large).not.toHaveProperty("maxTokens");
+		expect(large).toMatchObject({ maxTokens: 0, compat: { supportsMaxOutputTokens: false } });
 		expect(large.cost).toEqual({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0 });
 		expect(large.reasoning).toBe(false);
 		expect(large.entries).toEqual(["acme/acme-large"]);
@@ -198,10 +198,13 @@ describe("every value from providers.dev, for the entry the gateway names", () =
 		expect(old.cost).toEqual({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0 });
 		expect(old.contextWindow).toBe(100_000);
 		expect(old.maxTokens).toBe(16_000);
-		// Where neither the entry nor the listing states it: unknown, left out (Pi then sends no output limit).
+		// Where neither the entry nor the listing states it: unknown, 0, and no output limit sent.
 		const data = exampleDataset();
 		data.listings = data.listings.filter((one) => one.provider !== "acme-plan");
-		expect((await load({ data })).models["acme-old"]).not.toHaveProperty("maxTokens");
+		expect((await load({ data })).models["acme-old"]).toMatchObject({
+			maxTokens: 0,
+			compat: { supportsMaxOutputTokens: false },
+		});
 	});
 
 	it("a model no answer has named: every value unknown, whatever the gateway lists for it", async () => {
@@ -209,7 +212,7 @@ describe("every value from providers.dev, for the entry the gateway names", () =
 		const unnamed = models.unnamed!;
 		expect(unnamed.cost).toEqual({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0 });
 		expect(unnamed.contextWindow).toBe(0);
-		expect(unnamed).not.toHaveProperty("maxTokens");
+		expect(unnamed).toMatchObject({ maxTokens: 0, compat: { supportsMaxOutputTokens: false } });
 		expect(unnamed).not.toHaveProperty("serviceTiers");
 		expect(unnamed.reasoning).toBe(false);
 		expect(unnamed.thinkingLevelMap).toBeUndefined();
@@ -270,7 +273,7 @@ describe("every value from providers.dev, for the entry the gateway names", () =
 		for (const model of Object.values(models)) {
 			expect(model.cost).toEqual({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0 });
 			expect(model.contextWindow).toBe(0);
-			expect(model).not.toHaveProperty("maxTokens");
+			expect(model).toMatchObject({ maxTokens: 0, compat: { supportsMaxOutputTokens: false } });
 		}
 	});
 

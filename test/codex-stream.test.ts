@@ -1053,8 +1053,8 @@ describe("GPT Responses prompt caching", () => {
 
 	// Pi 1.7.0, simple-options.js: clampMaxTokensToContext returns max(1, maxTokens) for a window of 0 or less, and the
 	// Codex adapter sends max_output_tokens = max(maxTokens, 16). A model whose window and output limit were both 0 would
-	// be cut at 16 tokens; with the output limit left out (unknown), no limit is sent.
-	it("a window and an output limit both unknown: 0 and 0 would cap every answer at 16 tokens; with no output limit, none is sent", async () => {
+	// be cut at 16 tokens. Registered (0 and 0, with Pi's supportsMaxOutputTokens: false), no limit is sent.
+	it("a window and an output limit both unknown: 0 and 0 alone would cap every answer at 16 tokens; as registered, none is sent", async () => {
 		const streams = await loadProvimuxCodexStreams();
 		const send = async (model: Record<string, unknown>) => {
 			const captured: CapturedRequest[] = [];
@@ -1066,8 +1066,12 @@ describe("GPT Responses prompt caching", () => {
 		};
 		const zeros = await send({ ...midConvoModel(false), contextWindow: 0, maxTokens: 0 });
 		expect(zeros.max_output_tokens).toBe(16);
-		const { maxTokens: _none, ...unknownLimit } = midConvoModel(false);
-		const registered = await send({ ...unknownLimit, contextWindow: 0 });
+		const registered = await send({
+			...midConvoModel(false),
+			contextWindow: 0,
+			maxTokens: 0,
+			compat: { supportsMaxOutputTokens: false },
+		});
 		expect(registered).not.toHaveProperty("max_output_tokens");
 		// A known output limit is sent as it is, whatever the window.
 		const known = await send({ ...midConvoModel(false), contextWindow: 0, maxTokens: 64_000 });
