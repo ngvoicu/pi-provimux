@@ -105,8 +105,9 @@ const isPiInputKind = (kind: string) => PI_INPUT_KINDS.has(kind);
  * Kinds of input and thinking levels where the entries behind a gateway's model state different lists (the reader's
  * R8 gives unknown): the items every entry states, of those Pi has a place for, in the first entry's order. Each
  * entry's own list is the reader's for that entry alone. Unknown, as the reader gives it, where an account names no
- * entry, where an entry states no list, and where no item is common to all (no level but off, for levels). Only what
- * every entry accepts is offered, so no account the gateway falls back to can refuse it.
+ * entry, where an entry states no list, and where the items in common add nothing to what unknown registers (no kind
+ * but text, no level but off). Only what every entry accepts is offered, so no account the gateway falls back to can
+ * refuse it.
  */
 function itemByItem(
 	data: Dataset,
@@ -125,7 +126,7 @@ function itemByItem(
 	if (lists.length === 0 || lists.some((list) => list === null)) return null;
 	const [first, ...rest] = (lists as string[][]).map((list) => list.filter(kept));
 	const common = [...new Set(first)].filter((item) => rest.every((list) => list.includes(item)));
-	return common.some((item) => field === "input_kinds" || item !== OFF_LEVEL) ? common : null;
+	return common.some((item) => item !== (field === "input_kinds" ? "text" : OFF_LEVEL)) ? common : null;
 }
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>

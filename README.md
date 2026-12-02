@@ -727,7 +727,7 @@ owner, not the account's credential or host.
   an account the server falls back to would refuse (thinking can be turned off only where every entry lists `none`).
   Kinds Pi has no place for (PDF) are left out before they are compared. This is where pi-provimux reads more than
   providers.dev's R8, which has them unknown where two lists differ. They stay unknown where an entry states none, and
-  where the entries have no kind in common, or no level but thinking off. An account that may answer and names no
+  where the entries have nothing in common beyond text input or thinking off. An account that may answer and names no
   entry (neither `answered` nor `expected`) is one of them, of which nothing is known: every value of the name is then
   unknown.
 - **No entry named** (a server whose list is not contract 2: plain CLIProxyAPI, or Provimux before 8.1.8-pmx.4; or a

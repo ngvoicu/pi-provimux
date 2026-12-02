@@ -18,7 +18,7 @@ counts. Nothing is offered that one of the accounts would refuse, whichever of t
 - **GPT-6.1 Terra with a ChatGPT login and an OpenAI key:** the levels low to max (it showed none). The OpenAI key's
   entry can turn thinking off, the login's cannot, so off is not offered.
 - **Unchanged:** a model with one account; a model with an account that names no entry; a model where one entry
-  states no list, or where the entries have nothing in common (no kind, or no level but off). These stay as before.
+  states no list, or where the entries have nothing in common (no level, or no kind but text). These stay as before.
 - **Nothing else changes:** the window, the output limit, the price, the request format, Fast and its prices, the
   declared cache lifetime, the effort switch and the default effort providers.dev publishes, and the saved model list.
   105.0.14 and this version can share that list.
