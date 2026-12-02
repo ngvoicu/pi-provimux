@@ -8,7 +8,7 @@ model, times and token counts. Never a message's text, never a file name: it pri
     python3 scripts/warm-records.py --since 2026-12-03    # sessions started on or after a day (an install, say)
     python3 scripts/warm-records.py --provider provimux --model claude-opus-5-5 --sessions /path/to/sessions
 
-What to look for on a route whose cache keeps one hour (a Claude login through Provimux, pi-provimux 106.0.1 or
+What to look for on a route whose cache keeps one hour (a Claude login through Provimux, pi-provimux 105.0.14 or
 later): one refresh about 3240 s (54 min) after the start of the request it repeats, never 13 to an answer;
 refreshes that read and write nothing; and the request after a refresh reading 80% or more of the prompt before it.
 """

@@ -1,7 +1,7 @@
 /**
  * The guard through Pi's own runner: a real Pi session with this extension, a stand-in gateway answered in memory (no
  * server, no model), and Pi's own cache warmer driven at the instants it schedules, its clock moved on to each. Each
- * case counts the refreshes Pi sends (a request with `max_tokens: 1`). The six cases of the review of 106.0.1's first
+ * case counts the refreshes Pi sends (a request with `max_tokens: 1`). The six cases of the review of 105.0.14's first
  * build, each of which sent paid refreshes it should not have, and the cases that must keep working.
  */
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";

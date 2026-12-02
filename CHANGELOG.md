@@ -4,7 +4,7 @@ To update an installed pi-provimux to any version below: `pi update --extension 
 `pi update --extension git:github.com/ngvoicu/pi-provimux` for a Git install), then `/reload` in each Pi that is open,
 or start Pi again. A bare `pi update` updates Pi itself, not this extension.
 
-## 106.0.1 (not released yet)
+## 105.0.14
 
 **A long wait on a Claude login gets the one cache refresh it needs.** Pi refreshes a prompt cache during a long wait
 on the lifetime the model declares, and sends nothing where none is declared. Nobody declared one for a Provimux model,
@@ -21,7 +21,7 @@ for what it adds, the one lifetime only the gateway can know.
   hour from the first wait. A login and a key at one priority declare nothing until the login has answered, and the
   first wait of a session gets none until two answers in a row come from one account.
 
-**Known limit of 106.0.1: every other account through Provimux declares nothing, so Pi sends no refresh there,** as
+**Known limit of 105.0.14: every other account through Provimux declares nothing, so Pi sends no refresh there,** as
 before this release: an API key (Anthropic, OpenAI) and a Claude login on usage credits or with cloaking off (the
 server adds nothing there); an account whose `adds` is null; an account the server's list does not have, and an answer
 that names no account or no entry; a server without Provimux's contract 2 (plain CLIProxyAPI, Provimux before

@@ -807,7 +807,7 @@ for what it adds.
   lifetime. A fallback is not counted.
 - **After an answer** the row of the account that answered, on the entry it named. An answer whose own report says
   its whole write went to another cache declares nothing.
-- **Everything else declares nothing,** so Pi sends no refresh, as before 106.0.1: an API key, a login on usage
+- **Everything else declares nothing,** so Pi sends no refresh, as before 105.0.14: an API key, a login on usage
   credits or with cloaking off (the server adds nothing), `adds: null`, an account the list does not have or an answer
   that names no account or entry, no list (plain CLIProxyAPI, Provimux before 8.1.8-pmx.4), and every model on the
   Codex format.
