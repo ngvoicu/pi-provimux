@@ -795,6 +795,35 @@ and the value Pi sends for each level) come from Pi's catalog, for a model with 
 
 The prices are list prices, for what Pi counts; they are never what your server or a subscription bills.
 
+## Cache refreshes during a long wait
+
+While an agent waits inside a run (a long tool call, `sleep 3540`), Pi refreshes the prompt cache shortly before it
+expires, on the lifetime the model declares (`promptCache`), and sends nothing where none is declared. pi-provimux
+declares it for the models it sends on Pi's own adapters (the [Claude Messages](#claude-messages-format) and
+[OpenAI Responses](#openai-responses-format-api-keys) models): providers.dev's lifetime for that request on the account
+that answers, with what your server adds there (Provimux's `adds`, such as the 1-hour cache on a Claude login).
+
+- **Before any answer** the lifetime is that of the accounts the server tries first (the highest priority; the
+  shortest where several share it). A fallback is not counted.
+- **After an answer** it is the lifetime of the account that answered, with what the answer reported of its own cache
+  write. pi-provimux registers the model again where that changes, and Pi times the next request on it.
+- **Unknown declares nothing,** so Pi sends no refresh: an account whose `adds` is null, an account the server's list
+  does not have or an answer that names none, no list (plain CLIProxyAPI, Provimux before 8.1.8-pmx.4), a published
+  lifetime of 0 or none, and every model on the Codex format (a ChatGPT login, Devin, Muse, OpenRouter: a refresh
+  there is not measured yet).
+- **A guard on Pi's refreshes:** pi-provimux stops a refresh when the last answer's lifetime is unknown or is not the
+  one Pi timed the run on (a fallback answered, the account went on usage credits, a `models.json` value sits on top).
+  It never sends one Pi would not. A refresh that wrote more than a tenth of its prompt again stops refreshes on that
+  account until an answer reports its own write.
+
+On a Claude login that adds the hour this is one refresh, 54 minutes after the request, where Pi sent 13 when 300 s was
+declared. It needs [pi-cache-keeper](https://github.com/ngvoicu/pi-cache-keeper) 0.12.0 or later, if you use it: up to
+0.11.5 it wrote 300 s into `models.json` for these models, on top of pi-provimux's value.
+
+To check your own runs: `python3 scripts/warm-records.py --provider provimux` (from a clone of this repository) reads
+only the usage records of Pi's session files and prints numbers. `--since 2026-12-03` keeps the sessions started after
+you installed; on a route that keeps the hour, expect one refresh about 3240 s after its request, never 13.
+
 ## What really answered, for pi-cache-keeper
 
 With [pi-cache-keeper](https://github.com/ngvoicu/pi-cache-keeper), after a fallback the footer can name the cache

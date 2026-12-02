@@ -4,6 +4,47 @@ To update an installed pi-provimux to any version below: `pi update --extension 
 `pi update --extension git:github.com/ngvoicu/pi-provimux` for a Git install), then `/reload` in each Pi that is open,
 or start Pi again. A bare `pi update` updates Pi itself, not this extension.
 
+## 106.0.1 (not released yet)
+
+**A long wait gets the cache refreshes its route needs: one an hour where the cache keeps an hour, none where the
+lifetime is unknown.** Pi refreshes a prompt cache during a long wait on the lifetime the model declares, and sends
+nothing where none is declared. Nobody declared one for a Provimux model, so a 59-minute wait got no refresh; before
+pi-cache-keeper 0.12.0 a wrong 300 s was declared there, and Pi sent 13 refreshes an hour where one would do.
+pi-provimux now declares it, on the models it sends in Claude's format and with Pi's OpenAI Responses adapter:
+providers.dev's lifetime for the account that answers, with what your server adds there.
+
+What a long wait inside a run now gets, with Pi asking for its short cache (the default):
+
+- **A Claude login that adds the 1-hour cache** (Provimux within the plan): one refresh, 54 minutes after the request,
+  and a wait just under an hour ends on a warm cache. On Claude Fable 5.2 it is 49.5 minutes: providers.dev's lifetime
+  through Provimux there is 3,300 s.
+- **A Claude login on usage credits, or with cloaking off, and an Anthropic API key:** a refresh every 4.5 minutes
+  (300 s), each a cache read.
+- **An OpenAI API key:** refreshes at 27 and 54 minutes (1,800 s), also with `PI_CACHE_RETENTION=long`, where Pi asks
+  OpenAI for its 30-minute cache.
+- **A name served by several accounts:** before the first answer, the accounts your server tries first; after an answer,
+  the account that answered. A login first with a key as fallback gets the hour from the first wait. When the fallback
+  answers, the wait after that answer gets no refresh, and the next request is timed on the key. Two accounts sharing
+  the top priority: the first wait of a session gets none, until two answers in a row come from one account.
+
+What stays unknown, so Pi sends no refresh: an account whose `adds` is null; an account the server's list does not
+have, and an answer that names none; a server without Provimux's contract 2 (plain CLIProxyAPI, Provimux before
+8.1.8-pmx.4); a lifetime providers.dev publishes as 0 or not at all; and every model on the Codex format (a ChatGPT
+login, Devin, Muse, OpenRouter, a Claude name Pi's catalog lacks, or one whose fallback names no entry), where a
+refresh is not measured yet.
+
+No refresh goes out on a lifetime known to be wrong. pi-provimux stops a refresh when the last answer's own lifetime
+is unknown, or is not the one Pi timed the run on. A refresh that wrote more than a tenth of its prompt again stops
+refreshes on that account until an answer reports its own cache write. pi-provimux never sends a refresh Pi would not.
+
+**Needs** Pi 1.6.0 or later and, for the accounts, Provimux 8.1.8-pmx.4. With
+[pi-cache-keeper](https://github.com/ngvoicu/pi-cache-keeper), **version 0.12.0 or later**: up to 0.11.5 it wrote
+300 s into `models.json` for these models, on top of pi-provimux's value. With such a keeper every refresh on them is
+stopped: nothing is spent, and nothing is protected, until you update it.
+
+`scripts/warm-records.py` counts Pi's cache refreshes in your own session files and prints numbers only (README,
+[Cache refreshes during a long wait](README.md#cache-refreshes-during-a-long-wait)).
+
 ## 105.0.13
 
 - **Needs Provimux 8.1.8-pmx.4 or later.** pi-provimux now reads only Provimux's new model list; an older
