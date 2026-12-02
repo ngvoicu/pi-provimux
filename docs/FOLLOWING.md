@@ -5,8 +5,9 @@ it, with no person in between: the owner's choice of fully automatic releases (2
 dry run is only one asked for by hand with `dry_run=yes` (4.5). When a build shows this file wrong, it is corrected.
 
 **pi 1.6.0 or newer only** (the owner's decision of 2026-11-24). `peerDependencies` say `>=1.6.0`, the lockfile's pi
-is 1.6.0, and every check runs on it. The fork carries no code for older pi, and none for its own older versions or
-their files (2.3).
+is 1.6.0, and every check runs on it; `npm run check` also runs the tests on the newest released pi
+(`test/pi-newest.ts`), the other end of that range. The fork carries no code for older pi, and none for its own older
+versions or their files (2.3).
 
 - **The original:** `router-for-me/pi-cliproxyapi-provider` (MIT), npm `@router-for-me/pi-cliproxyapi-provider`.
 - **The fork:** `ngvoicu/pi-provimux` on GitHub (renamed from `ngvoicu/pi-cliproxyapi-provider` on 2026-11-22),
@@ -174,9 +175,15 @@ lines stops in a conflict, and the resolution keeps the fork's side:
   for pi-ai 1.3 to 1.5 (`MID_CONVO_RESOLVER_SNIPPET`, `patchMidConvoEffort`, `sharedSupportsConfigurationUpdate`,
   `hasNativeMidConvoEffort`), the classic-context path for pi before 0.86 (`adaptTranscriptContext`,
   `supportsTranscriptSource`, `adaptContextForModule`) and the move of the `instructions` pi before 1.6.0 built; the
-  fork has none of them. pi 1.6.0 does that work itself; the fork keeps only what still acts on 1.6.0 (the
-  configuration_update placement, the default GPT base prompt, a hook's `instructions`). A resolution does not bring
-  them back.
+  fork has none of them. pi 1.6.0 does that work itself; the fork keeps only what still acts on 1.6.0 (the default
+  GPT base prompt, a hook's `instructions`). A resolution does not bring them back.
+- **No reshaping of pi's Codex request.** The original moves pi's `configuration_update` items and the request-level
+  effort into a placement of its own (`reshapeConfigurationUpdates`, written for the shape pi 1.6.0 built). Since pi
+  1.6.1 that reshaping moves the request-level effort at the first change of thinking level, and the WebSocket sends
+  the conversation again instead of continuing it. The fork hands on pi's request as pi built it, on every pi version:
+  it changes only an effort the model no longer has (`withSupportedEfforts`) and puts in the leading developer item of
+  a `gpt-` request. When the original changes that function, the follow run stops on a conflict; the resolution keeps
+  it out, and `test/effort-wire.test.ts` fails on a merge that brings it back.
 - **No reader of the fork's own older values.** A settings value is read as written, no old file name or variable
   is read, and `claudeMessagesMode` reads only `"on"` and `"auto"` (anything else is `"off"`).
 - **No other host and no install layout pi 1.6.0 does not have.** The original's support for Oh My Pi (the
@@ -534,7 +541,11 @@ package the manifest names, and the provenance statement's subject is that name,
 sha512. The trusted publisher accepts it: every version since 105.0.2 was published this way.
 
 **The pi version.** `npm ci` gives the lockfile's pi, 1.6.0, the floor `peerDependencies` name; the check step
-first names it (`npm ls @earendil-works/pi-ai @earendil-works/pi-coding-agent`). `follow`'s `test (candidate)` runs
+first names it (`npm ls @earendil-works/pi-ai @earendil-works/pi-coding-agent`). The check's last step,
+`test:pi-newest`, runs the tests once more on npm's latest pi (`PI_NEWEST` names another), in a copy of the tree the
+container makes in a temporary folder of its own, with install scripts off and the tests' temporary folder inside it;
+the folder is removed at the end. A pi release that breaks a test stops the check, and so this test, until the fork is
+fixed. `follow`'s `test (candidate)` runs
 the same steps, so that nothing lands that this test would refuse. A change to that pi is a change to a lockfile
 entry the root's peers reach, so the original cannot make it without the owner (2.6).
 

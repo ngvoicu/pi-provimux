@@ -4,6 +4,28 @@ To update an installed pi-provimux to any version below: `pi update --extension 
 `pi update --extension git:github.com/ngvoicu/pi-provimux` for a Git install), then `/reload` in each Pi that is open,
 or start Pi again. A bare `pi update` updates Pi itself, not this extension.
 
+## Unreleased
+
+**A change of thinking level no longer sends the conversation again** (models on the Codex format, such as a ChatGPT
+login, whose providers.dev entry takes effort updates). pi-provimux now sends Pi's request as Pi builds it. It used to
+reshape it for the shape Pi 1.6.0 built, and since Pi 1.6.1 that reshaping cost the WebSocket its continuation:
+
+- **The first change of thinking level** in a conversation moved the request-level effort and sent the whole
+  conversation again instead of continuing it (Pi 1.6.1 or later). Now the WebSocket continues at every change.
+- **After a turn with only a system message**, the next turn was sent again in full too. Now only that turn itself is,
+  as with Pi on its own: Pi puts its text into the conversation's first item.
+- **After an empty reply cut off by the output limit**, the next turn was sent again. Now it continues, on Pi 1.6.1
+  or later. On Pi 1.6.0, Pi's own request still sends it again once.
+
+Each turn ran at the thinking level you chose, before and now. **On Pi 1.6.0** the request now carries what Pi 1.6.0
+builds: `medium` at the request level, and your level as an update on every turn (the reshaping put your first turn's
+level there instead). Pi's own notes say that on the Codex backend `medium` with a `high` update can reason less than
+`high` at the request level: update Pi to 1.6.1 or later.
+
+**Tests:** Pi's own agent loop over the WebSocket and SSE, against a local server, for a plain conversation, a
+system-only turn, an empty reply, a lost connection, a change inside a tool loop and their reverses; `npm run check`
+also runs the tests on the newest released Pi.
+
 ## 105.0.14
 
 **A long wait on a Claude login gets the one cache refresh it needs.** Pi refreshes a prompt cache during a long wait

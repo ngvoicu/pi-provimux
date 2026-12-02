@@ -810,7 +810,8 @@ describe("pi's CLI with this extension, against a fixture proxy", { timeout: 120
 		const sessions = ["--session-dir", join(root, "sessions")];
 		const first = await pi([...sessions, "--model", CODEX, "-p", "--thinking", "low", "first"]);
 		expect(first.code, said(first)).toBe(0);
-		expect(first.requests.map((r) => r.effort)).toEqual(["low"]);
+		// The effort in force: Pi 1.6.0 sends medium with an update to low, later Pis low at the request level.
+		expect(first.requests.map((r) => r.updates.at(-1) ?? r.effort)).toEqual(["low"]);
 
 		// The proxy drops low from the model; the regular refresh command updates the catalog.
 		models.find((m) => m.slug === "gpt-catalog-fixture")!.levels = ["medium", "high"];

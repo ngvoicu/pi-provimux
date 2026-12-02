@@ -299,7 +299,7 @@ From the original extension:
 - **`/pause` and `/continue`**: hold every request to the provider until you continue.
 - **GPT prompt caching kept**: a `gpt-` request always starts with its base prompt as a developer message, so the
   prompt cache keeps being read.
-- **Thinking level changes that keep the cache**, for models that support them: Pi's own, placed as OpenAI documents.
+- **Thinking level changes that keep the cache**, for models that support them: Pi's own, sent as Pi builds them.
 - **Elapsed time and tokens per second** in Pi's footer.
 - **A fresh Codex WebSocket after compaction**, so the server's context matches the compacted one.
 
@@ -570,7 +570,7 @@ removes or changes that first item.
 
 ## Cache-preserving thinking level changes
 
-Models whose providers.dev entry publishes `effort_updates: true` (for the format the model is sent in: `api.responses` or `api.messages`, else the entry's own capabilities) get Pi's cache-preserving mid-session thinking level changes, with placement following the OpenAI documentation: the effort of the first turn becomes the fixed request-level `reasoning.effort`, and each later change is carried by a `configuration_update` input item placed immediately before the user message it applies to, so switching levels mid-session keeps the prompt prefix — and the upstream prompt cache — intact instead of rewriting it. WebSocket `previous_response_id` continuation also survives level changes. Pi's Codex adapter carries these changes itself; the provider only moves the items to the placement above. Pi records the level it sent on each reply, `none` with thinking off.
+Models whose providers.dev entry publishes `effort_updates: true` (for the format the model is sent in: `api.responses` or `api.messages`, else the entry's own capabilities) get Pi's cache-preserving mid-session thinking level changes. Pi's Codex adapter builds them, and pi-provimux sends Pi's request as Pi built it. On Pi 1.6.1 and later the first turn's effort is the request-level `reasoning.effort` for the whole conversation, and each later change is a `configuration_update` input item, so switching levels keeps the prompt prefix (and the upstream prompt cache) intact, and the WebSocket's `previous_response_id` continuation holds at every change. Pi 1.6.0 sends `medium` at the request level and your level as an update on every turn: your level is in force there too, but Pi's own notes say that on the Codex backend `medium` with a `high` update can reason less than `high` at the request level, and an empty reply cut off by the output limit costs one re-send of the conversation, so Pi 1.6.1 or later is the better choice. The only effort pi-provimux changes is one the model no longer has (a catalog refresh in a resumed conversation): it is moved as Pi moves it, and never sent. Pi records the level it sent on each reply, `none` with thinking off.
 
 providers.dev's answers are kept for a day at `~/.pi/agent/tmp/providers-dev-data.json` (see [Every value from providers.dev](#every-value-from-providersdev)). The copies older versions kept (`providers-dev-prices.json`, `models-dev-cache.json`) are no longer read and can be deleted.
 
