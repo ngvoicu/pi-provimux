@@ -1,9 +1,9 @@
 /**
  * providers.dev's rules for reading its data, R1 to R8 of "Reading the data as a client"
  * (https://providers.dev/docs/api/#reading), as code, over providers.dev's API answers and nothing else. It is the
- * reference reader of providers.dev (`src/core/reading.ts` of its repository) with the same shapes, so that this
- * extension gives the values providers.dev's own reader gives: the worked examples it publishes
- * (https://providers.dev/reading-examples.json, test/fixtures/reading-examples.json) are its tests.
+ * reference reader of providers.dev (`scripts/lib/reference-reader.ts` of its repository) with the same shapes, so
+ * that this extension gives the values providers.dev's own reader gives: that reader's worked examples of version 1
+ * (`tests/fixtures/reading-examples-v1.json` there, test/fixtures/reading-examples.json here) are its tests.
  *
  * It looks up and chooses, and does nothing else: it never multiplies a rate, takes a value from another entry or
  * another source, fills a blank or matches a name. Unknown is null. It reads no file and fetches nothing.
@@ -538,12 +538,30 @@ function agreed<T>(values: T[]): T | null {
 }
 
 /**
+ * The kinds of input and the reasoning levels are lists, read item by item: an item is stated where every one of them
+ * lists it, in the order the first lists them, so thinking can be turned off (none) only where every one of them lists
+ * none. Where one of them states no list, or they have no item in common, the list is unknown; where every one of them
+ * states an empty list, it is empty. The order of the items never makes a list unknown: the same items in another order
+ * are those items, in the first one's order. The service tiers are not read so: a tier is a price, so service_tiers is
+ * the list they all state, as any other value, and a request's tier is priced by the whole row above.
+ */
+function everyOneLists(lists: Array<string[] | null>): string[] | null {
+	const [first, ...rest] = lists;
+	if (!first || rest.some((one) => one === null)) return null;
+	const others = rest as string[][];
+	if (first.length === 0 && others.every((one) => one.length === 0)) return [];
+	const items = [...new Set(first)].filter((item) => others.every((one) => one.includes(item)));
+	return items.length > 0 ? items : null;
+}
+
+/**
  * R8: several entries, and it is not known which serves. A limit or a lifetime is the smallest any states, unknown
  * where one states none. The price is the whole price of the one entry with the highest input price in effect (then
  * the highest output price, then the first ref in character order, then, for one entry two accounts name, the highest
  * cache-write price, an unknown one first: what one account adds may ask a dearer lifetime), unknown where one has
  * none; its billing and
- * price_from go with it. Anything else is what they all state, unknown where two differ.
+ * price_from go with it. The kinds of input and the reasoning levels are read item by item (everyOneLists). Anything
+ * else is what they all state, unknown where two differ.
  */
 function combine(all: Values[]): Values {
 	const priced = all.every((one) => one.price.input !== null);
@@ -567,8 +585,8 @@ function combine(all: Values[]): Values {
 		max_output: smallest(all.map((one) => one.max_output)),
 		lifetime_s: smallest(all.map((one) => one.lifetime_s)),
 		long_retention: agreed(all.map((one) => one.long_retention)),
-		reasoning_levels: agreed(all.map((one) => one.reasoning_levels)),
-		input_kinds: agreed(all.map((one) => one.input_kinds)),
+		reasoning_levels: everyOneLists(all.map((one) => one.reasoning_levels)),
+		input_kinds: everyOneLists(all.map((one) => one.input_kinds)),
 		from_listing: [...new Set(all.flatMap((one) => one.from_listing))].sort() as Values["from_listing"],
 	};
 }

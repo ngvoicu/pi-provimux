@@ -1,9 +1,10 @@
 {
-  "about": "Worked examples of the rules R1 to R8 of providers.dev's \"Reading the data as a client\" (https://providers.dev/docs/api/#reading). Each example is a route, a request's facts (situation) and the values a reader must give for them, over the dataset below, which is fictional except for google/gemini-3.8-flash, cut from providers.dev's answers of 1 December 2026. Copy this file into a client's tests and check that the client gives exactly these values. The summaries are cut to the fields the rules read; a real answer has every key, which a reader ignores where it does not read it. The reference reader is src/core/reading.ts of https://github.com/ngvoicu/providers.dev.",
+  "about": "Worked examples of the rules R1 to R8 of providers.dev's \"Reading the data as a client\" (https://providers.dev/docs/api/#reading). Each example is a route, a request's facts (situation) and the values a reader must give for them, over the dataset below, which is fictional except for google/gemini-3.8-flash, cut from providers.dev's answers of 1 December 2026, and openai-codex/gpt-6.2-astra and claude-subscription/claude-opus-5-5, cut from its answers of 2 December 2026. Copy this file into a client's tests and check that the client gives exactly these values. The summaries are cut to the fields the rules read; a real answer has every key, which a reader ignores where it does not read it. The reference reader is the npm package providers-dev-reading (packages/reading of https://github.com/ngvoicu/providers.dev); this file is its test suite, and reader is the package version it belongs to.",
   "version": 1,
+  "reader": "1.1.0",
   "shapes": {
     "situation": "input_tokens: the request's input, cached tokens included. lifetime: the value of the cache.retention control the client's request carries, null for none. service_tier: the tier the request names, null for none. at: the instant of the request.",
-    "route": "pi_key, pi_login: Pi's provider and model, with an API key or a subscription login. provimux: a gateway's model and its accounts in the order they are tried, each with the entries its answers named, the entry it expects, and what the gateway adds to a request.",
+    "route": "pi_key, pi_login: Pi's provider and model, with an API key or a subscription login. provimux: a gateway's model and its accounts in the order they are tried, each with the entries its answers named, the entry it expects, and what the gateway adds to a request: {} for nothing, null where it cannot say (the lifetime asked is then unknown, R5).",
     "values": "null = unknown. price: US dollars per million tokens in effect for the situation, from the entry's own price fields; on a subscription entry with billing reference they hold the API list price of price_from, which names it. lifetime_s: seconds to rely on for the lifetime asked. from_listing: the values the provider's listing gave (R7)."
   },
   "dataset": {
@@ -1251,6 +1252,887 @@
         },
         "api_twin": null,
         "counted_price": null
+      },
+      {
+        "ref": "openai-codex/gpt-6.2-astra",
+        "provider": "openai-codex",
+        "model": "gpt-6.2-astra",
+        "access": "subscription",
+        "price_from": "openai/gpt-6.2-astra",
+        "price_in": 8,
+        "price_out": 40,
+        "pricing": {
+          "billing": "reference",
+          "introductory": null
+        },
+        "price_at_publication": {
+          "rates": [
+            {
+              "meter": "text.input",
+              "lifetime_s": null,
+              "lifetime_value": null,
+              "amount": 8,
+              "currency": "USD",
+              "unit": {
+                "name": "token",
+                "quantity": 1000000
+              }
+            },
+            {
+              "meter": "text.cache_read",
+              "lifetime_s": null,
+              "lifetime_value": null,
+              "amount": 0.4,
+              "currency": "USD",
+              "unit": {
+                "name": "token",
+                "quantity": 1000000
+              }
+            },
+            {
+              "meter": "text.output",
+              "lifetime_s": null,
+              "lifetime_value": null,
+              "amount": 40,
+              "currency": "USD",
+              "unit": {
+                "name": "token",
+                "quantity": 1000000
+              }
+            },
+            {
+              "meter": "web_search",
+              "lifetime_s": null,
+              "lifetime_value": null,
+              "amount": 10,
+              "currency": "USD",
+              "unit": {
+                "name": "search",
+                "quantity": 1000
+              }
+            },
+            {
+              "meter": "text.cache_write",
+              "lifetime_s": 1800,
+              "lifetime_value": null,
+              "amount": 10,
+              "currency": "USD",
+              "unit": {
+                "name": "token",
+                "quantity": 1000000
+              }
+            },
+            {
+              "meter": "text.cache_write",
+              "lifetime_s": 43200,
+              "lifetime_value": null,
+              "amount": 20,
+              "currency": "USD",
+              "unit": {
+                "name": "token",
+                "quantity": 1000000
+              }
+            }
+          ],
+          "next_change": null,
+          "tiers": [
+            {
+              "input_tokens_above": 272000,
+              "input": 16,
+              "output": 60,
+              "cache_read": 0.8,
+              "cache_write": 20,
+              "cache_write_lifetimes": [
+                {
+                  "lifetime_s": 1800,
+                  "lifetime_value": null,
+                  "price": 20
+                },
+                {
+                  "lifetime_s": 43200,
+                  "lifetime_value": null,
+                  "price": 40
+                }
+              ]
+            }
+          ],
+          "service_tiers": [
+            {
+              "value": "priority",
+              "rates": [
+                {
+                  "meter": "text.input",
+                  "lifetime_s": null,
+                  "lifetime_value": null,
+                  "amount": 16,
+                  "currency": "USD",
+                  "unit": {
+                    "name": "token",
+                    "quantity": 1000000
+                  }
+                },
+                {
+                  "meter": "text.cache_read",
+                  "lifetime_s": null,
+                  "lifetime_value": null,
+                  "amount": 0.8,
+                  "currency": "USD",
+                  "unit": {
+                    "name": "token",
+                    "quantity": 1000000
+                  }
+                },
+                {
+                  "meter": "text.output",
+                  "lifetime_s": null,
+                  "lifetime_value": null,
+                  "amount": 80,
+                  "currency": "USD",
+                  "unit": {
+                    "name": "token",
+                    "quantity": 1000000
+                  }
+                },
+                {
+                  "meter": "web_search",
+                  "lifetime_s": null,
+                  "lifetime_value": null,
+                  "amount": 10,
+                  "currency": "USD",
+                  "unit": {
+                    "name": "search",
+                    "quantity": 1000
+                  }
+                },
+                {
+                  "meter": "text.cache_write",
+                  "lifetime_s": 1800,
+                  "lifetime_value": null,
+                  "amount": 20,
+                  "currency": "USD",
+                  "unit": {
+                    "name": "token",
+                    "quantity": 1000000
+                  }
+                },
+                {
+                  "meter": "text.cache_write",
+                  "lifetime_s": 43200,
+                  "lifetime_value": null,
+                  "amount": 40,
+                  "currency": "USD",
+                  "unit": {
+                    "name": "token",
+                    "quantity": 1000000
+                  }
+                }
+              ],
+              "tiers": [
+                {
+                  "input_tokens_above": 272000,
+                  "input": 32,
+                  "output": 120,
+                  "cache_read": 1.6,
+                  "cache_write": 40,
+                  "cache_write_lifetimes": [
+                    {
+                      "lifetime_s": 1800,
+                      "lifetime_value": null,
+                      "price": 40
+                    },
+                    {
+                      "lifetime_s": 43200,
+                      "lifetime_value": null,
+                      "price": 80
+                    }
+                  ]
+                }
+              ],
+              "next_change": null
+            },
+            {
+              "value": "ultrafast",
+              "rates": [
+                {
+                  "meter": "text.input",
+                  "lifetime_s": null,
+                  "lifetime_value": null,
+                  "amount": 24,
+                  "currency": "USD",
+                  "unit": {
+                    "name": "token",
+                    "quantity": 1000000
+                  }
+                },
+                {
+                  "meter": "text.cache_read",
+                  "lifetime_s": null,
+                  "lifetime_value": null,
+                  "amount": 1.2,
+                  "currency": "USD",
+                  "unit": {
+                    "name": "token",
+                    "quantity": 1000000
+                  }
+                },
+                {
+                  "meter": "text.output",
+                  "lifetime_s": null,
+                  "lifetime_value": null,
+                  "amount": 120,
+                  "currency": "USD",
+                  "unit": {
+                    "name": "token",
+                    "quantity": 1000000
+                  }
+                },
+                {
+                  "meter": "web_search",
+                  "lifetime_s": null,
+                  "lifetime_value": null,
+                  "amount": 10,
+                  "currency": "USD",
+                  "unit": {
+                    "name": "search",
+                    "quantity": 1000
+                  }
+                },
+                {
+                  "meter": "text.cache_write",
+                  "lifetime_s": 1800,
+                  "lifetime_value": null,
+                  "amount": 30,
+                  "currency": "USD",
+                  "unit": {
+                    "name": "token",
+                    "quantity": 1000000
+                  }
+                },
+                {
+                  "meter": "text.cache_write",
+                  "lifetime_s": 43200,
+                  "lifetime_value": null,
+                  "amount": 60,
+                  "currency": "USD",
+                  "unit": {
+                    "name": "token",
+                    "quantity": 1000000
+                  }
+                }
+              ],
+              "tiers": [
+                {
+                  "input_tokens_above": 272000,
+                  "input": 48,
+                  "output": 180,
+                  "cache_read": 2.4,
+                  "cache_write": 60,
+                  "cache_write_lifetimes": [
+                    {
+                      "lifetime_s": 1800,
+                      "lifetime_value": null,
+                      "price": 60
+                    },
+                    {
+                      "lifetime_s": 43200,
+                      "lifetime_value": null,
+                      "price": 120
+                    }
+                  ]
+                }
+              ],
+              "next_change": {
+                "at": "2027-03-01T00:00:00.000Z",
+                "rates": [
+                  {
+                    "meter": "text.input",
+                    "lifetime_s": null,
+                    "lifetime_value": null,
+                    "amount": 48,
+                    "currency": "USD",
+                    "unit": {
+                      "name": "token",
+                      "quantity": 1000000
+                    }
+                  },
+                  {
+                    "meter": "text.cache_read",
+                    "lifetime_s": null,
+                    "lifetime_value": null,
+                    "amount": 2.4,
+                    "currency": "USD",
+                    "unit": {
+                      "name": "token",
+                      "quantity": 1000000
+                    }
+                  },
+                  {
+                    "meter": "text.output",
+                    "lifetime_s": null,
+                    "lifetime_value": null,
+                    "amount": 240,
+                    "currency": "USD",
+                    "unit": {
+                      "name": "token",
+                      "quantity": 1000000
+                    }
+                  },
+                  {
+                    "meter": "web_search",
+                    "lifetime_s": null,
+                    "lifetime_value": null,
+                    "amount": 10,
+                    "currency": "USD",
+                    "unit": {
+                      "name": "search",
+                      "quantity": 1000
+                    }
+                  },
+                  {
+                    "meter": "text.cache_write",
+                    "lifetime_s": 1800,
+                    "lifetime_value": null,
+                    "amount": 60,
+                    "currency": "USD",
+                    "unit": {
+                      "name": "token",
+                      "quantity": 1000000
+                    }
+                  },
+                  {
+                    "meter": "text.cache_write",
+                    "lifetime_s": 43200,
+                    "lifetime_value": null,
+                    "amount": 120,
+                    "currency": "USD",
+                    "unit": {
+                      "name": "token",
+                      "quantity": 1000000
+                    }
+                  }
+                ],
+                "tiers": [
+                  {
+                    "input_tokens_above": 272000,
+                    "input": 96,
+                    "output": 360,
+                    "cache_read": 4.8,
+                    "cache_write": 120,
+                    "cache_write_lifetimes": [
+                      {
+                        "lifetime_s": 1800,
+                        "lifetime_value": null,
+                        "price": 120
+                      },
+                      {
+                        "lifetime_s": 43200,
+                        "lifetime_value": null,
+                        "price": 240
+                      }
+                    ]
+                  }
+                ]
+              }
+            }
+          ]
+        },
+        "safe": {
+          "input_window": {
+            "value": 922000
+          },
+          "max_output": {
+            "value": 128000
+          },
+          "cache_short": {
+            "value": 1200
+          },
+          "cache_long": {
+            "value": null
+          },
+          "price": {
+            "source": "models.dev",
+            "sources": [
+              {
+                "source": "models.dev",
+                "tiers": [
+                  {
+                    "input_tokens_above": 272000,
+                    "input": 16,
+                    "output": 60,
+                    "cache_read": 0.8,
+                    "cache_write": 20,
+                    "cache_write_lifetimes": [
+                      {
+                        "lifetime_s": 1800,
+                        "lifetime_value": null,
+                        "price": 20
+                      },
+                      {
+                        "lifetime_s": 43200,
+                        "lifetime_value": null,
+                        "price": 40
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        "cache_lifetime": {
+          "lifetimes": [
+            {
+              "retention_profile": "short",
+              "basis": "measured",
+              "client": "agent+cliproxyapi",
+              "lifetime_s": 0
+            },
+            {
+              "retention_profile": "short",
+              "basis": "measured",
+              "client": "cliproxyapi",
+              "lifetime_s": 0
+            },
+            {
+              "retention_profile": "short",
+              "basis": "measured",
+              "client": "codex-cli",
+              "lifetime_s": 1200
+            }
+          ]
+        },
+        "request_controls": {
+          "items": [
+            {
+              "id": "cache.retention",
+              "support": "unsupported",
+              "options": null,
+              "default": null,
+              "conditions": [
+                "Measured: the plan refused prompt_cache_options (ttl \"12h\") with HTTP 400, \"prompt_cache_options is not supported on this model\" (2026-11-30). OpenAI documents no cache lifetime for the plan."
+              ]
+            },
+            {
+              "id": "service_tier",
+              "support": "supported",
+              "options": [
+                {
+                  "value": "priority",
+                  "attributes": null,
+                  "settings": null,
+                  "when": null
+                },
+                {
+                  "value": "ultrafast",
+                  "attributes": null,
+                  "settings": null,
+                  "when": null
+                }
+              ],
+              "default": null,
+              "conditions": []
+            }
+          ]
+        },
+        "pi": {
+          "ref": "openai-codex/gpt-6.2-astra"
+        },
+        "api_twin": {
+          "id": "openai/gpt-6.2-astra"
+        },
+        "counted_price": {
+          "source": "models.dev",
+          "sources": [
+            {
+              "source": "models.dev",
+              "withheld": false,
+              "input": 8,
+              "output": 40,
+              "cache_read": 0.4,
+              "cache_write": null,
+              "cache_write_lifetimes": [
+                {
+                  "lifetime_s": 1800,
+                  "lifetime_value": null,
+                  "price": 10
+                },
+                {
+                  "lifetime_s": 43200,
+                  "lifetime_value": null,
+                  "price": 20
+                }
+              ],
+              "tiers": [
+                {
+                  "input_tokens_above": 272000,
+                  "input": 16,
+                  "output": 60,
+                  "cache_read": 0.8,
+                  "cache_write": 20,
+                  "cache_write_lifetimes": [
+                    {
+                      "lifetime_s": 1800,
+                      "lifetime_value": null,
+                      "price": 20
+                    },
+                    {
+                      "lifetime_s": 43200,
+                      "lifetime_value": null,
+                      "price": 40
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "source": "pi.dev",
+              "withheld": false,
+              "input": 8,
+              "output": 40,
+              "cache_read": 0.4,
+              "cache_write": 10,
+              "cache_write_lifetimes": [],
+              "tiers": [
+                {
+                  "input_tokens_above": 272000,
+                  "input": 16,
+                  "output": 60,
+                  "cache_read": 0.8,
+                  "cache_write": 20,
+                  "cache_write_lifetimes": []
+                }
+              ]
+            }
+          ]
+        }
+      },
+      {
+        "ref": "claude-subscription/claude-opus-5-5",
+        "provider": "claude-subscription",
+        "model": "claude-opus-5-5",
+        "access": "subscription",
+        "price_from": "anthropic/claude-opus-5-5",
+        "price_in": 4,
+        "price_out": 20,
+        "pricing": {
+          "billing": "reference",
+          "introductory": null
+        },
+        "price_at_publication": {
+          "rates": [
+            {
+              "meter": "text.input",
+              "lifetime_s": null,
+              "lifetime_value": null,
+              "amount": 4,
+              "currency": "USD",
+              "unit": {
+                "name": "token",
+                "quantity": 1000000
+              }
+            },
+            {
+              "meter": "text.cache_read",
+              "lifetime_s": null,
+              "lifetime_value": null,
+              "amount": 0.2,
+              "currency": "USD",
+              "unit": {
+                "name": "token",
+                "quantity": 1000000
+              }
+            },
+            {
+              "meter": "text.output",
+              "lifetime_s": null,
+              "lifetime_value": null,
+              "amount": 20,
+              "currency": "USD",
+              "unit": {
+                "name": "token",
+                "quantity": 1000000
+              }
+            },
+            {
+              "meter": "web_search",
+              "lifetime_s": null,
+              "lifetime_value": null,
+              "amount": 10,
+              "currency": "USD",
+              "unit": {
+                "name": "search",
+                "quantity": 1000
+              }
+            },
+            {
+              "meter": "text.cache_write",
+              "lifetime_s": 300,
+              "lifetime_value": null,
+              "amount": 5,
+              "currency": "USD",
+              "unit": {
+                "name": "token",
+                "quantity": 1000000
+              }
+            },
+            {
+              "meter": "text.cache_write",
+              "lifetime_s": 3600,
+              "lifetime_value": null,
+              "amount": 8,
+              "currency": "USD",
+              "unit": {
+                "name": "token",
+                "quantity": 1000000
+              }
+            }
+          ],
+          "next_change": null,
+          "tiers": [],
+          "service_tiers": [
+            {
+              "value": "fast",
+              "rates": [
+                {
+                  "meter": "text.input",
+                  "lifetime_s": null,
+                  "lifetime_value": null,
+                  "amount": 8,
+                  "currency": "USD",
+                  "unit": {
+                    "name": "token",
+                    "quantity": 1000000
+                  }
+                },
+                {
+                  "meter": "text.cache_read",
+                  "lifetime_s": null,
+                  "lifetime_value": null,
+                  "amount": 0.4,
+                  "currency": "USD",
+                  "unit": {
+                    "name": "token",
+                    "quantity": 1000000
+                  }
+                },
+                {
+                  "meter": "text.output",
+                  "lifetime_s": null,
+                  "lifetime_value": null,
+                  "amount": 40,
+                  "currency": "USD",
+                  "unit": {
+                    "name": "token",
+                    "quantity": 1000000
+                  }
+                },
+                {
+                  "meter": "web_search",
+                  "lifetime_s": null,
+                  "lifetime_value": null,
+                  "amount": 10,
+                  "currency": "USD",
+                  "unit": {
+                    "name": "search",
+                    "quantity": 1000
+                  }
+                },
+                {
+                  "meter": "text.cache_write",
+                  "lifetime_s": 300,
+                  "lifetime_value": null,
+                  "amount": 10,
+                  "currency": "USD",
+                  "unit": {
+                    "name": "token",
+                    "quantity": 1000000
+                  }
+                },
+                {
+                  "meter": "text.cache_write",
+                  "lifetime_s": 3600,
+                  "lifetime_value": null,
+                  "amount": 16,
+                  "currency": "USD",
+                  "unit": {
+                    "name": "token",
+                    "quantity": 1000000
+                  }
+                }
+              ],
+              "tiers": [],
+              "next_change": null
+            }
+          ]
+        },
+        "safe": {
+          "input_window": {
+            "value": 1000000
+          },
+          "max_output": {
+            "value": 128000
+          },
+          "cache_short": {
+            "value": 300
+          },
+          "cache_long": {
+            "value": 3600
+          },
+          "price": {
+            "source": "models.dev",
+            "sources": [
+              {
+                "source": "models.dev",
+                "tiers": []
+              }
+            ]
+          }
+        },
+        "cache_lifetime": {
+          "lifetimes": [
+            {
+              "retention_profile": "short",
+              "basis": "documented",
+              "client": null,
+              "lifetime_s": 300
+            },
+            {
+              "retention_profile": "long",
+              "basis": "documented",
+              "client": null,
+              "lifetime_s": 3600
+            },
+            {
+              "retention_profile": "long",
+              "basis": "measured",
+              "client": "agent+cliproxyapi",
+              "lifetime_s": 3600
+            },
+            {
+              "retention_profile": "long",
+              "basis": "measured",
+              "client": "claude-code",
+              "lifetime_s": 3600
+            },
+            {
+              "retention_profile": "long",
+              "basis": "measured",
+              "client": "cliproxyapi",
+              "lifetime_s": 3600
+            },
+            {
+              "retention_profile": "long",
+              "basis": "measured",
+              "client": "cliproxyapi",
+              "lifetime_s": 3600
+            },
+            {
+              "retention_profile": "long",
+              "basis": "measured",
+              "client": "pi",
+              "lifetime_s": 3600
+            }
+          ]
+        },
+        "request_controls": {
+          "items": [
+            {
+              "id": "cache.retention",
+              "support": "supported",
+              "options": [
+                {
+                  "value": "5m",
+                  "attributes": {
+                    "retention_s": 300,
+                    "profile": "short"
+                  },
+                  "settings": [
+                    {
+                      "location": "body",
+                      "path": "/cache_control/type",
+                      "scope": "content_block",
+                      "value": "ephemeral"
+                    }
+                  ],
+                  "when": null
+                },
+                {
+                  "value": "1h",
+                  "attributes": {
+                    "retention_s": 3600,
+                    "profile": "long"
+                  },
+                  "settings": [
+                    {
+                      "location": "body",
+                      "path": "/cache_control/type",
+                      "scope": "content_block",
+                      "value": "ephemeral"
+                    },
+                    {
+                      "location": "body",
+                      "path": "/cache_control/ttl",
+                      "scope": "content_block",
+                      "value": "1h"
+                    }
+                  ],
+                  "when": null
+                }
+              ],
+              "default": {
+                "value": "5m"
+              },
+              "conditions": []
+            },
+            {
+              "id": "service_tier",
+              "support": "unknown",
+              "options": null,
+              "default": null,
+              "conditions": []
+            }
+          ]
+        },
+        "pi": null,
+        "api_twin": {
+          "id": "anthropic/claude-opus-5-5"
+        },
+        "counted_price": {
+          "source": "models.dev",
+          "sources": [
+            {
+              "source": "models.dev",
+              "withheld": false,
+              "input": 4,
+              "output": 20,
+              "cache_read": 0.2,
+              "cache_write": null,
+              "cache_write_lifetimes": [
+                {
+                  "lifetime_s": 300,
+                  "lifetime_value": null,
+                  "price": 5
+                },
+                {
+                  "lifetime_s": 3600,
+                  "lifetime_value": null,
+                  "price": 8
+                }
+              ],
+              "tiers": []
+            },
+            {
+              "source": "pi.dev",
+              "withheld": false,
+              "input": 4,
+              "output": 20,
+              "cache_read": 0.2,
+              "cache_write": 5,
+              "cache_write_lifetimes": [],
+              "tiers": []
+            }
+          ]
+        }
       }
     ],
     "listings": [
@@ -2225,7 +3107,7 @@
         "R7",
         "R8"
       ],
-      "says": "One name, a login and a key, either may answer: the smallest limits (one of them listed), the dearest whole price (acme-plan's, input 2 against 0.5), the rest unknown where they differ.",
+      "says": "One name, a login and a key, either may answer: the smallest limits (one of them listed), the dearest whole price (acme-plan's, input 2 against 0.5), access and the long option unknown where they differ. Since API 1.27.2 the kinds are read item by item: text, which both list; the levels have no item in common, so unknown.",
       "route": {
         "kind": "provimux",
         "model": "acme-large",
@@ -2273,7 +3155,9 @@
         "lifetime_s": 300,
         "long_retention": null,
         "reasoning_levels": null,
-        "input_kinds": null,
+        "input_kinds": [
+          "text"
+        ],
         "from_listing": [
           "window"
         ]
@@ -2831,6 +3715,214 @@
         "max_output": 65536,
         "lifetime_s": null,
         "long_retention": null,
+        "reasoning_levels": null,
+        "input_kinds": null,
+        "from_listing": []
+      }
+    },
+    {
+      "id": "r5-codex-login-adds-nothing",
+      "rules": [
+        "R2",
+        "R5",
+        "R6"
+      ],
+      "says": "A Codex login names openai-codex/gpt-6.2-astra and Provimux states it adds nothing ({}). The entry has no lifetime option (cache.retention is unsupported on the plan), so no lifetime is known: the short profile, whose value for the reader's own client is measured, 0 s (no cache to rely on, R6), and the shortest write, the 30-minute one, 10. Compare r5-codex-login-adds-unknown.",
+      "route": {
+        "kind": "provimux",
+        "model": "gpt-6.2-astra",
+        "accounts": [
+          {
+            "access": "login",
+            "answered": [
+              "openai-codex/gpt-6.2-astra"
+            ],
+            "expected": null,
+            "adds": {}
+          }
+        ]
+      },
+      "situation": {
+        "input_tokens": 50000,
+        "lifetime": null,
+        "service_tier": null,
+        "at": "2027-01-10T06:00:00.000Z"
+      },
+      "values": {
+        "entries": [
+          "openai-codex/gpt-6.2-astra"
+        ],
+        "access": "subscription",
+        "billing": "reference",
+        "price_from": "openai/gpt-6.2-astra",
+        "price": {
+          "input": 8,
+          "output": 40,
+          "cache_read": 0.4,
+          "cache_write": 10
+        },
+        "window": 922000,
+        "max_output": 128000,
+        "lifetime_s": 0,
+        "long_retention": null,
+        "reasoning_levels": null,
+        "input_kinds": null,
+        "from_listing": []
+      }
+    },
+    {
+      "id": "r5-codex-login-adds-unknown",
+      "rules": [
+        "R2",
+        "R5"
+      ],
+      "says": "The same Codex login, but Provimux states adds null: a payload rule it is configured with can reach the request's prompt_cache_options or prompt_cache_retention. Where the gateway states that what it adds is unknown (`adds` null), the value the request carries is unknown: no lifetime and no write price, whatever the client sent. The 30-minute write at 10 could be a 12-hour write at 20. Input, output and cache read stand.",
+      "route": {
+        "kind": "provimux",
+        "model": "gpt-6.2-astra",
+        "accounts": [
+          {
+            "access": "login",
+            "answered": [
+              "openai-codex/gpt-6.2-astra"
+            ],
+            "expected": null,
+            "adds": null
+          }
+        ]
+      },
+      "situation": {
+        "input_tokens": 50000,
+        "lifetime": null,
+        "service_tier": null,
+        "at": "2027-01-10T06:00:00.000Z"
+      },
+      "values": {
+        "entries": [
+          "openai-codex/gpt-6.2-astra"
+        ],
+        "access": "subscription",
+        "billing": "reference",
+        "price_from": "openai/gpt-6.2-astra",
+        "price": {
+          "input": 8,
+          "output": 40,
+          "cache_read": 0.4,
+          "cache_write": null
+        },
+        "window": 922000,
+        "max_output": 128000,
+        "lifetime_s": null,
+        "long_retention": null,
+        "reasoning_levels": null,
+        "input_kinds": null,
+        "from_listing": []
+      }
+    },
+    {
+      "id": "r5-claude-login-adds-unknown",
+      "rules": [
+        "R2",
+        "R5"
+      ],
+      "says": "A Claude login named claude-subscription/claude-opus-5-5 with adds null: a payload rule can reach the request's cache_control. Where the gateway states that what it adds is unknown (`adds` null), the value the request carries is unknown: no lifetime and no write price, whatever the client sent. The client sent 5m, and neither it nor the control's default stands in (5m at 5 or 1h at 8). Input, output and cache read stand.",
+      "route": {
+        "kind": "provimux",
+        "model": "claude-opus-5-5",
+        "accounts": [
+          {
+            "access": "login",
+            "answered": [
+              "claude-subscription/claude-opus-5-5"
+            ],
+            "expected": null,
+            "adds": null
+          }
+        ]
+      },
+      "situation": {
+        "input_tokens": 50000,
+        "lifetime": "5m",
+        "service_tier": null,
+        "at": "2027-01-10T06:00:00.000Z"
+      },
+      "values": {
+        "entries": [
+          "claude-subscription/claude-opus-5-5"
+        ],
+        "access": "subscription",
+        "billing": "reference",
+        "price_from": "anthropic/claude-opus-5-5",
+        "price": {
+          "input": 4,
+          "output": 20,
+          "cache_read": 0.2,
+          "cache_write": null
+        },
+        "window": 1000000,
+        "max_output": 128000,
+        "lifetime_s": null,
+        "long_retention": {
+          "value": "1h"
+        },
+        "reasoning_levels": null,
+        "input_kinds": null,
+        "from_listing": []
+      }
+    },
+    {
+      "id": "r8-claude-entry-on-two-accounts-one-adds-unknown",
+      "rules": [
+        "R2",
+        "R5",
+        "R8"
+      ],
+      "says": "Before any answer, two Claude logins are expected to serve claude-subscription/claude-opus-5-5. Provimux adds 1h on the first and states adds null on the second. The entry is a candidate on each: the first asks the long profile, 3600 s with the write at 8; on the second the lifetime and the write price are unknown (R5). The smallest lifetime is unknown, since one states none. Input, output and ref are the same, so the cache write decides. When two accounts name the same entry, an unknown write price ranks as the dearest (never priced at the known one). So the whole price has no cache-write price, not the first account's 8.",
+      "route": {
+        "kind": "provimux",
+        "model": "claude-opus-5-5",
+        "accounts": [
+          {
+            "access": "login",
+            "answered": [],
+            "expected": "claude-subscription/claude-opus-5-5",
+            "adds": {
+              "cache.retention": "1h"
+            }
+          },
+          {
+            "access": "login",
+            "answered": [],
+            "expected": "claude-subscription/claude-opus-5-5",
+            "adds": null
+          }
+        ]
+      },
+      "situation": {
+        "input_tokens": 50000,
+        "lifetime": null,
+        "service_tier": null,
+        "at": "2027-01-10T06:00:00.000Z"
+      },
+      "values": {
+        "entries": [
+          "claude-subscription/claude-opus-5-5"
+        ],
+        "access": "subscription",
+        "billing": "reference",
+        "price_from": "anthropic/claude-opus-5-5",
+        "price": {
+          "input": 4,
+          "output": 20,
+          "cache_read": 0.2,
+          "cache_write": null
+        },
+        "window": 1000000,
+        "max_output": 128000,
+        "lifetime_s": null,
+        "long_retention": {
+          "value": "1h"
+        },
         "reasoning_levels": null,
         "input_kinds": null,
         "from_listing": []

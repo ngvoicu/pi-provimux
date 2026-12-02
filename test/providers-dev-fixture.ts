@@ -35,6 +35,12 @@ export function withEntry(
 	const [provider, ...rest] = ref.split("/");
 	const model = rest.join("/");
 	const source = data.summaries.find((one) => one.ref === from)!;
+	// An entry the examples already hold under this ref (cut from providers.dev's answers) is replaced, not shadowed.
+	data.summaries = data.summaries.filter((one) => one.ref !== ref);
+	for (const listing of data.listings.filter((one) => one.provider === provider))
+		listing.models = (listing.models ?? []).filter(
+			(one: any) => !(one.id === model || (one.entry?.provider === provider && one.entry?.model === model)),
+		);
 	data.summaries.push({ ...structuredClone(source), ref, provider, model, pi: null });
 	const row = data.listings
 		.find((one) => one.provider === source.provider)

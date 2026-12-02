@@ -1,6 +1,7 @@
 /**
- * Kinds of input and thinking levels item by item: where the entries behind a gateway's model state different lists,
- * a kind every entry states and a level every entry lists; everything else as 105.0.14 registered it.
+ * Kinds of input and thinking levels item by item, as providers.dev's reader reads them (R8, API 1.27.2): where the
+ * entries behind a gateway's model state different lists, a kind every entry states and a level every entry lists;
+ * everything else as 105.0.14 registered it.
  * `item-by-item-main.json` is what 105.0.14 (c880502) registered for the fixture's shapes with Claude Messages on
  * Auto, per Fast mode.
  */
@@ -64,9 +65,9 @@ describe("what is registered for several entries whose lists differ", () => {
 
 	it("a login first and a key as fallback: the kinds both state, the levels both list; none only where both do", () => {
 		const terra = route(account("login", TERRA_LOGIN), account("key", TERRA_KEY));
-		// The shared reader still reads them as unknown (R8): its rule is unchanged.
-		expect(read(data, terra, SITUATION).input_kinds).toBeNull();
-		expect(read(data, terra, SITUATION).reasoning_levels).toBeNull();
+		// The reader reads them item by item (R8), and what is registered is what it gives, kept to what Pi has.
+		expect(read(data, terra, SITUATION).input_kinds).toEqual(["text", "image"]);
+		expect(read(data, terra, SITUATION).reasoning_levels).toEqual(LOW_TO_MAX);
 		expect(values(terra).input_kinds).toEqual(["text", "image"]);
 		expect(values(terra).reasoning_levels).toEqual(LOW_TO_MAX);
 		// The same whichever account the list gives first, and when the gateway only expects the entries.
@@ -98,9 +99,11 @@ describe("what is registered for several entries whose lists differ", () => {
 		expect(shown.reasoning_levels).toEqual(LOW_TO_MAX);
 	});
 
-	it("no level in common, or none but off: the levels stay unknown", () => {
+	it("no level in common: unknown; none the only level in common: none, thinking off only", () => {
 		expect(values(route(account("login", LOW_LOGIN), account("key", HIGH_KEY))).reasoning_levels).toBeNull();
-		expect(values(route(account("login", OFF_LOW_LOGIN), account("key", OFF_HIGH_KEY))).reasoning_levels).toBeNull();
+		expect(values(route(account("login", OFF_LOW_LOGIN), account("key", OFF_HIGH_KEY))).reasoning_levels).toEqual([
+			"none",
+		]);
 	});
 
 	it("an account that names no entry, first or as fallback: unknown, as the reader gives it", () => {
@@ -182,6 +185,8 @@ const CHANGED: Record<string, string[]> = {
 	"terra-key-first": ["compat", "input", "reasoning", "reasoningDefault", "thinkingLevelMap"],
 	"opus-shape": ["input"],
 	"no-kinds": ["reasoning", "thinkingLevelMap"],
+	// Off the only level both list: no reasoning, as before, with Pi's map saying off (R8 states none there).
+	"only-off-common": ["thinkingLevelMap"],
 	"claude-opus-5-5": ["input"],
 	"claude-sonnet-5-5": ["input"],
 	"claude-haiku-5-5": ["input"],

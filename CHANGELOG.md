@@ -10,15 +10,17 @@ or start Pi again. A bare `pi update` updates Pi itself, not this extension.
 key as its fallback (a ChatGPT login and an OpenAI key; Claude logins and Anthropic keys) got its kinds of input and
 its thinking levels only where every account's providers.dev entry stated the very same list. A Claude login's entry
 states text and image, an Anthropic key's text, image and PDF: the lists differed, so the model was registered as text
-only, and an image you attached was not sent. Now each is read item by item: a kind of input is registered when every
-entry states it, and a thinking level is offered when every entry lists it. PDF, which Pi has no place for, no longer
-counts. Nothing is offered that one of the accounts would refuse, whichever of them the server ends up using.
+only, and an image you attached was not sent. Now each is read item by item, as providers.dev's guide now says
+(API 1.27.2): a kind of input is registered when every entry states it, and a thinking level is offered when every
+entry lists it. PDF, which Pi has no place for, no longer counts. Nothing is offered that one of the accounts would
+refuse, whichever of them the server ends up using.
 
 - **Every Claude model with a login and a key, GPT-6.2 Sol and Astra, GPT-6.1 Terra:** an attached image is sent.
 - **GPT-6.1 Terra with a ChatGPT login and an OpenAI key:** the levels low to max (it showed none). The OpenAI key's
   entry can turn thinking off, the login's cannot, so off is not offered.
 - **Unchanged:** a model with one account; a model with an account that names no entry; a model where one entry
-  states no list, or where the entries have nothing in common (no level, or no kind but text). These stay as before.
+  states no list, or where the entries have no item in common. These stay as before. Where the only level every entry
+  lists is `none`, the model has thinking off only, as an unknown list gives it.
 - **Nothing else changes:** the window, the output limit, the price, the request format, Fast and its prices, the
   declared cache lifetime, the effort switch and the default effort providers.dev publishes, and the saved model list.
   105.0.14 and this version can share that list.

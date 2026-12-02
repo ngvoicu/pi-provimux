@@ -722,12 +722,12 @@ owner, not the account's credential or host.
 - **Several entries, and it is not known which answers** (a login with an API key as its fallback, or one name that
   answered as two models): the smallest window and output limit, unknown where one of them has none, and the whole
   price of the dearest entry (the highest input price, then the highest output price, then the first ref in character
-  order). Parts of two entries are never mixed. Levels and kinds of input are read item by item: a kind of input is
-  registered when every entry states it, and a level is offered when every entry lists it, so nothing is offered that
-  an account the server falls back to would refuse (thinking can be turned off only where every entry lists `none`).
-  Kinds Pi has no place for (PDF) are left out before they are compared. This is where pi-provimux reads more than
-  providers.dev's R8, which has them unknown where two lists differ. They stay unknown where an entry states none, and
-  where the entries have nothing in common beyond text input or thinking off. An account that may answer and names no
+  order). Parts of two entries are never mixed. Levels and kinds of input are read item by item, as providers.dev's
+  guide says (R8, API 1.27.2): a kind of input is registered when every entry states it, and a level is offered when
+  every entry lists it, in the order the first entry lists them, so nothing is offered that an account the server
+  falls back to would refuse (thinking can be turned off only where every entry lists `none`). Kinds Pi has no place
+  for (PDF) are then left out. They are unknown where an entry states none, or where the entries have no item in
+  common. An account that may answer and names no
   entry (neither `answered` nor `expected`) is one of them, of which nothing is known: every value of the name is then
   unknown.
 - **No entry named** (a server whose list is not contract 2: plain CLIProxyAPI, or Provimux before 8.1.8-pmx.4; or a
