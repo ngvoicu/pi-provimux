@@ -4,6 +4,18 @@ To update an installed pi-provimux to any version below: `pi update --extension 
 `pi update --extension git:github.com/ngvoicu/pi-provimux` for a Git install), then `/reload` in each Pi that is open,
 or start Pi again. A bare `pi update` updates Pi itself, not this extension.
 
+## 106.0.1
+
+- **A change of thinking level in a conversation no longer resends it, on Pi 1.6.1 or later** (ChatGPT-login
+  models over the Codex format). With Pi 1.6.1 or 1.7.0, the first change of thinking level in a conversation moved
+  the request-level effort to the new level, for the rest of the conversation, and the WebSocket sent the whole
+  conversation again instead of continuing it; the prompt cache was likely missed there once. Each turn still ran at
+  the level you chose. Now the request-level effort stays the first turn's, a change goes as an update before its
+  message, and the WebSocket continues on every request, as on Pi 1.6.0. Pi 1.6.1 puts the first turn's effort at the
+  request level itself; pi-provimux took Pi's first update for it, which on Pi 1.6.1 is the first change.
+- **Tests:** request bodies as Pi 1.6.0 and as Pi 1.6.1 and later build them, and a conversation over the WebSocket
+  on the installed Pi; `npm run check` now runs the tests on the newest released Pi too.
+
 ## Unreleased
 
 **Every value Pi registers for a model now comes from providers.dev, as published.** That covers the price, the

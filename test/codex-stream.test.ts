@@ -971,17 +971,22 @@ describe("reshapeConfigurationUpdates", () => {
 	it("promotes a lone trailing update to the request level", () => {
 		// First request of a session whose first turn is still in a tool loop:
 		// the only update is the first turn's effort, so it becomes the
-		// request-level effort and no update item remains.
-		const body = reshapeConfigurationUpdates({
-			model: "gpt-6-sol",
-			reasoning: { effort: PI_EFFORT },
-			input: [
-				user("one"),
-				{ type: "function_call", call_id: "c1", name: "t", arguments: "{}" },
-				{ type: "function_call_output", call_id: "c1", output: "o" },
-				update("high"),
-			],
-		});
+		// request-level effort and no update item remains. Pi 1.6.0's placement, named: from the body alone, an answer
+		// before the first update reads as Pi 1.6.1's, where that update is a change.
+		const body = reshapeConfigurationUpdates(
+			{
+				model: "gpt-6-sol",
+				reasoning: { effort: PI_EFFORT },
+				input: [
+					user("one"),
+					{ type: "function_call", call_id: "c1", name: "t", arguments: "{}" },
+					{ type: "function_call_output", call_id: "c1", output: "o" },
+					update("high"),
+				],
+			},
+			undefined,
+			false,
+		);
 		expect(body.reasoning).toEqual({ effort: "high" });
 		expect(configurationUpdates(body)).toEqual([]);
 	});

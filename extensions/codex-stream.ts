@@ -194,11 +194,23 @@ interface WireInputItemLike {
  *
  * Bodies without any configuration_update item are returned unchanged.
  *
- * The request-level effort is the first turn's. Where the first update names none, it is the effort providers.dev
- * publishes as the model's default (`defaultEffort`, its entry's `capabilities.reasoning.default`); where that is not
- * published either, Pi's own request is left as Pi built it: no effort is put in.
+ * The request-level effort is the first turn's. Pi 1.6.0 sends a fixed request-level effort and the first turn's
+ * effort as the first update: that update is taken up to the request level. Pi 1.6.1 and later already put the first
+ * turn's effort at the request level and send only later changes as updates (`firstEffortAtRequestLevel`): Pi's
+ * request-level effort is kept, and every update is a change. Where the first turn's effort is not known, it is the
+ * effort providers.dev publishes as the model's default (`defaultEffort`, its entry's
+ * `capabilities.reasoning.default`); where that is not published either, Pi's own request is left as Pi built it: no
+ * effort is put in.
+ *
+ * `firstEffortAtRequestLevel` is what the installed Pi does (`codexEffortPlacement`). Where that is not known, the
+ * body tells: Pi 1.6.0 puts an update before the first answer it has an effort for, so an answer before the first
+ * update is read as Pi 1.6.1's placement, whose first update always follows an answer.
  */
-export function reshapeConfigurationUpdates<T extends Record<string, unknown>>(body: T, defaultEffort?: string): T {
+export function reshapeConfigurationUpdates<T extends Record<string, unknown>>(
+	body: T,
+	defaultEffort?: string,
+	firstEffortAtRequestLevel?: boolean,
+): T {
 	const input = (body as { input?: unknown }).input;
 	if (!Array.isArray(input)) {
 		return body;
@@ -209,8 +221,6 @@ export function reshapeConfigurationUpdates<T extends Record<string, unknown>>(b
 		return body;
 	}
 	const firstEffort = typeof firstUpdate.reasoning?.effort === "string" ? firstUpdate.reasoning.effort : undefined;
-	/** The request-level effort: the first turn's, else the published default; undefined: Pi's request as it is. */
-	const baseline = firstEffort ?? defaultEffort;
 	const bodyReasoning = (body as { reasoning?: { effort?: unknown } }).reasoning;
 	const piEffort = typeof bodyReasoning?.effort === "string" ? bodyReasoning.effort : undefined;
 
@@ -235,6 +245,10 @@ export function reshapeConfigurationUpdates<T extends Record<string, unknown>>(b
 	const isPertinent = (item: WireInputItemLike | undefined): boolean => isTurnStart(item) || isAssistantItem(item);
 	const effortOf = (update: WireInputItemLike): string | undefined =>
 		typeof update.reasoning?.effort === "string" ? update.reasoning.effort : undefined;
+	const atRequestLevel =
+		firstEffortAtRequestLevel ?? items.slice(0, items.indexOf(firstUpdate)).some((item) => isAssistantItem(item));
+	/** The request-level effort: the first turn's, else the published default; undefined: Pi's request as it is. */
+	const baseline = (atRequestLevel ? piEffort : firstEffort) ?? defaultEffort;
 
 	// Gather the turns of a single origin pass: each turn starts at a user
 	// message or a block of tool outputs and ends at the next turn start.
@@ -249,7 +263,8 @@ export function reshapeConfigurationUpdates<T extends Record<string, unknown>>(b
 		promptBoundaryIndex: number;
 	}
 	const turns: TurnSegment[] = [];
-	let seenFirstUpdate = false;
+	// Pi 1.6.0's first update is the first turn's effort, taken up to the request level; Pi 1.6.1's is a change.
+	let seenFirstUpdate = atRequestLevel;
 	let pendingForwardUpdate: WireInputItemLike | undefined;
 	let trailingForwardUpdate: WireInputItemLike | undefined;
 	let trailingForwardIsTrailing = false;
@@ -410,6 +425,21 @@ export function reshapeConfigurationUpdates<T extends Record<string, unknown>>(b
 			? { ...bodyReasoning, effort: baseline }
 			: { effort: baseline, summary: "auto" };
 	return { ...body, input: reshaped, reasoning: nextReasoning };
+}
+
+/**
+ * Where the installed Pi puts the first turn's effort, read from its openai-codex-responses source:
+ * - "first-update": Pi 1.6.0. A fixed request-level effort (`CONFIGURATION_UPDATE_REQUEST_EFFORT`), and an update for
+ *   every turn, the first included.
+ * - "request-level": Pi 1.6.1 and later (`effortBaseline: "initial"`). The first turn's effort at the request level,
+ *   and updates only for later changes.
+ * - undefined: neither is found, and `reshapeConfigurationUpdates` reads it from each body. A test fails then.
+ */
+export function codexEffortPlacement(source: string): "first-update" | "request-level" | undefined {
+	const requestLevel = /\beffortBaseline:\s*["']initial["']/.test(source);
+	const firstUpdate = /\bCONFIGURATION_UPDATE_REQUEST_EFFORT\s*=/.test(source);
+	if (requestLevel === firstUpdate) return undefined;
+	return requestLevel ? "request-level" : "first-update";
 }
 
 const IMPORT_FROM_SPECIFIER = /from\s+(["'])([^"']+)\1/g;
@@ -922,6 +952,8 @@ export async function loadProvimuxCodexStreams(
 ): Promise<ProvimuxCodexStreams> {
 	const { path: originalPath } = resolveOriginalCodexModulePath();
 	const originalSource = readFileSync(originalPath, "utf8");
+	const placement = codexEffortPlacement(originalSource);
+	const firstEffortAtRequestLevel = placement === undefined ? undefined : placement === "request-level";
 
 	const patched = patchCodexSource(originalSource, providerIds);
 
@@ -969,6 +1001,7 @@ export async function loadProvimuxCodexStreams(
 				reshapeConfigurationUpdates(
 					effective as Record<string, unknown>,
 					typeof stated === "string" ? stated : undefined,
+					firstEffortAtRequestLevel,
 				),
 			);
 			// Prefix the final full body before either transport, including WebSocket delta detection.
