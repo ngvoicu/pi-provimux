@@ -628,8 +628,10 @@ describe("the last complete dataset is kept until a newer one is complete", () =
 			const read = await fetchDataset(dir, refs, undefined, Date.UTC(2027, 2, 1) + i * 90_000_000);
 			held.push([read.held, read.summaries.length]);
 		}
-		expect(held[0]).toEqual([{ dataset: "A", generatedAt: "2027-03-01T00:00:00Z", latest: true }, 4]);
-		expect(held[1]).toEqual([{ dataset: "A", generatedAt: "2027-03-01T00:00:00Z", latest: false }, 4]);
-		expect(held[2]).toEqual([{ dataset: "A", generatedAt: "2027-03-01T00:00:00Z", latest: false }, 4]);
+		// A's summaries of the provider asked: as many as the examples' dataset has.
+		const acme = exampleDataset().summaries.filter((one) => one.provider === "acme").length;
+		expect(held[0]).toEqual([{ dataset: "A", generatedAt: "2027-03-01T00:00:00Z", latest: true }, acme]);
+		expect(held[1]).toEqual([{ dataset: "A", generatedAt: "2027-03-01T00:00:00Z", latest: false }, acme]);
+		expect(held[2]).toEqual([{ dataset: "A", generatedAt: "2027-03-01T00:00:00Z", latest: false }, acme]);
 	});
 });

@@ -1,7 +1,6 @@
 {
-  "about": "Worked examples of the rules R1 to R8 of providers.dev's \"Reading the data as a client\" (https://providers.dev/docs/api/#reading). Each example is a route, a request's facts (situation) and the values a reader must give for them, over the dataset below, which is fictional except for google/gemini-3.8-flash, cut from providers.dev's answers of 1 December 2026, and openai-codex/gpt-6.2-astra and claude-subscription/claude-opus-5-5, cut from its answers of 2 December 2026. Copy this file into a client's tests and check that the client gives exactly these values. The summaries are cut to the fields the rules read; a real answer has every key, which a reader ignores where it does not read it. The reference reader is the npm package providers-dev-reading (packages/reading of https://github.com/ngvoicu/providers.dev); this file is its test suite, and reader is the package version it belongs to.",
-  "version": 1,
-  "reader": "1.1.0",
+  "about": "The worked examples of the reference reader (scripts/lib/reference-reader.ts), which reads the rules R1 to R8 over the summaries and the listings, under step 5 of version 3 of \"Reading the data as a client\" (API 1.27.2): where several entries count, the kinds of input and the reasoning levels are read item by item. It is not served; a client whose reader reads the summaries (pi-provimux, pi-cache-keeper, Provimux) copies this file from the repository. version is the version of the guide's steps whose rule it follows. It is the examples of version 1 (tests/fixtures/reading-examples-v1.json, kept as it was served) with one value changed, the kinds of r8-a-name-on-two-accounts, text where version 1 gave unknown, and the nine examples of version 3 that read the two lists, over summaries and listing rows cut from the same fictional readings; each gives the values /reading-examples.json gives under the same id. The dataset is fictional except for google/gemini-3.8-flash, cut from providers.dev's answers of 1 December 2026, and openai-codex/gpt-6.2-astra and claude-subscription/claude-opus-5-5, cut from its answers of 2 December 2026. The summaries are cut to the fields the rules read; a real answer has every key, which a reader ignores where it does not read it.",
+  "version": 3,
   "shapes": {
     "situation": "input_tokens: the request's input, cached tokens included. lifetime: the value of the cache.retention control the client's request carries, null for none. service_tier: the tier the request names, null for none. at: the instant of the request.",
     "route": "pi_key, pi_login: Pi's provider and model, with an API key or a subscription login. provimux: a gateway's model and its accounts in the order they are tried, each with the entries its answers named, the entry it expects, and what the gateway adds to a request: {} for nothing, null where it cannot say (the lifetime asked is then unknown, R5).",
@@ -2133,6 +2132,1224 @@
             }
           ]
         }
+      },
+      {
+        "ref": "acme-plan/acme-vision",
+        "provider": "acme-plan",
+        "model": "acme-vision",
+        "access": "subscription",
+        "price_from": "acme/acme-vision",
+        "pricing": {
+          "billing": "reference",
+          "introductory": null
+        },
+        "price_at_publication": {
+          "rates": [
+            {
+              "meter": "text.input",
+              "lifetime_s": null,
+              "lifetime_value": null,
+              "amount": 2,
+              "currency": "USD",
+              "unit": {
+                "name": "token",
+                "quantity": 1000000
+              }
+            },
+            {
+              "meter": "text.output",
+              "lifetime_s": null,
+              "lifetime_value": null,
+              "amount": 10,
+              "currency": "USD",
+              "unit": {
+                "name": "token",
+                "quantity": 1000000
+              }
+            },
+            {
+              "meter": "text.cache_read",
+              "lifetime_s": null,
+              "lifetime_value": null,
+              "amount": 0.2,
+              "currency": "USD",
+              "unit": {
+                "name": "token",
+                "quantity": 1000000
+              }
+            },
+            {
+              "meter": "text.cache_write",
+              "lifetime_s": 300,
+              "lifetime_value": null,
+              "amount": 2.5,
+              "currency": "USD",
+              "unit": {
+                "name": "token",
+                "quantity": 1000000
+              }
+            },
+            {
+              "meter": "text.cache_write",
+              "lifetime_s": 3600,
+              "lifetime_value": null,
+              "amount": 4,
+              "currency": "USD",
+              "unit": {
+                "name": "token",
+                "quantity": 1000000
+              }
+            }
+          ],
+          "next_change": null
+        },
+        "safe": {
+          "input_window": {
+            "value": 200000
+          },
+          "max_output": {
+            "value": 64000
+          },
+          "cache_short": {
+            "value": 300
+          },
+          "cache_long": {
+            "value": 3600
+          },
+          "price": {
+            "source": "models.dev",
+            "sources": [
+              {
+                "source": "models.dev",
+                "tiers": [
+                  {
+                    "input_tokens_above": 200000,
+                    "input": 4,
+                    "output": 15,
+                    "cache_read": null,
+                    "cache_write": 5,
+                    "cache_write_lifetimes": [
+                      {
+                        "lifetime_s": 300,
+                        "lifetime_value": null,
+                        "price": 5
+                      },
+                      {
+                        "lifetime_s": 3600,
+                        "lifetime_value": null,
+                        "price": 8
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        "cache_lifetime": {
+          "lifetimes": [
+            {
+              "retention_profile": "short",
+              "basis": "documented",
+              "client": null,
+              "lifetime_s": 300
+            },
+            {
+              "retention_profile": "long",
+              "basis": "documented",
+              "client": null,
+              "lifetime_s": 3600
+            }
+          ]
+        },
+        "request_controls": {
+          "items": [
+            {
+              "id": "cache.retention",
+              "support": "unknown",
+              "options": [],
+              "default": null,
+              "conditions": []
+            },
+            {
+              "id": "service_tier",
+              "support": "unknown",
+              "options": null,
+              "default": null,
+              "conditions": []
+            }
+          ]
+        },
+        "pi": null,
+        "api_twin": {
+          "id": "acme/acme-large"
+        },
+        "counted_price": {
+          "source": "models.dev",
+          "sources": [
+            {
+              "source": "models.dev",
+              "withheld": false,
+              "input": 2,
+              "output": 10,
+              "cache_read": 0.2,
+              "cache_write": null,
+              "cache_write_lifetimes": [
+                {
+                  "lifetime_s": 300,
+                  "lifetime_value": null,
+                  "price": 2.5
+                },
+                {
+                  "lifetime_s": 3600,
+                  "lifetime_value": null,
+                  "price": 4
+                }
+              ],
+              "tiers": [
+                {
+                  "input_tokens_above": 200000,
+                  "input": 4,
+                  "output": 15,
+                  "cache_read": null,
+                  "cache_write": 5,
+                  "cache_write_lifetimes": [
+                    {
+                      "lifetime_s": 300,
+                      "lifetime_value": null,
+                      "price": 5
+                    },
+                    {
+                      "lifetime_s": 3600,
+                      "lifetime_value": null,
+                      "price": 8
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      },
+      {
+        "ref": "acme/acme-vision",
+        "provider": "acme",
+        "model": "acme-vision",
+        "access": "api",
+        "price_from": null,
+        "pricing": {
+          "billing": "per_use",
+          "introductory": null
+        },
+        "price_at_publication": {
+          "rates": [
+            {
+              "meter": "text.input",
+              "lifetime_s": null,
+              "lifetime_value": null,
+              "amount": 2,
+              "currency": "USD",
+              "unit": {
+                "name": "token",
+                "quantity": 1000000
+              }
+            },
+            {
+              "meter": "text.output",
+              "lifetime_s": null,
+              "lifetime_value": null,
+              "amount": 10,
+              "currency": "USD",
+              "unit": {
+                "name": "token",
+                "quantity": 1000000
+              }
+            },
+            {
+              "meter": "text.cache_read",
+              "lifetime_s": null,
+              "lifetime_value": null,
+              "amount": 0.2,
+              "currency": "USD",
+              "unit": {
+                "name": "token",
+                "quantity": 1000000
+              }
+            },
+            {
+              "meter": "text.cache_write",
+              "lifetime_s": 300,
+              "lifetime_value": null,
+              "amount": 2.5,
+              "currency": "USD",
+              "unit": {
+                "name": "token",
+                "quantity": 1000000
+              }
+            },
+            {
+              "meter": "text.cache_write",
+              "lifetime_s": 3600,
+              "lifetime_value": null,
+              "amount": 4,
+              "currency": "USD",
+              "unit": {
+                "name": "token",
+                "quantity": 1000000
+              }
+            }
+          ],
+          "next_change": {
+            "at": "2027-02-01T00:00:00Z",
+            "rates": [
+              {
+                "meter": "text.input",
+                "lifetime_s": null,
+                "lifetime_value": null,
+                "amount": 3,
+                "currency": "USD",
+                "unit": {
+                  "name": "token",
+                  "quantity": 1000000
+                }
+              },
+              {
+                "meter": "text.output",
+                "lifetime_s": null,
+                "lifetime_value": null,
+                "amount": 12,
+                "currency": "USD",
+                "unit": {
+                  "name": "token",
+                  "quantity": 1000000
+                }
+              },
+              {
+                "meter": "text.cache_read",
+                "lifetime_s": null,
+                "lifetime_value": null,
+                "amount": 0.3,
+                "currency": "USD",
+                "unit": {
+                  "name": "token",
+                  "quantity": 1000000
+                }
+              },
+              {
+                "meter": "text.cache_write",
+                "lifetime_s": 300,
+                "lifetime_value": null,
+                "amount": 3.75,
+                "currency": "USD",
+                "unit": {
+                  "name": "token",
+                  "quantity": 1000000
+                }
+              },
+              {
+                "meter": "text.cache_write",
+                "lifetime_s": 3600,
+                "lifetime_value": null,
+                "amount": 6,
+                "currency": "USD",
+                "unit": {
+                  "name": "token",
+                  "quantity": 1000000
+                }
+              }
+            ]
+          }
+        },
+        "safe": {
+          "input_window": {
+            "value": 400000
+          },
+          "max_output": {
+            "value": 64000
+          },
+          "cache_short": {
+            "value": 300
+          },
+          "cache_long": {
+            "value": 3600
+          },
+          "price": {
+            "source": "models.dev",
+            "sources": [
+              {
+                "source": "models.dev",
+                "tiers": [
+                  {
+                    "input_tokens_above": 200000,
+                    "input": 4,
+                    "output": 15,
+                    "cache_read": null,
+                    "cache_write": 5,
+                    "cache_write_lifetimes": [
+                      {
+                        "lifetime_s": 300,
+                        "lifetime_value": null,
+                        "price": 5
+                      },
+                      {
+                        "lifetime_s": 3600,
+                        "lifetime_value": null,
+                        "price": 8
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        "cache_lifetime": {
+          "lifetimes": [
+            {
+              "retention_profile": "short",
+              "basis": "documented",
+              "client": null,
+              "lifetime_s": 300
+            },
+            {
+              "retention_profile": "short",
+              "basis": "measured",
+              "client": "agent+cliproxyapi",
+              "lifetime_s": 240
+            },
+            {
+              "retention_profile": "long",
+              "basis": "documented",
+              "client": null,
+              "lifetime_s": 3600
+            }
+          ]
+        },
+        "request_controls": {
+          "items": [
+            {
+              "id": "cache.retention",
+              "support": "supported",
+              "options": [
+                {
+                  "value": "5m",
+                  "attributes": {
+                    "retention_s": 300,
+                    "profile": "short"
+                  },
+                  "settings": null,
+                  "when": null
+                },
+                {
+                  "value": "1h",
+                  "attributes": {
+                    "retention_s": 3600,
+                    "profile": "long"
+                  },
+                  "settings": null,
+                  "when": null
+                }
+              ],
+              "default": {
+                "value": "5m"
+              },
+              "conditions": []
+            },
+            {
+              "id": "service_tier",
+              "support": "unknown",
+              "options": null,
+              "default": null,
+              "conditions": []
+            }
+          ]
+        },
+        "pi": {
+          "ref": "acme/acme-vision"
+        },
+        "api_twin": null,
+        "counted_price": null
+      },
+      {
+        "ref": "acme/acme-echo",
+        "provider": "acme",
+        "model": "acme-echo",
+        "access": "api",
+        "price_from": null,
+        "pricing": {
+          "billing": "per_use",
+          "introductory": null
+        },
+        "price_at_publication": {
+          "rates": [
+            {
+              "meter": "text.input",
+              "lifetime_s": null,
+              "lifetime_value": null,
+              "amount": 0.5,
+              "currency": "USD",
+              "unit": {
+                "name": "token",
+                "quantity": 1000000
+              }
+            },
+            {
+              "meter": "text.output",
+              "lifetime_s": null,
+              "lifetime_value": null,
+              "amount": 2,
+              "currency": "USD",
+              "unit": {
+                "name": "token",
+                "quantity": 1000000
+              }
+            },
+            {
+              "meter": "text.cache_read",
+              "lifetime_s": null,
+              "lifetime_value": null,
+              "amount": 0.05,
+              "currency": "USD",
+              "unit": {
+                "name": "token",
+                "quantity": 1000000
+              }
+            },
+            {
+              "meter": "text.cache_write",
+              "lifetime_s": null,
+              "lifetime_value": null,
+              "amount": 0.6,
+              "currency": "USD",
+              "unit": {
+                "name": "token",
+                "quantity": 1000000
+              }
+            }
+          ],
+          "next_change": null
+        },
+        "safe": {
+          "input_window": {
+            "value": null
+          },
+          "max_output": {
+            "value": 32000
+          },
+          "cache_short": {
+            "value": 300
+          },
+          "cache_long": {
+            "value": null
+          },
+          "price": {
+            "source": "models.dev",
+            "sources": [
+              {
+                "source": "models.dev",
+                "tiers": []
+              }
+            ]
+          }
+        },
+        "cache_lifetime": {
+          "lifetimes": []
+        },
+        "request_controls": {
+          "items": [
+            {
+              "id": "cache.retention",
+              "support": "unknown",
+              "options": null,
+              "default": null,
+              "conditions": []
+            },
+            {
+              "id": "service_tier",
+              "support": "unknown",
+              "options": null,
+              "default": null,
+              "conditions": []
+            }
+          ]
+        },
+        "pi": null,
+        "api_twin": null,
+        "counted_price": null
+      },
+      {
+        "ref": "acme/acme-sight",
+        "provider": "acme",
+        "model": "acme-sight",
+        "access": "api",
+        "price_from": null,
+        "pricing": {
+          "billing": "per_use",
+          "introductory": null
+        },
+        "price_at_publication": {
+          "rates": [
+            {
+              "meter": "text.input",
+              "lifetime_s": null,
+              "lifetime_value": null,
+              "amount": 2,
+              "currency": "USD",
+              "unit": {
+                "name": "token",
+                "quantity": 1000000
+              }
+            },
+            {
+              "meter": "text.output",
+              "lifetime_s": null,
+              "lifetime_value": null,
+              "amount": 10,
+              "currency": "USD",
+              "unit": {
+                "name": "token",
+                "quantity": 1000000
+              }
+            },
+            {
+              "meter": "text.cache_read",
+              "lifetime_s": null,
+              "lifetime_value": null,
+              "amount": 0.2,
+              "currency": "USD",
+              "unit": {
+                "name": "token",
+                "quantity": 1000000
+              }
+            },
+            {
+              "meter": "text.cache_write",
+              "lifetime_s": 300,
+              "lifetime_value": null,
+              "amount": 2.5,
+              "currency": "USD",
+              "unit": {
+                "name": "token",
+                "quantity": 1000000
+              }
+            },
+            {
+              "meter": "text.cache_write",
+              "lifetime_s": 3600,
+              "lifetime_value": null,
+              "amount": 4,
+              "currency": "USD",
+              "unit": {
+                "name": "token",
+                "quantity": 1000000
+              }
+            }
+          ],
+          "next_change": {
+            "at": "2027-02-01T00:00:00Z",
+            "rates": [
+              {
+                "meter": "text.input",
+                "lifetime_s": null,
+                "lifetime_value": null,
+                "amount": 3,
+                "currency": "USD",
+                "unit": {
+                  "name": "token",
+                  "quantity": 1000000
+                }
+              },
+              {
+                "meter": "text.output",
+                "lifetime_s": null,
+                "lifetime_value": null,
+                "amount": 12,
+                "currency": "USD",
+                "unit": {
+                  "name": "token",
+                  "quantity": 1000000
+                }
+              },
+              {
+                "meter": "text.cache_read",
+                "lifetime_s": null,
+                "lifetime_value": null,
+                "amount": 0.3,
+                "currency": "USD",
+                "unit": {
+                  "name": "token",
+                  "quantity": 1000000
+                }
+              },
+              {
+                "meter": "text.cache_write",
+                "lifetime_s": 300,
+                "lifetime_value": null,
+                "amount": 3.75,
+                "currency": "USD",
+                "unit": {
+                  "name": "token",
+                  "quantity": 1000000
+                }
+              },
+              {
+                "meter": "text.cache_write",
+                "lifetime_s": 3600,
+                "lifetime_value": null,
+                "amount": 6,
+                "currency": "USD",
+                "unit": {
+                  "name": "token",
+                  "quantity": 1000000
+                }
+              }
+            ]
+          }
+        },
+        "safe": {
+          "input_window": {
+            "value": 400000
+          },
+          "max_output": {
+            "value": 64000
+          },
+          "cache_short": {
+            "value": 300
+          },
+          "cache_long": {
+            "value": 3600
+          },
+          "price": {
+            "source": "models.dev",
+            "sources": [
+              {
+                "source": "models.dev",
+                "tiers": [
+                  {
+                    "input_tokens_above": 200000,
+                    "input": 4,
+                    "output": 15,
+                    "cache_read": null,
+                    "cache_write": 5,
+                    "cache_write_lifetimes": [
+                      {
+                        "lifetime_s": 300,
+                        "lifetime_value": null,
+                        "price": 5
+                      },
+                      {
+                        "lifetime_s": 3600,
+                        "lifetime_value": null,
+                        "price": 8
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        "cache_lifetime": {
+          "lifetimes": [
+            {
+              "retention_profile": "short",
+              "basis": "documented",
+              "client": null,
+              "lifetime_s": 300
+            },
+            {
+              "retention_profile": "short",
+              "basis": "measured",
+              "client": "agent+cliproxyapi",
+              "lifetime_s": 240
+            },
+            {
+              "retention_profile": "long",
+              "basis": "documented",
+              "client": null,
+              "lifetime_s": 3600
+            }
+          ]
+        },
+        "request_controls": {
+          "items": [
+            {
+              "id": "cache.retention",
+              "support": "supported",
+              "options": [
+                {
+                  "value": "5m",
+                  "attributes": {
+                    "retention_s": 300,
+                    "profile": "short"
+                  },
+                  "settings": null,
+                  "when": null
+                },
+                {
+                  "value": "1h",
+                  "attributes": {
+                    "retention_s": 3600,
+                    "profile": "long"
+                  },
+                  "settings": null,
+                  "when": null
+                }
+              ],
+              "default": {
+                "value": "5m"
+              },
+              "conditions": []
+            },
+            {
+              "id": "service_tier",
+              "support": "unknown",
+              "options": null,
+              "default": null,
+              "conditions": []
+            }
+          ]
+        },
+        "pi": {
+          "ref": "acme/acme-sight"
+        },
+        "api_twin": null,
+        "counted_price": null
+      },
+      {
+        "ref": "acme/acme-off",
+        "provider": "acme",
+        "model": "acme-off",
+        "access": "api",
+        "price_from": null,
+        "pricing": {
+          "billing": "per_use",
+          "introductory": null
+        },
+        "price_at_publication": {
+          "rates": [
+            {
+              "meter": "text.input",
+              "lifetime_s": null,
+              "lifetime_value": null,
+              "amount": 2,
+              "currency": "USD",
+              "unit": {
+                "name": "token",
+                "quantity": 1000000
+              }
+            },
+            {
+              "meter": "text.output",
+              "lifetime_s": null,
+              "lifetime_value": null,
+              "amount": 10,
+              "currency": "USD",
+              "unit": {
+                "name": "token",
+                "quantity": 1000000
+              }
+            },
+            {
+              "meter": "text.cache_read",
+              "lifetime_s": null,
+              "lifetime_value": null,
+              "amount": 0.2,
+              "currency": "USD",
+              "unit": {
+                "name": "token",
+                "quantity": 1000000
+              }
+            },
+            {
+              "meter": "text.cache_write",
+              "lifetime_s": 300,
+              "lifetime_value": null,
+              "amount": 2.5,
+              "currency": "USD",
+              "unit": {
+                "name": "token",
+                "quantity": 1000000
+              }
+            },
+            {
+              "meter": "text.cache_write",
+              "lifetime_s": 3600,
+              "lifetime_value": null,
+              "amount": 4,
+              "currency": "USD",
+              "unit": {
+                "name": "token",
+                "quantity": 1000000
+              }
+            }
+          ],
+          "next_change": {
+            "at": "2027-02-01T00:00:00Z",
+            "rates": [
+              {
+                "meter": "text.input",
+                "lifetime_s": null,
+                "lifetime_value": null,
+                "amount": 3,
+                "currency": "USD",
+                "unit": {
+                  "name": "token",
+                  "quantity": 1000000
+                }
+              },
+              {
+                "meter": "text.output",
+                "lifetime_s": null,
+                "lifetime_value": null,
+                "amount": 12,
+                "currency": "USD",
+                "unit": {
+                  "name": "token",
+                  "quantity": 1000000
+                }
+              },
+              {
+                "meter": "text.cache_read",
+                "lifetime_s": null,
+                "lifetime_value": null,
+                "amount": 0.3,
+                "currency": "USD",
+                "unit": {
+                  "name": "token",
+                  "quantity": 1000000
+                }
+              },
+              {
+                "meter": "text.cache_write",
+                "lifetime_s": 300,
+                "lifetime_value": null,
+                "amount": 3.75,
+                "currency": "USD",
+                "unit": {
+                  "name": "token",
+                  "quantity": 1000000
+                }
+              },
+              {
+                "meter": "text.cache_write",
+                "lifetime_s": 3600,
+                "lifetime_value": null,
+                "amount": 6,
+                "currency": "USD",
+                "unit": {
+                  "name": "token",
+                  "quantity": 1000000
+                }
+              }
+            ]
+          }
+        },
+        "safe": {
+          "input_window": {
+            "value": 400000
+          },
+          "max_output": {
+            "value": 64000
+          },
+          "cache_short": {
+            "value": 300
+          },
+          "cache_long": {
+            "value": 3600
+          },
+          "price": {
+            "source": "models.dev",
+            "sources": [
+              {
+                "source": "models.dev",
+                "tiers": [
+                  {
+                    "input_tokens_above": 200000,
+                    "input": 4,
+                    "output": 15,
+                    "cache_read": null,
+                    "cache_write": 5,
+                    "cache_write_lifetimes": [
+                      {
+                        "lifetime_s": 300,
+                        "lifetime_value": null,
+                        "price": 5
+                      },
+                      {
+                        "lifetime_s": 3600,
+                        "lifetime_value": null,
+                        "price": 8
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        "cache_lifetime": {
+          "lifetimes": [
+            {
+              "retention_profile": "short",
+              "basis": "documented",
+              "client": null,
+              "lifetime_s": 300
+            },
+            {
+              "retention_profile": "short",
+              "basis": "measured",
+              "client": "agent+cliproxyapi",
+              "lifetime_s": 240
+            },
+            {
+              "retention_profile": "long",
+              "basis": "documented",
+              "client": null,
+              "lifetime_s": 3600
+            }
+          ]
+        },
+        "request_controls": {
+          "items": [
+            {
+              "id": "cache.retention",
+              "support": "supported",
+              "options": [
+                {
+                  "value": "5m",
+                  "attributes": {
+                    "retention_s": 300,
+                    "profile": "short"
+                  },
+                  "settings": null,
+                  "when": null
+                },
+                {
+                  "value": "1h",
+                  "attributes": {
+                    "retention_s": 3600,
+                    "profile": "long"
+                  },
+                  "settings": null,
+                  "when": null
+                }
+              ],
+              "default": {
+                "value": "5m"
+              },
+              "conditions": []
+            },
+            {
+              "id": "service_tier",
+              "support": "unknown",
+              "options": null,
+              "default": null,
+              "conditions": []
+            }
+          ]
+        },
+        "pi": null,
+        "api_twin": null,
+        "counted_price": null
+      },
+      {
+        "ref": "acme-plan/acme-sight",
+        "provider": "acme-plan",
+        "model": "acme-sight",
+        "access": "subscription",
+        "price_from": "acme/acme-sight",
+        "pricing": {
+          "billing": "reference",
+          "introductory": null
+        },
+        "price_at_publication": {
+          "rates": [
+            {
+              "meter": "text.input",
+              "lifetime_s": null,
+              "lifetime_value": null,
+              "amount": 2,
+              "currency": "USD",
+              "unit": {
+                "name": "token",
+                "quantity": 1000000
+              }
+            },
+            {
+              "meter": "text.output",
+              "lifetime_s": null,
+              "lifetime_value": null,
+              "amount": 10,
+              "currency": "USD",
+              "unit": {
+                "name": "token",
+                "quantity": 1000000
+              }
+            },
+            {
+              "meter": "text.cache_read",
+              "lifetime_s": null,
+              "lifetime_value": null,
+              "amount": 0.2,
+              "currency": "USD",
+              "unit": {
+                "name": "token",
+                "quantity": 1000000
+              }
+            },
+            {
+              "meter": "text.cache_write",
+              "lifetime_s": 300,
+              "lifetime_value": null,
+              "amount": 2.5,
+              "currency": "USD",
+              "unit": {
+                "name": "token",
+                "quantity": 1000000
+              }
+            },
+            {
+              "meter": "text.cache_write",
+              "lifetime_s": 3600,
+              "lifetime_value": null,
+              "amount": 4,
+              "currency": "USD",
+              "unit": {
+                "name": "token",
+                "quantity": 1000000
+              }
+            }
+          ],
+          "next_change": null
+        },
+        "safe": {
+          "input_window": {
+            "value": 200000
+          },
+          "max_output": {
+            "value": 64000
+          },
+          "cache_short": {
+            "value": 300
+          },
+          "cache_long": {
+            "value": 3600
+          },
+          "price": {
+            "source": "models.dev",
+            "sources": [
+              {
+                "source": "models.dev",
+                "tiers": [
+                  {
+                    "input_tokens_above": 200000,
+                    "input": 4,
+                    "output": 15,
+                    "cache_read": null,
+                    "cache_write": 5,
+                    "cache_write_lifetimes": [
+                      {
+                        "lifetime_s": 300,
+                        "lifetime_value": null,
+                        "price": 5
+                      },
+                      {
+                        "lifetime_s": 3600,
+                        "lifetime_value": null,
+                        "price": 8
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        "cache_lifetime": {
+          "lifetimes": [
+            {
+              "retention_profile": "short",
+              "basis": "documented",
+              "client": null,
+              "lifetime_s": 300
+            },
+            {
+              "retention_profile": "long",
+              "basis": "documented",
+              "client": null,
+              "lifetime_s": 3600
+            }
+          ]
+        },
+        "request_controls": {
+          "items": [
+            {
+              "id": "cache.retention",
+              "support": "unknown",
+              "options": [],
+              "default": null,
+              "conditions": []
+            },
+            {
+              "id": "service_tier",
+              "support": "unknown",
+              "options": null,
+              "default": null,
+              "conditions": []
+            }
+          ]
+        },
+        "pi": null,
+        "api_twin": {
+          "id": "acme/acme-large"
+        },
+        "counted_price": {
+          "source": "models.dev",
+          "sources": [
+            {
+              "source": "models.dev",
+              "withheld": false,
+              "input": 2,
+              "output": 10,
+              "cache_read": 0.2,
+              "cache_write": null,
+              "cache_write_lifetimes": [
+                {
+                  "lifetime_s": 300,
+                  "lifetime_value": null,
+                  "price": 2.5
+                },
+                {
+                  "lifetime_s": 3600,
+                  "lifetime_value": null,
+                  "price": 4
+                }
+              ],
+              "tiers": [
+                {
+                  "input_tokens_above": 200000,
+                  "input": 4,
+                  "output": 15,
+                  "cache_read": null,
+                  "cache_write": 5,
+                  "cache_write_lifetimes": [
+                    {
+                      "lifetime_s": 300,
+                      "lifetime_value": null,
+                      "price": 5
+                    },
+                    {
+                      "lifetime_s": 3600,
+                      "lifetime_value": null,
+                      "price": 8
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
       }
     ],
     "listings": [
@@ -2177,6 +3394,91 @@
               "supported": false,
               "levels": null
             }
+          },
+          {
+            "id": "acme-vision",
+            "entry": {
+              "provider": "acme",
+              "model": "acme-vision"
+            },
+            "context_window": 400000,
+            "max_input": null,
+            "max_output": 64000,
+            "input_modalities": [
+              "text",
+              "image",
+              "pdf"
+            ],
+            "reasoning": {
+              "supported": true,
+              "levels": [
+                "none",
+                "low",
+                "medium",
+                "high",
+                "xhigh",
+                "max"
+              ]
+            }
+          },
+          {
+            "id": "acme-echo",
+            "entry": {
+              "provider": "acme",
+              "model": "acme-echo"
+            },
+            "context_window": 128000,
+            "max_input": 120000,
+            "max_output": 32000,
+            "input_modalities": [
+              "audio"
+            ],
+            "reasoning": {
+              "supported": false,
+              "levels": null
+            }
+          },
+          {
+            "id": "acme-sight",
+            "entry": {
+              "provider": "acme",
+              "model": "acme-sight"
+            },
+            "context_window": 400000,
+            "max_input": null,
+            "max_output": 64000,
+            "input_modalities": [
+              "image",
+              "text"
+            ],
+            "reasoning": {
+              "supported": true,
+              "levels": [
+                "high",
+                "low",
+                "medium"
+              ]
+            }
+          },
+          {
+            "id": "acme-off",
+            "entry": {
+              "provider": "acme",
+              "model": "acme-off"
+            },
+            "context_window": 400000,
+            "max_input": null,
+            "max_output": 64000,
+            "input_modalities": [
+              "text"
+            ],
+            "reasoning": {
+              "supported": true,
+              "levels": [
+                "none",
+                "minimal"
+              ]
+            }
           }
         ]
       },
@@ -2218,6 +3520,52 @@
               "text"
             ],
             "reasoning": null
+          },
+          {
+            "id": "acme-vision",
+            "entry": {
+              "provider": "acme-plan",
+              "model": "acme-vision"
+            },
+            "context_window": 200000,
+            "max_input": null,
+            "max_output": 64000,
+            "input_modalities": [
+              "text",
+              "image"
+            ],
+            "reasoning": {
+              "supported": true,
+              "levels": [
+                "low",
+                "medium",
+                "high",
+                "xhigh",
+                "max"
+              ]
+            }
+          },
+          {
+            "id": "acme-sight",
+            "entry": {
+              "provider": "acme-plan",
+              "model": "acme-sight"
+            },
+            "context_window": 200000,
+            "max_input": null,
+            "max_output": 64000,
+            "input_modalities": [
+              "text",
+              "image"
+            ],
+            "reasoning": {
+              "supported": true,
+              "levels": [
+                "low",
+                "medium",
+                "high"
+              ]
+            }
           }
         ]
       }
@@ -3107,7 +4455,7 @@
         "R7",
         "R8"
       ],
-      "says": "One name, a login and a key, either may answer: the smallest limits (one of them listed), the dearest whole price (acme-plan's, input 2 against 0.5), access and the long option unknown where they differ. Since API 1.27.2 the kinds are read item by item: text, which both list; the levels have no item in common, so unknown.",
+      "says": "One name, a login and a key, either may answer: the smallest limits (one of them listed), the dearest whole price (acme-plan's, input 2 against 0.5), access and the long option unknown where they differ. The kinds are read item by item: text, which both list (version 1 gave unknown); the levels have no item in common, so unknown.",
       "route": {
         "kind": "provimux",
         "model": "acme-large",
@@ -3925,6 +5273,537 @@
         },
         "reasoning_levels": null,
         "input_kinds": null,
+        "from_listing": []
+      }
+    },
+    {
+      "id": "r8-kinds-item-by-item",
+      "rules": [
+        "R1",
+        "R8"
+      ],
+      "says": "Pi's login is acme-plan or acme. acme-plan/acme-vision lists the kinds text and image, acme/acme-vision text, image and pdf (as a Claude login and Anthropic's API do): a list is read item by item, so the kinds are text and image, which both list; pdf only one lists. The levels likewise: low to max, which both list; none only acme lists.",
+      "route": {
+        "kind": "pi_login",
+        "pi_provider": "acme",
+        "pi_model": "acme-vision"
+      },
+      "situation": {
+        "input_tokens": 0,
+        "lifetime": null,
+        "service_tier": null,
+        "at": "2027-01-10T06:00:00.000Z"
+      },
+      "values": {
+        "entries": [
+          "acme-plan/acme-vision",
+          "acme/acme-vision"
+        ],
+        "access": null,
+        "billing": "reference",
+        "price_from": "acme/acme-vision",
+        "price": {
+          "input": 2,
+          "output": 10,
+          "cache_read": 0.2,
+          "cache_write": 2.5
+        },
+        "window": 200000,
+        "max_output": 64000,
+        "lifetime_s": 300,
+        "long_retention": null,
+        "reasoning_levels": [
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ],
+        "input_kinds": [
+          "text",
+          "image"
+        ],
+        "from_listing": []
+      }
+    },
+    {
+      "id": "r8-levels-item-by-item",
+      "rules": [
+        "R2",
+        "R8"
+      ],
+      "says": "One name, an API key first and a login, either may answer. acme/acme-vision lists the levels none, low, medium, high, xhigh and max, acme-plan/acme-vision low to max (as OpenAI's API and the ChatGPT login do for GPT-6.1 Terra): the levels are low to max, in the order of the first; thinking cannot be turned off, since only one lists none.",
+      "route": {
+        "kind": "provimux",
+        "model": "acme-vision",
+        "accounts": [
+          {
+            "access": "key",
+            "answered": [
+              "acme/acme-vision"
+            ],
+            "expected": null,
+            "adds": {}
+          },
+          {
+            "access": "login",
+            "answered": [
+              "acme-plan/acme-vision"
+            ],
+            "expected": null,
+            "adds": {}
+          }
+        ]
+      },
+      "situation": {
+        "input_tokens": 0,
+        "lifetime": null,
+        "service_tier": null,
+        "at": "2027-01-10T06:00:00.000Z"
+      },
+      "values": {
+        "entries": [
+          "acme/acme-vision",
+          "acme-plan/acme-vision"
+        ],
+        "access": null,
+        "billing": "reference",
+        "price_from": "acme/acme-vision",
+        "price": {
+          "input": 2,
+          "output": 10,
+          "cache_read": 0.2,
+          "cache_write": 2.5
+        },
+        "window": 200000,
+        "max_output": 64000,
+        "lifetime_s": 240,
+        "long_retention": null,
+        "reasoning_levels": [
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ],
+        "input_kinds": [
+          "text",
+          "image"
+        ],
+        "from_listing": []
+      }
+    },
+    {
+      "id": "r8-a-list-not-stated",
+      "rules": [
+        "R2",
+        "R8"
+      ],
+      "says": "One name, a login that answered with acme-plan/acme-vision and a key that answered with acme/acme-mini, which states no kinds and no levels (null): where one of them states no list, the list is unknown, whatever the other lists.",
+      "route": {
+        "kind": "provimux",
+        "model": "acme-vision",
+        "accounts": [
+          {
+            "access": "login",
+            "answered": [
+              "acme-plan/acme-vision"
+            ],
+            "expected": null,
+            "adds": {}
+          },
+          {
+            "access": "key",
+            "answered": [
+              "acme/acme-mini"
+            ],
+            "expected": null,
+            "adds": {}
+          }
+        ]
+      },
+      "situation": {
+        "input_tokens": 0,
+        "lifetime": null,
+        "service_tier": null,
+        "at": "2027-01-10T06:00:00.000Z"
+      },
+      "values": {
+        "entries": [
+          "acme-plan/acme-vision",
+          "acme/acme-mini"
+        ],
+        "access": null,
+        "billing": "reference",
+        "price_from": "acme/acme-vision",
+        "price": {
+          "input": 2,
+          "output": 10,
+          "cache_read": 0.2,
+          "cache_write": 2.5
+        },
+        "window": 100000,
+        "max_output": 8000,
+        "lifetime_s": null,
+        "long_retention": null,
+        "reasoning_levels": null,
+        "input_kinds": null,
+        "from_listing": []
+      }
+    },
+    {
+      "id": "r8-no-item-in-common",
+      "rules": [
+        "R2",
+        "R8"
+      ],
+      "says": "One name on two keys, answered with acme/acme-small (kinds: text) and acme/acme-echo (kinds: audio): they have no kind in common, so the kinds are unknown. Neither reasons (levels [] on both), so the levels are [].",
+      "route": {
+        "kind": "provimux",
+        "model": "acme-small",
+        "accounts": [
+          {
+            "access": "key",
+            "answered": [
+              "acme/acme-small"
+            ],
+            "expected": null,
+            "adds": {}
+          },
+          {
+            "access": "key",
+            "answered": [
+              "acme/acme-echo"
+            ],
+            "expected": null,
+            "adds": {}
+          }
+        ]
+      },
+      "situation": {
+        "input_tokens": 0,
+        "lifetime": null,
+        "service_tier": null,
+        "at": "2027-01-10T06:00:00.000Z"
+      },
+      "values": {
+        "entries": [
+          "acme/acme-small",
+          "acme/acme-echo"
+        ],
+        "access": "api",
+        "billing": "per_use",
+        "price_from": null,
+        "price": {
+          "input": 0.5,
+          "output": 2,
+          "cache_read": 0.05,
+          "cache_write": 0.6
+        },
+        "window": 120000,
+        "max_output": 32000,
+        "lifetime_s": 300,
+        "long_retention": null,
+        "reasoning_levels": [],
+        "input_kinds": null,
+        "from_listing": [
+          "window"
+        ]
+      }
+    },
+    {
+      "id": "r8-same-items-other-order",
+      "rules": [
+        "R2",
+        "R8"
+      ],
+      "says": "One name, a login that answered with acme-plan/acme-large (kinds text, image; levels low, medium, high) and a key that answered with acme/acme-sight, which lists the same items in another order (image, text; high, low, medium), as a Muse login and Meta's API do with their kinds: the same items are stated, in the order the first lists them, never unknown for the order alone.",
+      "route": {
+        "kind": "provimux",
+        "model": "acme-large",
+        "accounts": [
+          {
+            "access": "login",
+            "answered": [
+              "acme-plan/acme-large"
+            ],
+            "expected": null,
+            "adds": {}
+          },
+          {
+            "access": "key",
+            "answered": [
+              "acme/acme-sight"
+            ],
+            "expected": null,
+            "adds": {}
+          }
+        ]
+      },
+      "situation": {
+        "input_tokens": 0,
+        "lifetime": null,
+        "service_tier": null,
+        "at": "2027-01-10T06:00:00.000Z"
+      },
+      "values": {
+        "entries": [
+          "acme-plan/acme-large",
+          "acme/acme-sight"
+        ],
+        "access": null,
+        "billing": "reference",
+        "price_from": "acme/acme-large",
+        "price": {
+          "input": 2,
+          "output": 10,
+          "cache_read": 0.2,
+          "cache_write": 2.5
+        },
+        "window": 200000,
+        "max_output": 64000,
+        "lifetime_s": 240,
+        "long_retention": null,
+        "reasoning_levels": [
+          "low",
+          "medium",
+          "high"
+        ],
+        "input_kinds": [
+          "text",
+          "image"
+        ],
+        "from_listing": []
+      }
+    },
+    {
+      "id": "r8-empty-beside-not-stated",
+      "rules": [
+        "R2",
+        "R8"
+      ],
+      "says": "One name on two keys, answered with acme/acme-small, which does not reason (levels []) and takes text, and acme/acme-mini, which states neither list (null): an empty list beside a list not stated is unknown, not empty, and so are the kinds.",
+      "route": {
+        "kind": "provimux",
+        "model": "acme-small",
+        "accounts": [
+          {
+            "access": "key",
+            "answered": [
+              "acme/acme-small"
+            ],
+            "expected": null,
+            "adds": {}
+          },
+          {
+            "access": "key",
+            "answered": [
+              "acme/acme-mini"
+            ],
+            "expected": null,
+            "adds": {}
+          }
+        ]
+      },
+      "situation": {
+        "input_tokens": 0,
+        "lifetime": null,
+        "service_tier": null,
+        "at": "2027-01-10T06:00:00.000Z"
+      },
+      "values": {
+        "entries": [
+          "acme/acme-small",
+          "acme/acme-mini"
+        ],
+        "access": "api",
+        "billing": "unknown",
+        "price_from": null,
+        "price": {
+          "input": 1,
+          "output": 4,
+          "cache_read": null,
+          "cache_write": null
+        },
+        "window": 100000,
+        "max_output": 8000,
+        "lifetime_s": null,
+        "long_retention": null,
+        "reasoning_levels": null,
+        "input_kinds": null,
+        "from_listing": [
+          "window"
+        ]
+      }
+    },
+    {
+      "id": "r8-only-none-in-common",
+      "rules": [
+        "R2",
+        "R8"
+      ],
+      "says": "One name on two keys, answered with acme/acme-off (levels none and minimal; kinds text) and acme/acme-vision (none to max; text, image, pdf): the only level both list is none, so the levels are [none], thinking can be turned off and no level is offered; the only kind both list is text.",
+      "route": {
+        "kind": "provimux",
+        "model": "acme-off",
+        "accounts": [
+          {
+            "access": "key",
+            "answered": [
+              "acme/acme-off"
+            ],
+            "expected": null,
+            "adds": {}
+          },
+          {
+            "access": "key",
+            "answered": [
+              "acme/acme-vision"
+            ],
+            "expected": null,
+            "adds": {}
+          }
+        ]
+      },
+      "situation": {
+        "input_tokens": 0,
+        "lifetime": null,
+        "service_tier": null,
+        "at": "2027-01-10T06:00:00.000Z"
+      },
+      "values": {
+        "entries": [
+          "acme/acme-off",
+          "acme/acme-vision"
+        ],
+        "access": "api",
+        "billing": "per_use",
+        "price_from": null,
+        "price": {
+          "input": 2,
+          "output": 10,
+          "cache_read": 0.2,
+          "cache_write": 2.5
+        },
+        "window": 400000,
+        "max_output": 64000,
+        "lifetime_s": 240,
+        "long_retention": {
+          "value": "1h"
+        },
+        "reasoning_levels": [
+          "none"
+        ],
+        "input_kinds": [
+          "text"
+        ],
+        "from_listing": []
+      }
+    },
+    {
+      "id": "r8-same-ref-twice-in-one-account",
+      "rules": [
+        "R2",
+        "R8"
+      ],
+      "says": "One account whose answers named acme/acme-sight twice: the entry is one candidate, read once, so its own lists stand as it lists them (image, text; high, low, medium), and nothing is combined.",
+      "route": {
+        "kind": "provimux",
+        "model": "acme-sight",
+        "accounts": [
+          {
+            "access": "key",
+            "answered": [
+              "acme/acme-sight",
+              "acme/acme-sight"
+            ],
+            "expected": null,
+            "adds": {}
+          }
+        ]
+      },
+      "situation": {
+        "input_tokens": 0,
+        "lifetime": null,
+        "service_tier": null,
+        "at": "2027-01-10T06:00:00.000Z"
+      },
+      "values": {
+        "entries": [
+          "acme/acme-sight"
+        ],
+        "access": "api",
+        "billing": "per_use",
+        "price_from": null,
+        "price": {
+          "input": 2,
+          "output": 10,
+          "cache_read": 0.2,
+          "cache_write": 2.5
+        },
+        "window": 400000,
+        "max_output": 64000,
+        "lifetime_s": 240,
+        "long_retention": {
+          "value": "1h"
+        },
+        "reasoning_levels": [
+          "high",
+          "low",
+          "medium"
+        ],
+        "input_kinds": [
+          "image",
+          "text"
+        ],
+        "from_listing": []
+      }
+    },
+    {
+      "id": "r8-order-of-pi-providers",
+      "rules": [
+        "R1",
+        "R8"
+      ],
+      "says": "Pi's login is acme-plan or acme, in the order /api/v1/pi-providers lists them. acme-plan/acme-sight lists text, image and low, medium, high; acme/acme-sight the same items as image, text and high, low, medium. The first is acme-plan's, so the items come out in its order; with the providers the other way round they would come out in acme's. The order of the kinds carries no meaning.",
+      "route": {
+        "kind": "pi_login",
+        "pi_provider": "acme",
+        "pi_model": "acme-sight"
+      },
+      "situation": {
+        "input_tokens": 0,
+        "lifetime": null,
+        "service_tier": null,
+        "at": "2027-01-10T06:00:00.000Z"
+      },
+      "values": {
+        "entries": [
+          "acme-plan/acme-sight",
+          "acme/acme-sight"
+        ],
+        "access": null,
+        "billing": "reference",
+        "price_from": "acme/acme-sight",
+        "price": {
+          "input": 2,
+          "output": 10,
+          "cache_read": 0.2,
+          "cache_write": 2.5
+        },
+        "window": 200000,
+        "max_output": 64000,
+        "lifetime_s": 300,
+        "long_retention": null,
+        "reasoning_levels": [
+          "low",
+          "medium",
+          "high"
+        ],
+        "input_kinds": [
+          "text",
+          "image"
+        ],
         "from_listing": []
       }
     }

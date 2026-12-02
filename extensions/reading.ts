@@ -2,8 +2,9 @@
  * providers.dev's rules for reading its data, R1 to R8 of "Reading the data as a client"
  * (https://providers.dev/docs/api/#reading), as code, over providers.dev's API answers and nothing else. It is the
  * reference reader of providers.dev (`scripts/lib/reference-reader.ts` of its repository) with the same shapes, so
- * that this extension gives the values providers.dev's own reader gives: that reader's worked examples of version 1
- * (`tests/fixtures/reading-examples-v1.json` there, test/fixtures/reading-examples.json here) are its tests.
+ * that this extension gives the values providers.dev's own reader gives: that reader's worked examples
+ * (`tests/fixtures/reading-examples-summaries.json` there, version 3 of the summaries' shape; test/fixtures/
+ * reading-examples.json here) are its tests. It reads the summaries and the listings, not the readings.
  *
  * It looks up and chooses, and does nothing else: it never multiplies a rate, takes a value from another entry or
  * another source, fills a blank or matches a name. Unknown is null. It reads no file and fetches nothing.
@@ -542,8 +543,11 @@ function agreed<T>(values: T[]): T | null {
  * lists it, in the order the first lists them, so thinking can be turned off (none) only where every one of them lists
  * none. Where one of them states no list, or they have no item in common, the list is unknown; where every one of them
  * states an empty list, it is empty. The order of the items never makes a list unknown: the same items in another order
- * are those items, in the first one's order. The service tiers are not read so: a tier is a price, so service_tiers is
- * the list they all state, as any other value, and a request's tier is priced by the whole row above.
+ * are those items, in the first one's order. The first is the first in step 1's order: Pi's providers in the order
+ * /api/v1/pi-providers lists them; a gateway's accounts in the order it tries them, and within an account the entries
+ * its answers named, newest first, each once. The order of the kinds of input carries no meaning, and a client must not
+ * depend on it. The service tiers are not part of this item-by-item reading: a request's tier is priced from the whole
+ * row above, as before.
  */
 function everyOneLists(lists: Array<string[] | null>): string[] | null {
 	const [first, ...rest] = lists;

@@ -725,9 +725,11 @@ owner, not the account's credential or host.
   order). Parts of two entries are never mixed. Levels and kinds of input are read item by item, as providers.dev's
   guide says (R8, API 1.27.2): a kind of input is registered when every entry states it, and a level is offered when
   every entry lists it, in the order the first entry lists them, so nothing is offered that an account the server
-  falls back to would refuse (thinking can be turned off only where every entry lists `none`). Kinds Pi has no place
-  for (PDF) are then left out. They are unknown where an entry states none, or where the entries have no item in
-  common. An account that may answer and names no
+  falls back to would refuse (thinking can be turned off only where every entry lists `none`). The first entry is the
+  one of the account the server tries first, and within an account the entry its answers named last. The order of
+  the kinds of input means nothing. Kinds Pi has no place for (PDF) are then left out. They are unknown where an entry
+  states none, or where the entries have no item in common. The service tiers are not read item by item: a request's
+  tier is priced as before. An account that may answer and names no
   entry (neither `answered` nor `expected`) is one of them, of which nothing is known: every value of the name is then
   unknown.
 - **No entry named** (a server whose list is not contract 2: plain CLIProxyAPI, or Provimux before 8.1.8-pmx.4; or a

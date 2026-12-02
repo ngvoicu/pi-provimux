@@ -28,19 +28,34 @@ refuse, whichever of them the server ends up using.
   default level. 105.0.14 sent no effort there. Where the entries say the effort may change mid-conversation
   (Terra's do), Pi's cache-keeping switch is used. Where they state no default effort, the start's notice names the
   model.
+- **On Pi 1.7.0,** a model that gains levels behaves like every other model with levels there: changing the level in
+  the middle of a conversation sends the whole conversation again once. That is a known fault, with its own fix coming.
 
-**One command that worked now stops: `--thinking off` on GPT-6.1 Terra behind a ChatGPT login.** With a login first
-and a key as fallback, `pi -p --model provimux/gpt-6.1-terra --thinking off …` is now refused before anything is sent:
-it exits with 1 and says the model has no level "off". It already did this for a Terra with the login alone. On 105.0.14
-the same command went through, with no effort in the request. Type `--thinking low` (the lowest level Terra has)
-instead, or leave `--thinking` out to get Pi's default level.
+**A one-shot run with `--thinking off` now stops on a model that gained levels where not every account can turn
+thinking off.** `pi -p --model provimux/<model> --thinking off …` is refused before anything is sent: it exits with 1
+and says the model has no level "off". With providers.dev's published entries, for a login with its key as fallback,
+that is `gpt-6-luna`, `gpt-6-sol` and `gpt-6.1-terra` (a ChatGPT login and an OpenAI key), `grok-4.5` (GitHub Copilot and
+xAI), and Kimi `k3` and `k3-256k` (Kimi Code Plan and Moonshot AI). The login's entry lists no "off", the key's does. On
+105.0.14 these commands went through with no effort in the request. Type `--thinking low` instead (the lowest level each
+of them has), or leave `--thinking` out to get Pi's default level.
 
-**After the update, until the list is read again.** The model list 105.0.14 saved keeps its old registration. Started
-offline (`--offline`), Pi uses that list as it is: those models stay text only (Pi sends its note that an image was
-omitted, not the image), Terra has no levels (`--thinking high` is refused, `--thinking off` goes through), and nothing
-changes until you start Pi online once or type `/provimux-refresh`. That reads the new list and saves it. On the
-first start online, the saved list is used until the start's own read of the server's list finishes. A one-shot
-command that runs before then gets the old registration, so run it again if an image or a level was missing.
+**A one-shot run sends the level you asked for, or nothing.** When `pi -p` is given a level (`--thinking high`, or
+`--model provimux/<model>:high`) and Pi registers the model again while it starts (its list read again from your
+server), Pi has already set the level against the model as it was before. The run now stops before anything is sent,
+exits with 1, and says so: "was registered again while Pi was starting … Nothing was sent: run the command again." Run
+it again and it uses the list that was just saved. The same holds when a model loses the level asked while Pi starts:
+the run stops instead of sending without it. A run with no level asked, and every interactive session, sends exactly
+what it did before.
+
+**The first run after updating.** The model list 105.0.14 saved keeps its old registration until it is read again.
+- **Offline** (`--offline`), Pi uses that list as it is: those models stay text only (Pi sends its note that an image
+  was omitted, not the image), Terra has no levels (`--thinking high` is refused, `--thinking off` goes through), and
+  nothing changes until you start Pi online once or type `/provimux-refresh`, which reads the new list and saves it.
+- **Online**, the first start reads the list again in the background. A one-shot command with a level, such as
+  `pi -p --model provimux/gpt-6.1-terra --thinking high`, either stops with a message (the old list has no such level,
+  or the new one arrived while Pi was starting) or sends the level you asked for: never a request without it. Run it
+  again once the list has been read, and it sends the level and the image. A run without a level is sent with the
+  registration in force when the request is built: the old one if the read has not finished, the new one if it has.
 
 ## 105.0.14
 
