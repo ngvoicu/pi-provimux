@@ -4,7 +4,16 @@ To update an installed pi-provimux to any version below: `pi update --extension 
 `pi update --extension git:github.com/ngvoicu/pi-provimux` for a Git install), then `/reload` in each Pi that is open,
 or start Pi again. A bare `pi update` updates Pi itself, not this extension.
 
-## Unreleased
+## 105.0.13
+
+- **Needs Provimux 8.1.8-pmx.4 or later.** pi-provimux now reads only Provimux's new model list; an older
+  Provimux gives it no values (every price and limit is unknown, and Pi's log says so).
+- **OpenAI models on an API key go through Pi's own OpenAI adapter,** so keeping the cache warm and compacting before
+  it expires work as they do when Pi talks to OpenAI directly.
+- **What the gateway or providers.dev doesn't know stays unknown:** no guessed price or limit. The footer shows an
+  unknown window as `?/unknown`.
+- **`pi --list-models` no longer fails on a model with unknown limits** (Pi 1.6.0 and 1.7.0).
+- **Update** with `pi update --extension npm:pi-provimux`, then `/reload`.
 
 **Every value Pi registers for a model now comes from providers.dev, as published.** That covers the price, the
 context window, the output limit, the thinking levels and the kinds of input. Each value is read for the
