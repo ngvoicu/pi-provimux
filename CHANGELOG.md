@@ -51,6 +51,8 @@ server adds is unknown, and pi-provimux cannot stop another extension's request.
 `scripts/warm-records.py` counts Pi's cache refreshes in your own session files and prints numbers only (README,
 [Cache refreshes during a long wait](README.md#cache-refreshes-during-a-long-wait)).
 
+**Update** with `pi update --extension npm:pi-provimux`, then `/reload`.
+
 ## 105.0.13
 
 - **Needs Provimux 8.1.8-pmx.4 or later.** pi-provimux now reads only Provimux's new model list; an older
