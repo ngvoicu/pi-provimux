@@ -288,6 +288,14 @@ function statements(): WeakMap<object, Statement> {
 }
 
 /**
+ * What the attempt a stream event opens said answered it, without taking it off the event: Pi's cache refreshes are
+ * told here too, and they bring no message. Undefined for any other event.
+ */
+export function statementOfEvent(data: unknown): Statement | undefined {
+	return isRecord(data) ? statements().get(data) : undefined;
+}
+
+/**
  * Where a message carries what its answer said: an own property under a symbol shared by every copy of this module,
  * set on the message pi's agent loop takes from the request's stream and hands to `message_end`. Only the session's
  * own turns get there, never pi's cache warmer or another extension's request. An own enumerable property: a shallow

@@ -74,6 +74,7 @@ import {
 	UNKNOWN_WINDOW,
 	withSessionAffinity,
 } from "./lib.ts";
+import { sameLifetimes } from "./lifetimes.ts";
 import type { PauseController } from "./pause.ts";
 import { pauseController, readPauseSetting, waitForPauseToEnd } from "./pause.ts";
 import { registerPauseFooter } from "./pause-footer.ts";
@@ -90,6 +91,7 @@ import {
 	routesOfSources,
 	UpstreamsAnnouncer,
 } from "./upstreams.ts";
+import { CacheLifetimes, registerWarmGuard } from "./warm-guard.ts";
 
 class ConfigPersistenceError extends Error {
 	constructor(cause: unknown) {
@@ -1082,6 +1084,57 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 			? { plainModelsUrl: resolveEndpoints(current.baseUrlInput).plainModelsUrl, apiKey: current.apiKey }
 			: null;
 	});
+	// The cache lifetime Pi schedules its refreshes on: each model declares its answering account's (lifetimes.ts), and
+	// the guard stops a refresh where the answer's lifetime is unknown or not what Pi scheduled on (warm-guard.ts).
+	const lifetimes = new CacheLifetimes({
+		rows: (modelId) => gateway.sources()?.accounts.get(modelId),
+		// Only what is held: an answer never waits on providers.dev.
+		dataset: (entries) => readHeldDataset(agentDir, entries),
+	});
+	/** What was registered last: registered again, each model with its declaration now, where an answer changes one. */
+	let lastRegistration: Omit<Parameters<typeof registerProvider>[1], "models"> & { models: PiProviderModel[] } = {
+		providerId: identity.providerId,
+		providerName: identity.providerName,
+		baseUrlInput: defaultBaseUrl,
+		defaultBaseUrl,
+		agentDir,
+		streamSimple,
+		refreshCoordinator: modelRefreshCoordinator,
+		load: (connection, options) => registerConfiguredProvider(connection, options),
+		models: [],
+	};
+	const registerDeclared = (): void => {
+		registerProvider(pi, { ...lastRegistration, models: lifetimes.declare(lastRegistration.models) });
+	};
+	/** Whether a registered model's declaration is no longer what this process knows. */
+	const declarationsChanged = (): boolean => {
+		const held = registeredModels.get(identity.providerId);
+		return lifetimes
+			.declare(lastRegistration.models)
+			.some((model) => !sameLifetimes(model.promptCache, held?.get(model.id)?.promptCache));
+	};
+	// Before the routes' announcer: its handler takes each answer's statement off the stream event once read.
+	registerWarmGuard(pi, {
+		providerId: identity.providerId,
+		lifetimes,
+		registered: (modelId) => registeredModels.get(identity.providerId)?.get(modelId),
+		declareAgain: () => {
+			if (lastRegistration.models.length > 0) registerDeclared();
+		},
+		// Once per contradicting report (CacheLifetimes.settle); never while Pi is offline.
+		readList: () => {
+			const current = offline ? null : resolveConnection(agentDir, identity.providerId);
+			if (!current) return;
+			void gateway.read(resolveEndpoints(current.baseUrlInput).plainModelsUrl, current.apiKey).catch(() => {
+				// Suppressed: logging this into the TUI corrupts the display. The next contradicting report reads again.
+			});
+		},
+	});
+	// A list read says what each account adds now: a declaration that follows from it is registered at once.
+	gateway.onChange(() => {
+		if (loadReads > 0 || lastRegistration.models.length === 0) return;
+		if (declarationsChanged()) registerDeclared();
+	});
 	const routesFrom = async (baseUrlInput: string, apiKey: string, signal?: AbortSignal) => {
 		if (gateway.namesEntries !== true) return fetchModelAccounts(baseUrlInput, apiKey, signal);
 		const url = resolveEndpoints(baseUrlInput).plainModelsUrl;
@@ -1253,7 +1306,8 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 			// `/login <provider>` jumps straight into the multi-field flow. Fall back to
 			// ambient apiKey only for config-file / env setups without auth.json.
 			const hasStoredLogin = options.login || hasLoginCredential(agentDir, identity.providerId);
-			registerProvider(pi, {
+			// Each model with its declaration: the forecast as loaded, or its answering account's once one answered.
+			lastRegistration = {
 				providerId: identity.providerId,
 				providerName: identity.providerName,
 				baseUrlInput: currentConnection.baseUrlInput,
@@ -1264,7 +1318,8 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 				streamSimple,
 				refreshCoordinator: modelRefreshCoordinator,
 				load: registerConfiguredProvider,
-			});
+			};
+			registerDeclared();
 
 			if (fromCache) {
 				// Only a credential lookup that answered (or the cache it was saved to) changes what is known.

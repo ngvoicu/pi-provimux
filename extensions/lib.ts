@@ -8,6 +8,7 @@ import { dirname, join } from "node:path";
 import { readStoredCredential } from "@earendil-works/pi-coding-agent";
 import type { FastPreference, FastServiceTier } from "./fast.ts";
 import type { SourcesReader } from "./gateway-list.ts";
+import { type DeclaredLifetimes, declaredLifetimes, forecastRoute, orNone } from "./lifetimes.ts";
 import { isPiOffline } from "./offline.ts";
 import { dataCachePath, fetchDataset, type HeldDataset, type HeldInfo, readHeldDataset } from "./providers-dev.ts";
 import type { Dataset, Route, Situation } from "./reading.ts";
@@ -204,6 +205,12 @@ export interface PiProviderModel {
 	entries?: string[];
 	/** The gateway's accounts for the model, as read: what its price is read for again at another instant (R4). */
 	route?: Extract<Route, { kind: "provimux" }>;
+	/**
+	 * The lifetime, in seconds, of the cache a request of each of Pi's tiers writes: what Pi schedules its refreshes on
+	 * (lifetimes.ts). providers.dev's for the accounts the gateway tries first, with what it adds there (D2, D3); absent
+	 * where unknown (D4), and on the Codex format (D1). After an answer, index.ts declares its account's.
+	 */
+	promptCache?: DeclaredLifetimes;
 }
 
 /**
@@ -862,6 +869,8 @@ export function toPiModel(
 	claudeFormat?: ClaudeFormatEntry,
 	/** Where the model comes from ("Anthropic sub, fallback api"), added to its name. */
 	source?: string,
+	/** The lifetimes Pi schedules its refreshes on (`declaredLifetimes`); none: Pi sends no refresh. */
+	promptCache?: DeclaredLifetimes,
 ): PiProviderModel | null {
 	const id = codexModelId(model);
 	if (!id) {
@@ -887,6 +896,8 @@ export function toPiModel(
 		...(hasReasoning && values.default_effort !== null ? { reasoningDefault: values.default_effort } : {}),
 		entries: [...values.entries],
 	};
+	// Only on Pi's own adapters (D1): a Codex-format model declares nothing.
+	const declared = claudeFormat && promptCache ? orNone(promptCache) : undefined;
 	// providers.dev's effort_updates for the model's format; unknown: Pi's own behaviour (no switch).
 	// An unknown output limit: Pi's switch that sends no `max_output_tokens` (UNKNOWN_OUTPUT).
 	const effortSwitch = (compat: PiProviderModelCompat | undefined): PiProviderModelCompat | undefined => {
@@ -908,6 +919,7 @@ export function toPiModel(
 			reasoning: hasReasoning,
 			...(thinkingLevelMap ? { thinkingLevelMap } : {}),
 			...(compat ? { compat } : {}),
+			...(declared ? { promptCache: { ...declared } } : {}),
 		};
 	}
 
@@ -1264,7 +1276,16 @@ export async function loadMappedModels(
 			const serviceTiers = claudeFormat ? [] : sentTiersOf(values);
 			const priced = pricesAt(data, route, api, serviceTiers, at);
 			const source = sourceLabel(sources.accounts.get(id) ?? []);
-			const mapped = toPiModel(model, values, priced.standardCost, claudeFormat, source);
+			// What Pi schedules its refreshes on, before any answer: the accounts the gateway tries first (D3).
+			const promptCache = claudeFormat
+				? declaredLifetimes(
+						data,
+						forecastRoute(id, sources.accounts.get(id)),
+						{ api, compat: claudeFormat.compat },
+						at,
+					)
+				: undefined;
+			const mapped = toPiModel(model, values, priced.standardCost, claudeFormat, source, promptCache);
 			if (!mapped) return null;
 			if (mapped.reasoning && (values.effort_updates === null || values.default_effort === null))
 				effortUnknown.push(mapped.id);
