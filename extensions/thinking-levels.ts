@@ -242,16 +242,34 @@ export function unsupportedLevelMessage(model: LevelModel, requested: RequestedL
 }
 
 /**
- * Why a one-shot run is stopped when the model was registered again while Pi started (its list read again from the
- * server) and the request would not carry the level asked: Pi set the session's level against the registration it
- * started with, and keeps it when the model is replaced.
+ * What became of the list read Pi's start began in the background, once a refused run waited for it: `saved` (read
+ * and saved, so the next run starts from it), `unsaved` (not finished in time, or failed), or `undefined` where no
+ * such read was begun (Pi offline, or the list was not taken from the saved one).
  */
-export function changedRegistrationMessage(model: LevelModel, requested: RequestedLevel): string {
+export type ListRead = "saved" | "unsaved" | undefined;
+
+/** The one-shot command that reads the list again and saves it, with no prompt sent. */
+function refreshCommand(name: string): string {
+	return `pi -p --no-session --model ${name} /provimux-refresh`;
+}
+
+/**
+ * Why a one-shot run is stopped when Pi set the session's level against the model as registered from the list saved
+ * before (Pi sets it once, when the session starts, and keeps it when the model is registered again), and the request
+ * would not carry the level asked.
+ */
+export function changedRegistrationMessage(model: LevelModel, requested: RequestedLevel, list?: ListRead): string {
 	const name = model.provider && model.id ? `${model.provider}/${model.id}` : (model.id ?? "the model");
+	const then =
+		list === "saved"
+			? " Your server's list has now been read and saved: run the command again."
+			: list === "unsaved"
+				? ` Run the command again; if it is refused again, run \`${refreshCommand(name)}\` once, then the command.`
+				: " Run the command again.";
 	return (
-		`[pi-provimux] ${name} was registered again while Pi was starting (its list was read again from your server), ` +
-		`and the request would not carry the thinking level "${requested.level}" asked with ${requested.asked}. ` +
-		"Nothing was sent: run the command again."
+		`[pi-provimux] Pi set this run's thinking level for ${name} from the model list it had saved, before your ` +
+		`server's list was read again, so the request would not carry the thinking level "${requested.level}" asked ` +
+		`with ${requested.asked}. Nothing was sent.${then}`
 	);
 }
 
@@ -265,23 +283,11 @@ export interface InputGuardContext {
 	sessionManager?: { getBranch(): ReadonlyArray<{ type?: string }> };
 }
 
-/** What the guard reads before a request goes out: the session's model now, and a way to stop the run. */
-export interface RequestGuardContext {
-	model?: LevelModel;
-	abort(): void;
-}
-
 interface InputGuardApi {
 	on(event: "input", handler: (event: unknown, ctx: InputGuardContext) => unknown): void;
 	on(event: "session_start", handler: (event: { reason?: string }, ctx: InputGuardContext) => unknown): void;
-	on(event: "before_provider_request", handler: (event: unknown, ctx: RequestGuardContext) => unknown): void;
 	/** The session's level: what Pi sends with the next request (`agent.state.thinkingLevel`). */
 	getThinkingLevel?(): string;
-}
-
-/** Told by the extension each time it registers its models again, so the guard knows what a request may be sent with. */
-export interface LevelGuard {
-	registered(models: readonly LevelModel[]): void;
 }
 
 /** Entries that make a session one pi continues (`buildSessionContext` has messages). */
@@ -302,11 +308,10 @@ async function loadPiResolvers(): Promise<PiResolvers> {
  * What was asked is decided once, at the first prompt, against the session's models (`requestedThinkingLevel`).
  *
  * Pi sets the session's level once, against the model as registered when the session starts, and keeps it when this
- * extension registers the model again (its list read again in the background). So a one-shot run sends the level
- * asked, or nothing: at the first prompt the session's level must be the one asked; and before each request, the
- * session's level must still be it, the model must still have it, and no registration since the first prompt may have
- * lacked it (the request may be built with any of them). Otherwise the run stops before the request is sent
- * (`changedRegistrationMessage`), exits with 1, and the next run reads the list saved meanwhile.
+ * extension registers the model again (its list read again in the background). So the run is also refused at the
+ * first prompt when the session's level is not the one asked. Before saying why, a refused run waits a few seconds
+ * for the list read the start began (`settleList`), so that the next run starts from the list just saved. The check
+ * is made once, at the prompt: a model registered again while the command runs is sent as Pi has it then.
  */
 export function registerThinkingLevelGuard(
 	pi: InputGuardApi,
@@ -314,12 +319,10 @@ export function registerThinkingLevelGuard(
 	argv: readonly string[] = process.argv.slice(2),
 	report: (message: string) => void = (message) => console.error(message),
 	resolvers: () => Promise<PiResolvers> = loadPiResolvers,
-): LevelGuard {
+	settleList: () => Promise<ListRead> = async () => undefined,
+): void {
 	const line = readCommandLine(argv);
-	if (!mayAskLevel(line)) return { registered: () => {} };
-	/** The level asked and the model it was checked for, once the first prompt passed; and whether a registration since lacked it. */
-	let checked: { requested: RequestedLevel; id: string } | undefined;
-	let lacking = false;
+	if (!mayAskLevel(line)) return;
 	let start: SessionStart | undefined;
 	pi.on("session_start", (event, ctx) => {
 		if (start) return;
@@ -352,47 +355,49 @@ export function registerThinkingLevelGuard(
 		const requested = await requestedOnce;
 		if (!requested) return { action: "continue" };
 		const level = pi.getThinkingLevel?.();
-		const message = !supportedThinkingLevels(model).includes(requested.level)
-			? unsupportedLevelMessage(model, requested)
-			: level !== undefined && level !== requested.level
-				? changedRegistrationMessage(model, requested)
-				: undefined;
-		if (!message) {
-			if (model.id) checked ??= { requested, id: model.id };
-			return { action: "continue" };
-		}
+		const lacks = !supportedThinkingLevels(model).includes(requested.level);
+		if (!lacks && (level === undefined || level === requested.level)) return { action: "continue" };
+		process.exitCode = 1;
 		if (!reported) {
 			reported = true;
-			report(message);
+			const list = await settleList().catch((): ListRead => "unsaved");
+			report(refusalMessage(model, requested, lacks, list, ctx.modelRegistry));
 		}
-		process.exitCode = 1;
 		return { action: "handled" };
 	});
-	pi.on("before_provider_request", (_event, ctx) => {
-		const model = ctx.model;
-		if (!checked || !model || model.provider !== providerId) return undefined;
-		const { requested } = checked;
-		const level = pi.getThinkingLevel?.();
-		const carries =
-			!lacking &&
-			(level === undefined || level === requested.level) &&
-			supportedThinkingLevels(model).includes(requested.level);
-		if (carries) return undefined;
-		if (!reported) {
-			reported = true;
-			report(changedRegistrationMessage(model, requested));
+}
+
+/**
+ * The message of a refusal at the first prompt, once the start's list read was waited for: the model's level lacking
+ * in the list Pi started from, but there in the list just saved, is the saved list's fault, not the model's.
+ */
+function refusalMessage(
+	model: LevelModel,
+	requested: RequestedLevel,
+	lacks: boolean,
+	list: ListRead,
+	registry: RegistryLike | undefined,
+): string {
+	if (!lacks) return changedRegistrationMessage(model, requested, list);
+	if (list === "saved") {
+		let now: LevelModel | undefined;
+		try {
+			now = registry?.getAll().find((one) => one.provider === model.provider && one.id === model.id) as
+				| LevelModel
+				| undefined;
+		} catch {
+			// No registry to read: the model as checked.
 		}
-		process.exitCode = 1;
-		ctx.abort();
-		return undefined;
-	});
-	return {
-		registered: (models) => {
-			if (!checked) return;
-			const model = models.find((one) => one.id === checked?.id);
-			if (!model || !supportedThinkingLevels(model).includes(checked.requested.level)) lacking = true;
-		},
-	};
+		if (now && supportedThinkingLevels(now).includes(requested.level))
+			return changedRegistrationMessage(model, requested, list);
+	}
+	const lacking = unsupportedLevelMessage(model, requested);
+	if (list !== "unsaved") return lacking;
+	const name = model.provider && model.id ? `${model.provider}/${model.id}` : (model.id ?? "the model");
+	return (
+		`${lacking} Pi's list of models was still being read from your server: if the model has that level there, run ` +
+		`\`${refreshCommand(name)}\` once, then the command again.`
+	);
 }
 
 /**

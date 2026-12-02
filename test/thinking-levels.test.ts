@@ -22,6 +22,7 @@ import { toPiModel, UNKNOWN_VALUES } from "../extensions/lib.ts";
 import {
 	clampThinkingLevel,
 	type InputGuardContext,
+	type ListRead,
 	literalModelReading,
 	PI_LEVELS,
 	type PiLevel,
@@ -271,13 +272,13 @@ describe("a one-shot run (pi -p) with a level the model lacks", () => {
 	});
 });
 
-describe("a one-shot run whose model is registered again while Pi starts: the level asked, or nothing", () => {
+describe("a one-shot run whose level Pi set against the list saved before: refused at the first prompt", () => {
 	type Handler = (event: unknown, ctx: any) => unknown;
-	/** The guard over a fake Pi whose session level is `level`; `registered` is what the extension tells it. */
-	const setUp = (argv: string[], level: { now: string }) => {
+	/** The guard over a fake Pi whose session level is `level`; `list` is what became of the start's list read. */
+	const setUp = (argv: string[], level: { now: string }, list?: () => Promise<ListRead>) => {
 		const handlers = new Map<string, Handler>();
 		const reports: string[] = [];
-		const guard = registerThinkingLevelGuard(
+		registerThinkingLevelGuard(
 			{
 				on: (name: string, handler: Handler) => handlers.set(name, handler),
 				getThinkingLevel: () => level.now,
@@ -285,23 +286,14 @@ describe("a one-shot run whose model is registered again while Pi starts: the le
 			"provimux",
 			argv,
 			(m) => reports.push(m),
+			undefined,
+			list,
 		);
-		let aborted = 0;
-		const request = (model: Model<Api>) =>
-			handlers.get("before_provider_request")?.(
-				{ type: "before_provider_request", payload: {} },
-				{
-					model,
-					abort: () => aborted++,
-				},
-			);
 		return {
 			reports,
-			guard,
-			aborted: () => aborted,
-			input: (model: Model<Api>, mode = "print") =>
-				handlers.get("input")?.({ type: "input", text: "hi" }, { mode, model }),
-			request,
+			handlers,
+			input: (model: Model<Api>, mode = "print", modelRegistry?: InputGuardContext["modelRegistry"]) =>
+				handlers.get("input")?.({ type: "input", text: "hi" }, { mode, model, modelRegistry }),
 		};
 	};
 	const previousExitCode = process.exitCode;
@@ -309,57 +301,76 @@ describe("a one-shot run whose model is registered again while Pi starts: the le
 		process.exitCode = previousExitCode;
 	});
 	const noLevels = () => ({ ...nemotron(), reasoning: false, thinkingLevelMap: undefined }) as unknown as Model<Api>;
-	const changed =
-		'[pi-provimux] provimux/nemotron-3-5-super was registered again while Pi was starting (its list was read again from your server), and the request would not carry the thinking level "high" asked with --thinking high. Nothing was sent: run the command again.';
+	const stale =
+		"[pi-provimux] Pi set this run's thinking level for provimux/nemotron-3-5-super from the model list it had saved, before your server's list was read again, so the request would not carry the thinking level \"high\" asked with --thinking high. Nothing was sent.";
+	const refresh = "`pi -p --no-session --model provimux/nemotron-3-5-super /provimux-refresh`";
 
-	it("the model gained the level before the first prompt, Pi's level was set without it: stopped, nothing sent", async () => {
-		// Pi set the session to off against the registration it started with; the model now has high.
+	it("the model gained the level before the first prompt, Pi's level was set without it: refused, nothing sent", async () => {
 		const run = setUp(["-p", "--thinking", "high"], { now: "off" });
 		expect(await run.input(nemotron())).toEqual({ action: "handled" });
 		expect(process.exitCode).toBe(1);
-		expect(run.reports).toEqual([changed]);
+		expect(run.reports).toEqual([`${stale} Run the command again.`]);
+		// A second prompt of the same run is refused too, and said once.
+		expect(await run.input(nemotron())).toEqual({ action: "handled" });
+		expect(run.reports).toHaveLength(1);
 	});
 
-	it("the model lost the level after the first prompt: the request is stopped before it is sent", async () => {
-		const run = setUp(["-p", "--thinking", "high"], { now: "high" });
-		expect(await run.input(nemotron())).toEqual({ action: "continue" });
-		run.guard.registered([noLevels()]);
-		// Pi may build the request with the model it checked or the one registered since: stopped either way.
-		expect(run.request(nemotron())).toBeUndefined();
-		expect(run.aborted()).toBe(1);
-		expect(process.exitCode).toBe(1);
-		expect(run.reports).toEqual([changed]);
+	it("the refusal waits for the start's list read, and says what became of it", async () => {
+		let waited = 0;
+		const saved = setUp(["-p", "--thinking", "high"], { now: "off" }, async () => {
+			waited++;
+			return "saved";
+		});
+		expect(await saved.input(nemotron())).toEqual({ action: "handled" });
+		expect(waited).toBe(1);
+		expect(saved.reports).toEqual([
+			`${stale} Your server's list has now been read and saved: run the command again.`,
+		]);
+		const unsaved = setUp(["-p", "--thinking", "high"], { now: "off" }, async () => "unsaved");
+		expect(await unsaved.input(nemotron())).toEqual({ action: "handled" });
+		expect(unsaved.reports).toEqual([
+			`${stale} Run the command again; if it is refused again, run ${refresh} once, then the command.`,
+		]);
 	});
 
-	it("registered again with the same levels: the request goes, as asked", async () => {
-		const run = setUp(["-p", "--thinking", "high"], { now: "high" });
+	it("the list Pi started from lacks the level: the list just saved decides what the message says", async () => {
+		// The model as Pi started with it has no levels; the list read meanwhile gives it high.
+		const now = { getAll: () => [nemotron()], getAvailable: () => [], hasConfiguredAuth: () => true };
+		const gained = setUp(["-p", "--thinking", "high"], { now: "off" }, async () => "saved");
+		expect(await gained.input(noLevels(), "print", now)).toEqual({ action: "handled" });
+		expect(gained.reports).toEqual([
+			`${stale} Your server's list has now been read and saved: run the command again.`,
+		]);
+		// The list just saved lacks it too: the model has no such level.
+		const still = { getAll: () => [noLevels()], getAvailable: () => [], hasConfiguredAuth: () => true };
+		const lacking = setUp(["-p", "--thinking", "high"], { now: "off" }, async () => "saved");
+		expect(await lacking.input(noLevels(), "print", still)).toEqual({ action: "handled" });
+		expect(lacking.reports[0]).toContain('has no thinking level "high"');
+		expect(lacking.reports[0]).not.toContain("provimux-refresh");
+		// Not read yet: the refresh command is named.
+		const pending = setUp(["-p", "--thinking", "high"], { now: "off" }, async () => "unsaved");
+		expect(await pending.input(noLevels(), "print", still)).toEqual({ action: "handled" });
+		expect(pending.reports[0]).toContain('has no thinking level "high"');
+		expect(pending.reports[0]).toContain(`run ${refresh} once, then the command again.`);
+	});
+
+	it("the session's level is the one asked: the run goes, and the list read is not waited for", async () => {
+		let waited = 0;
+		const run = setUp(["-p", "--thinking", "high"], { now: "high" }, async () => {
+			waited++;
+			return "saved";
+		});
 		expect(await run.input(nemotron())).toEqual({ action: "continue" });
-		run.guard.registered([nemotron()]);
-		expect(run.request(nemotron())).toBeUndefined();
-		expect(run.aborted()).toBe(0);
+		expect(waited).toBe(0);
 		expect(run.reports).toEqual([]);
 		expect(process.exitCode).toBe(previousExitCode);
 	});
 
-	it("Pi's level is no longer the one asked when the request goes: stopped", async () => {
-		const level = { now: "high" };
-		const run = setUp(["-p", "--thinking", "high"], level);
-		expect(await run.input(nemotron())).toEqual({ action: "continue" });
-		level.now = "medium";
-		run.request(nemotron());
-		expect(run.aborted()).toBe(1);
-	});
-
 	it("no level asked, or not a one-shot run: nothing is looked at", async () => {
-		const none = setUp(["-p", "hi"], { now: "off" });
-		none.guard.registered([noLevels()]);
-		expect(none.request(noLevels())).toBeUndefined();
-		expect(none.aborted()).toBe(0);
+		expect(setUp(["-p", "hi"], { now: "off" }).handlers.size).toBe(0);
 		const tui = setUp(["--thinking", "high"], { now: "off" });
 		expect(await tui.input(nemotron(), "tui")).toEqual({ action: "continue" });
-		tui.guard.registered([noLevels()]);
-		expect(tui.request(noLevels())).toBeUndefined();
-		expect(tui.aborted()).toBe(0);
+		expect(tui.reports).toEqual([]);
 	});
 });
 

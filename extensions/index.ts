@@ -82,7 +82,7 @@ import { readHeldDataset } from "./providers-dev.ts";
 import { registerTransientNetworkErrorRetry } from "./retry.ts";
 import { registerRouteCommand } from "./route.ts";
 import { answeringAdds, registerAnswerSettlement } from "./settle.ts";
-import { registerThinkingLevelGuard } from "./thinking-levels.ts";
+import { type ListRead, registerThinkingLevelGuard } from "./thinking-levels.ts";
 import registerTpsStatus from "./tps.ts";
 import {
 	answeredClaudeMessages,
@@ -109,6 +109,8 @@ interface RefreshResult {
 
 export const DEFAULT_AUTO_RECOVERY_DELAY_MS = 60_000;
 export const MAX_AUTO_RECOVERY_DELAY_MS = 300_000;
+/** How long a one-shot run refused at its first prompt waits for the start's list read to finish and be saved. */
+export const START_READ_WAIT_MS = 5_000;
 
 export interface RecoverySnapshot {
 	action: () => Promise<unknown>;
@@ -1061,9 +1063,25 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 		load: (connection, options) => registerConfiguredProvider(connection, options),
 	});
 	registerTransientNetworkErrorRetry(pi, identity.providerId);
-	// `pi -p --thinking low` on a model without low is refused, not moved silently; nor is a request sent at another
-	// level because the models were registered again while Pi started.
-	const levelGuard = registerThinkingLevelGuard(pi, identity.providerId);
+	/** The start's read of the server's list, begun in the background when the models were taken from the saved list. */
+	let startRead: Promise<RefreshResult | undefined> | undefined;
+	/** Waits for the start's read, a few seconds at most: whether its list was saved (read, and not superseded). */
+	const settleStartRead = async (): Promise<ListRead> => {
+		if (!startRead) return undefined;
+		let timer: NodeJS.Timeout | undefined;
+		const late = new Promise<undefined>((resolve) => {
+			timer = setTimeout(() => resolve(undefined), START_READ_WAIT_MS);
+		});
+		try {
+			return (await Promise.race([startRead, late])) ? "saved" : "unsaved";
+		} finally {
+			clearTimeout(timer);
+		}
+	};
+	// `pi -p --thinking low` on a model without low is refused, not moved silently; nor is the first prompt sent at
+	// another level because Pi set it against the list saved before. A refused run lets the start's list read finish
+	// and be saved first, a few seconds at most, so the next run starts from it.
+	registerThinkingLevelGuard(pi, identity.providerId, undefined, undefined, undefined, () => settleStartRead());
 	// A model whose window is unknown is compacted by no window, as Pi means it to be.
 	registerUnknownWindowGuard(pi, identity.providerId);
 	// Each answer that names its entry is counted at that entry's price, its cache writes at the lifetime written.
@@ -1105,9 +1123,7 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 		models: [],
 	};
 	const registerDeclared = (): void => {
-		const models = lifetimes.declare(lastRegistration.models);
-		registerProvider(pi, { ...lastRegistration, models });
-		levelGuard.registered(models);
+		registerProvider(pi, { ...lastRegistration, models: lifetimes.declare(lastRegistration.models) });
 	};
 	/** Whether a registered model's declaration is no longer what this process knows. */
 	const declarationsChanged = (): boolean => {
@@ -1337,12 +1353,14 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 				// The start's reload from the server: its list replaces the saved one, so a model the server no longer
 				// lists (Serve only my names, another key) is gone after a restart. Not when Pi is offline.
 				if (!options.forceRefresh && !options.offline) {
-					void registerConfiguredProvider(currentConnection, { forceRefresh: true, replaceCache: true }).catch(
-						() => {
-							// Suppressed: logging this into the TUI corrupts the display.
-							// The refresh path already reschedules the next attempt.
-						},
-					);
+					startRead = registerConfiguredProvider(currentConnection, {
+						forceRefresh: true,
+						replaceCache: true,
+					}).catch(() => {
+						// Suppressed: logging this into the TUI corrupts the display.
+						// The refresh path already reschedules the next attempt.
+						return undefined;
+					});
 				}
 			} else {
 				handleRefreshOutcome(loaded);

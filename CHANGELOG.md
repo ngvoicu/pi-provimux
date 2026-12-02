@@ -39,23 +39,27 @@ xAI), and Kimi `k3` and `k3-256k` (Kimi Code Plan and Moonshot AI). The login's 
 105.0.14 these commands went through with no effort in the request. Type `--thinking low` instead (the lowest level each
 of them has), or leave `--thinking` out to get Pi's default level.
 
-**A one-shot run sends the level you asked for, or nothing.** When `pi -p` is given a level (`--thinking high`, or
-`--model provimux/<model>:high`) and Pi registers the model again while it starts (its list read again from your
-server), Pi has already set the level against the model as it was before. The run now stops before anything is sent,
-exits with 1, and says so: "was registered again while Pi was starting … Nothing was sent: run the command again." Run
-it again and it uses the list that was just saved. The same holds when a model loses the level asked while Pi starts:
-the run stops instead of sending without it. A run with no level asked, and every interactive session, sends exactly
-what it did before.
+**A one-shot run with a level is checked when its prompt is given.** When `pi -p` is given a level (`--thinking high`,
+or `--model provimux/<model>:high`), Pi sets the session's level once, as it starts, against the model as then
+registered, and keeps it when the model is registered again from your server's list. The run is now refused at its first
+prompt when that level is not the one asked: nothing is sent and nothing is kept in the session; it exits with 1 and
+says "Pi set this run's thinking level … from the model list it had saved … Nothing was sent." (or, where that list has
+no such level, that the model has none). Before it exits, it waits a few seconds at most for the list being read to be
+saved, so that running the command again sends it. If the list was not read in that time, the message names the way out:
+`pi -p --no-session --model provimux/<model> /provimux-refresh` once, then the command. The check is made only then: a
+model that loses the level while a command is already running (its list read again between a tool's result and the next
+request) behaves as on 105.0.14, the later requests going without the level and the run exiting 0. A run with no level
+asked, and every interactive session, sends exactly what it did before.
 
 **The first run after updating.** The model list 105.0.14 saved keeps its old registration until it is read again.
 - **Offline** (`--offline`), Pi uses that list as it is: those models stay text only (Pi sends its note that an image
   was omitted, not the image), Terra has no levels (`--thinking high` is refused, `--thinking off` goes through), and
   nothing changes until you start Pi online once or type `/provimux-refresh`, which reads the new list and saves it.
 - **Online**, the first start reads the list again in the background. A one-shot command with a level, such as
-  `pi -p --model provimux/gpt-6.1-terra --thinking high`, either stops with a message (the old list has no such level,
-  or the new one arrived while Pi was starting) or sends the level you asked for: never a request without it. Run it
-  again once the list has been read, and it sends the level and the image. A run without a level is sent with the
-  registration in force when the request is built: the old one if the read has not finished, the new one if it has.
+  `pi -p --model provimux/gpt-6.1-terra --thinking high`, is refused at its prompt with a message (the old list has no
+  such level, or Pi set the level from it) and waits for the new list to be saved; run it again, and it sends the level
+  and the image. A run without a level is sent with the registration in force when the request is built: the old one
+  if the read has not finished, the new one if it has.
 
 ## 105.0.14
 
