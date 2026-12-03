@@ -306,11 +306,12 @@ export interface EffortGap {
 }
 
 /**
- * What a saved model list records of where its values come from (`MappedModels.values`). 4: the effort switch and the
- * default effort are the summary's `effort` (API 1.28.0), no longer an entry's full record (models.dev's default), so a
- * list saved before is not used.
+ * What a saved model list records of where its values come from (`MappedModels.values`). Unchanged since 105.0.15, so
+ * that 105.0.15 and later versions share the file both ways: the effort switch and the default effort a list saved by
+ * 105.0.15 holds (read from an entry's full record, models.dev's default) are not taken from it, but worked out again
+ * from providers.dev's answers held whenever a saved list is used (`withPublishedEffort`).
  */
-export const VALUES_SOURCE = "providers.dev as published, 4";
+export const VALUES_SOURCE = "providers.dev as published, 3";
 
 export interface ModelsCacheFile extends MappedModels {
 	fetchedAt: number;
@@ -1397,6 +1398,70 @@ export function nextChangeOf(data: Dataset, refs: readonly string[], at: string)
 }
 
 /**
+ * The effort switch and the default effort of a model, worked out from providers.dev's answers held (the summary's
+ * `effort`, for the format the model is sent in), never taken from the model as saved: a list saved by 105.0.15 holds
+ * the full record's default (models.dev's). For a model with levels, `reasoningDefault` and
+ * `compat.supportsMidConvoEffort` are set where providers.dev states them and removed where it does not; a model
+ * without levels carries neither. Nothing else of the model changes.
+ */
+function withPublishedEffortOf(
+	model: PiProviderModel,
+	data: Dataset,
+	at: string,
+): { model: PiProviderModel; gap?: EffortGap } {
+	const { reasoningDefault: _saved, ...rest } = model;
+	const { supportsMidConvoEffort: _switch, ...compat } = model.compat ?? {};
+	const format = model.api === ANTHROPIC_MESSAGES_API ? "messages" : "responses";
+	const values = model.route
+		? registeredValues(data, model.route, { input_tokens: 0, lifetime: null, service_tier: null, at }, format)
+		: UNKNOWN_VALUES;
+	const reasoning = model.reasoning === true;
+	const nextCompat = {
+		...compat,
+		...(reasoning && values.effort_updates !== null ? { supportsMidConvoEffort: values.effort_updates } : {}),
+	};
+	const { compat: _compat, ...withoutCompat } = rest;
+	const next: PiProviderModel = {
+		...withoutCompat,
+		...(reasoning && values.default_effort !== null ? { reasoningDefault: values.default_effort } : {}),
+		...(Object.keys(nextCompat).length > 0 ? { compat: nextCompat } : {}),
+	};
+	const gap =
+		reasoning && (values.effort_updates === null || values.default_effort === null)
+			? {
+					id: model.id,
+					switchUnknown: values.effort_updates === null,
+					defaultUnknown: values.default_effort === null,
+				}
+			: undefined;
+	return gap ? { model: next, gap } : { model: next };
+}
+
+/**
+ * A saved list's effort switch and default effort, worked out again from providers.dev's answers held
+ * (`withPublishedEffortOf`), with the models whose either is unknown (`effortGaps`). `only` limits it to some models
+ * (the stale ones a fresh list keeps); then the list's `effortGaps` are left as they are.
+ */
+export function withPublishedEffort<T extends MappedModels>(
+	loaded: T,
+	data: Dataset,
+	at: string,
+	only?: (model: PiProviderModel) => boolean,
+): T {
+	const gaps: EffortGap[] = [];
+	const models = loaded.models.map((model) => {
+		if (only && !only(model)) return model;
+		const { model: next, gap } = withPublishedEffortOf(model, data, at);
+		if (gap) gaps.push(gap);
+		return next;
+	});
+	if (only) return { ...loaded, models };
+	// What 105.0.15 saved for its start notice is not read.
+	const { effortUnknown: _old, ...rest } = loaded as T & { effortUnknown?: unknown };
+	return { ...(rest as T), models, effortGaps: gaps };
+}
+
+/**
  * A list priced again at an instant from providers.dev's answers held: each model whose route is kept, at the price in
  * effect then (R4), the next change instant with it. A model whose entries the answers do not hold keeps its price.
  */
@@ -1549,7 +1614,9 @@ export async function resolveMappedModels(
 	const priced = (cache: ModelsCacheFile): ModelsCacheFile => {
 		const routed = cache.models.flatMap((model) => (model.route ? namedEntries(model.route) : []));
 		const now = new Date().toISOString();
-		const repriced = routed.length > 0 ? repriceAt(cache, readHeldDataset(agentDir, routed), now) : cache;
+		const held = readHeldDataset(agentDir, routed);
+		// The effort is never the saved one (a list of 105.0.15 holds models.dev's default): from the answers held.
+		const repriced = withPublishedEffort(routed.length > 0 ? repriceAt(cache, held, now) : cache, held, now);
 		return options.fastMode === undefined ? repriced : applyFastMode(repriced, options.fastMode);
 	};
 
@@ -1574,12 +1641,27 @@ export async function resolveMappedModels(
 		options.claudeMessages ?? "off",
 		{ readSources: options.readSources },
 	);
-	const { merged } = mergeModelsWithExistingCache(
+	const { merged: kept } = mergeModelsWithExistingCache(
 		options.replaceCache ? null : existingCache,
 		fresh,
 		Date.now(),
 		options.staleTtlMs,
 	);
+	// A model kept from the saved list while the server does not list it: its effort from the answers held, as any
+	// saved list's (a list of 105.0.15 holds models.dev's default); the fresh models' are already providers.dev's.
+	const stale = kept.models.filter((model) => model.stale);
+	const merged =
+		stale.length > 0
+			? withPublishedEffort(
+					kept,
+					readHeldDataset(
+						agentDir,
+						stale.flatMap((model) => (model.route ? namedEntries(model.route) : [])),
+					),
+					new Date().toISOString(),
+					(model) => model.stale === true,
+				)
+			: kept;
 	// Only a credential lookup that answered changes what is known; a failed one keeps what the cache knew.
 	const listsCredentials = fresh.listsCredentials ?? existingCache?.listsCredentials;
 	delete merged.listsCredentials;

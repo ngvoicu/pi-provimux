@@ -200,8 +200,8 @@ describe("the registration against 105.0.14's, in each Fast mode", () => {
 			expect([id, differing(model, main.models[id]!)]).toEqual([id, CHANGED[id] ?? []]);
 		}
 		// The list's fields as before but the models Pi's own behaviour is said for (no-kinds now has levels), now with
-		// which of the two is unknown (effortGaps, in place of effortUnknown), and the mark of where the values come from.
-		expect(differing(list, main.list)).toEqual(["effortGaps", "effortUnknown", "values"]);
+		// which of the two is unknown (effortGaps, in place of effortUnknown). The saved list's mark is the same.
+		expect(differing(list, main.list)).toEqual(["effortGaps", "effortUnknown"]);
 		expect(main.list.effortUnknown).toEqual([
 			"opus-shape",
 			"claude-opus-5-5",
@@ -291,14 +291,9 @@ describe("what the first-route branch broke stays as 105.0.14", () => {
 		expect(settledCost(data, OPUS_LOGIN, usage, facts)?.total).toBeCloseTo((login.input! + login.output!) / 10, 12);
 	});
 
-	it("the saved list's format mark is 105.0.14's; its values mark is 4, so a list saved before (with models.dev's default effort) is not used", async () => {
+	it("the saved list's marks are 105.0.14's: an old and a new process share the file", async () => {
 		const { list } = await load("off");
-		expect(MODEL_FORMATS).toBe(MAIN.off.list.formats);
-		expect(list.formats).toBe(MAIN.off.list.formats);
-		expect([MAIN.off.list.values, VALUES_SOURCE, list.values]).toEqual([
-			"providers.dev as published, 3",
-			"providers.dev as published, 4",
-			"providers.dev as published, 4",
-		]);
+		expect([VALUES_SOURCE, MODEL_FORMATS]).toEqual([MAIN.off.list.values, MAIN.off.list.formats]);
+		expect([list.values, list.formats]).toEqual([MAIN.off.list.values, MAIN.off.list.formats]);
 	});
 });

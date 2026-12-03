@@ -19,8 +19,9 @@ one states none. A providers.dev copy from before 1.28.0 has no `effort`: both a
   default only where the effort may change mid-conversation and the first change names no effort; those fourteen
   publish no such switch, so their requests are the same as before.
 - **OpenAI key models with a published `medium`, Claude logins:** as before, requests included.
-- **The saved model list** of 105.0.15 is not used (it holds models.dev's default): the first start after updating
-  reads the list from your server before Pi starts, as a start without a saved list does.
+- **The saved model list** is shared with 105.0.15 both ways, as before. The default effort and the switch a list
+  saved by 105.0.15 holds are not taken from it: they are worked out again from providers.dev's answers held whenever
+  a saved list is used, offline too.
 
 **No effort notice at start.** "providers.dev publishes no mid-conversation effort switch or no default effort for …"
 no longer appears at start: Pi behaves there as it always did, so nothing is wrong. `/provimux-refresh` lists those
