@@ -194,9 +194,15 @@ interface WireInputItemLike {
  *
  * Bodies without any configuration_update item are returned unchanged.
  *
- * The request-level effort is the first turn's. Where the first update names none, it is the effort providers.dev
- * publishes as the model's default (`defaultEffort`, the summary's `effort` for the model's format, API 1.28.0); where none is
- * published either, Pi's own request is left as Pi built it: no effort is put in.
+ * The request-level effort is the first turn's. Two shapes of Pi's request are read, told apart by the body itself:
+ * - Pi 1.7.0 and later (`effortBaseline: "initial"`) pin the first turn's effort as `reasoning.effort` and send only
+ *   later changes as updates, so an answer always comes before the first update. That effort and those updates are
+ *   kept as Pi built them; only their placement is moved.
+ * - Pi 1.6.0 sends a fixed request-level effort and an update before every answer, the first one included, so the
+ *   first update comes before any answer. That update is taken up to the request level. Where it names none, the
+ *   request-level effort is the one providers.dev publishes as the model's default (`defaultEffort`, the summary's
+ *   `effort` for the model's format, API 1.28.0); where none is published either, Pi's own request is left as Pi
+ *   built it: no effort is put in.
  */
 export function reshapeConfigurationUpdates<T extends Record<string, unknown>>(body: T, defaultEffort?: string): T {
 	const input = (body as { input?: unknown }).input;
@@ -209,8 +215,6 @@ export function reshapeConfigurationUpdates<T extends Record<string, unknown>>(b
 		return body;
 	}
 	const firstEffort = typeof firstUpdate.reasoning?.effort === "string" ? firstUpdate.reasoning.effort : undefined;
-	/** The request-level effort: the first turn's, else the published default; undefined: Pi's request as it is. */
-	const baseline = firstEffort ?? defaultEffort;
 	const bodyReasoning = (body as { reasoning?: { effort?: unknown } }).reasoning;
 	const piEffort = typeof bodyReasoning?.effort === "string" ? bodyReasoning.effort : undefined;
 
@@ -235,6 +239,11 @@ export function reshapeConfigurationUpdates<T extends Record<string, unknown>>(b
 	const isPertinent = (item: WireInputItemLike | undefined): boolean => isTurnStart(item) || isAssistantItem(item);
 	const effortOf = (update: WireInputItemLike): string | undefined =>
 		typeof update.reasoning?.effort === "string" ? update.reasoning.effort : undefined;
+	/** Pi 1.7.0's shape: its pinned effort at the request level, and an answer before the first update. */
+	const pinnedByPi =
+		piEffort !== undefined && items.slice(0, items.indexOf(firstUpdate)).some((item) => isAssistantItem(item));
+	/** The request-level effort: Pi's pinned one, else the first turn's, else the published default; undefined: Pi's. */
+	const baseline = pinnedByPi ? piEffort : (firstEffort ?? defaultEffort);
 
 	// Gather the turns of a single origin pass: each turn starts at a user
 	// message or a block of tool outputs and ends at the next turn start.
@@ -249,7 +258,8 @@ export function reshapeConfigurationUpdates<T extends Record<string, unknown>>(b
 		promptBoundaryIndex: number;
 	}
 	const turns: TurnSegment[] = [];
-	let seenFirstUpdate = false;
+	// Pi 1.6.0's first update is the first turn's effort, taken up to the request level; Pi 1.7.0's is a change.
+	let seenFirstUpdate = pinnedByPi;
 	let pendingForwardUpdate: WireInputItemLike | undefined;
 	let trailingForwardUpdate: WireInputItemLike | undefined;
 	let trailingForwardIsTrailing = false;
@@ -403,8 +413,8 @@ export function reshapeConfigurationUpdates<T extends Record<string, unknown>>(b
 		reshaped.push(trailingForwardUpdate);
 	}
 
-	// No effort known for the request level: Pi's own request, as it built it.
-	if (baseline === undefined) return { ...body, input: reshaped };
+	// Pi's pinned effort, or no effort known for the request level: Pi's own request level, as it built it.
+	if (pinnedByPi || baseline === undefined) return { ...body, input: reshaped };
 	const nextReasoning =
 		bodyReasoning && typeof bodyReasoning === "object"
 			? { ...bodyReasoning, effort: baseline }

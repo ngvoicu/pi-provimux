@@ -968,15 +968,15 @@ describe("reshapeConfigurationUpdates", () => {
 		expect(userItemIndex(body, "one")).toBe(updateIndex + 1);
 	});
 
-	it("promotes a lone trailing update to the request level", () => {
-		// First request of a session whose first turn is still in a tool loop:
-		// the only update is the first turn's effort, so it becomes the
-		// request-level effort and no update item remains.
+	it("promotes the first turn's effort to the request level while that turn is in a tool loop", () => {
+		// Pi 1.6.0's first request of a session whose first turn is still in a tool loop: its updates name the first
+		// turn's effort only, so it becomes the request-level effort and no update item remains.
 		const body = reshapeConfigurationUpdates({
 			model: "gpt-6-sol",
 			reasoning: { effort: PI_EFFORT },
 			input: [
 				user("one"),
+				update("high"),
 				{ type: "function_call", call_id: "c1", name: "t", arguments: "{}" },
 				{ type: "function_call_output", call_id: "c1", output: "o" },
 				update("high"),
@@ -984,6 +984,49 @@ describe("reshapeConfigurationUpdates", () => {
 		});
 		expect(body.reasoning).toEqual({ effort: "high" });
 		expect(configurationUpdates(body)).toEqual([]);
+	});
+
+	it("keeps Pi 1.7.0's pinned effort when the level changes inside the first turn's tool loop", () => {
+		// Pi 1.7.0 and later: the first turn's effort is pinned at the request level and the change is an update after
+		// the answer; it stays where Pi put it, after the tool output.
+		const input = [
+			user("one"),
+			{ type: "function_call", call_id: "c1", name: "t", arguments: "{}" },
+			{ type: "function_call_output", call_id: "c1", output: "o" },
+			update("high"),
+		];
+		const body = reshapeConfigurationUpdates({ model: "gpt-6-sol", reasoning: { effort: PI_EFFORT }, input }, "low");
+		expect(body.reasoning).toEqual({ effort: PI_EFFORT });
+		expect(body.input).toEqual(input);
+	});
+
+	it("keeps Pi 1.7.0's pinned effort and every change of low, high, low as an update before its user message", () => {
+		const body = reshapeConfigurationUpdates(
+			{
+				model: "gpt-6-sol",
+				reasoning: { effort: "low", summary: "auto" },
+				input: [
+					user("one"),
+					assistant("a1"),
+					user("two"),
+					update("high"),
+					assistant("a2"),
+					user("three"),
+					update("low"),
+				],
+			},
+			"medium",
+		);
+		expect(body.reasoning).toEqual({ effort: "low", summary: "auto" });
+		expect((body.input as any[]).map((item: any) => item.reasoning?.effort ?? item.role)).toEqual([
+			"user",
+			"assistant",
+			"high",
+			"user",
+			"assistant",
+			"low",
+			"user",
+		]);
 	});
 
 	it("the first effort missing: the default effort providers.dev publishes for the model", () => {
@@ -1416,6 +1459,42 @@ describe("mid-convo effort streams", () => {
 		expect(configurationUpdates(captured[2].body)).toEqual(["high"]);
 		const replayedUpdateIndex = configurationUpdateIndices(captured[2].body)[0];
 		expect(wireUserItemIndex(captured[2].body, "second question")).toBe(replayedUpdateIndex + 1);
+	});
+
+	it("low, then high, then low: the request-level effort stays the first one and each change goes as an update", async () => {
+		const streams = await loadProvimuxCodexStreams(["provimux"]);
+		const captured: CapturedRequest[] = [];
+		const fetchImpl = cannedSseFetch(captured);
+		const model = midConvoModel(true);
+		const history: Context["messages"] = [systemMessage()];
+		const levels = ["low", "high", "low"] as const;
+		for (const [turn, reasoning] of levels.entries()) {
+			history.push(userMessage(`question ${turn + 1}`));
+			const result = await streams
+				.streamSimple(model, { messages: history }, {
+					apiKey: "sk-test",
+					transport: "sse",
+					reasoning,
+					fetch: fetchImpl,
+					sessionId: "low-high-low",
+				} as any)
+				.result();
+			expect(result.errorMessage).toBeUndefined();
+			expect(result.providerThinkingLevel).toBe(reasoning);
+			history.push(result);
+		}
+
+		expect(captured).toHaveLength(3);
+		expect(captured.map((request) => request.body.reasoning?.effort)).toEqual(["low", "low", "low"]);
+		expect(captured.map((request) => configurationUpdates(request.body))).toEqual([[], ["high"], ["high", "low"]]);
+		const [highIndex, lowIndex] = configurationUpdateIndices(captured[2].body);
+		expect(wireUserItemIndex(captured[2].body, "question 2")).toBe(highIndex + 1);
+		expect(wireUserItemIndex(captured[2].body, "question 3")).toBe(lowIndex + 1);
+		// Each request's input starts with the one before it: the cached prefix is kept.
+		for (const [index, request] of captured.slice(1).entries()) {
+			const before = captured[index].body.input as unknown[];
+			expect((request.body.input as unknown[]).slice(0, before.length)).toEqual(before);
+		}
 	});
 
 	it("a resumed conversation whose first effort the catalog no longer has: moved as pi moves it, never sent", async () => {
