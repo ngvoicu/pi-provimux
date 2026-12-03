@@ -4,7 +4,7 @@ To update an installed pi-provimux to any version below: `pi update --extension 
 `pi update --extension git:github.com/ngvoicu/pi-provimux` for a Git install), then `/reload` in each Pi that is open,
 or start Pi again. A bare `pi update` updates Pi itself, not this extension.
 
-## Unreleased
+## 105.0.16
 
 **The default effort is the one providers.dev publishes.** pi-provimux read a model's default effort, and whether its
 effort may change mid-conversation, from the providers.dev entry's full record, whose default is models.dev's. On
@@ -32,6 +32,8 @@ models after its reload, one line per model, with what is unknown and what Pi do
 value is a string, `{}` included), `false` where it states none (Provimux before 8.1.8-pmx.4) or one with anything not
 read (`{"cache.retention": 42}`, an array value). `adds` is given as before (`{}` where none was stated), for a reader
 that does not read `addsStated`; a reader that does can tell "adds nothing" from "did not say".
+
+**Update** with `pi update --extension npm:pi-provimux`, then `/reload`.
 
 ## 105.0.15
 
