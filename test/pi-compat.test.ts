@@ -18,6 +18,7 @@ import type { ProvimuxCodexStreamSimple } from "../extensions/codex-stream.ts";
 import * as codexStream from "../extensions/codex-stream.ts";
 import providerExtension, { COMPAT_SOURCE_ID, resetCompatCoordinator } from "../extensions/index.ts";
 import { AUTH_FILE_NAME } from "../extensions/lib.ts";
+import { resetStartRecords } from "../extensions/start.ts";
 import { exampleDataset, providersDevAnswer, withServiceTiers } from "./providers-dev-fixture.ts";
 import { served } from "./provimux-fixture.ts";
 
@@ -142,7 +143,7 @@ describe("pi 0.82.0 compatibility", () => {
 	it.each([
 		["fast", "priority"],
 		["ultrafast", "ultrafast"],
-	] as const)("applies the tier's own price and sends the foreground tier after /%s", async (name, tier) => {
+	] as const)("/%s in a running window changes neither the tier sent nor the price; the next start applies the tier's own price and sends it", async (name, tier) => {
 		const prices = {
 			priority: { input: 4, output: 20, cacheRead: 0.4, cacheWrite: 5 },
 			ultrafast: { input: 12, output: 60, cacheRead: 1.2, cacheWrite: 15 },
@@ -230,38 +231,33 @@ describe("pi 0.82.0 compatibility", () => {
 					modelRegistry,
 					ui: { notify: vi.fn() },
 				} as unknown as ExtensionCommandContext;
+				const registrations = vi.mocked(pi.registerProvider).mock.calls.length;
 				await command.handler("", ctx);
 
-				expect(pi.setModel).toHaveBeenCalledWith(
-					expect.objectContaining({
-						id: "gpt-5.6-sol",
-						provider: "provimux",
-						cost: prices[tier],
-					}),
-				);
-
-				const fastModel = vi.mocked(pi.setModel).mock.calls[0][0];
-				expect(await captureTier(foregroundStream, fastModel)).toBe(tier);
-				const unsupportedModel = registeredModels.get("provimux/custom-model")!;
-				expect(await captureTier(foregroundStream, unsupportedModel)).toBeUndefined();
+				// Saved for the next start: this window's models, prices and requests stay as they started.
+				expect(pi.setModel).not.toHaveBeenCalled();
+				expect(vi.mocked(pi.registerProvider).mock.calls.length).toBe(registrations);
+				expect(await captureTier(foregroundStream, currentModel)).toBeUndefined();
 				for (const dispatch of [stream, streamSimple]) {
-					expect(await captureTier(dispatch, fastModel)).toBeUndefined();
-					expect(await captureTier(dispatch, fastModel, { fast: true })).toBe("priority");
-					expect(await captureTier(dispatch, fastModel, { serviceTier: "priority" })).toBe("priority");
-					expect(await captureTier(dispatch, fastModel, { serviceTier: "ultrafast", fast: true })).toBe(
+					expect(await captureTier(dispatch, currentModel)).toBeUndefined();
+					expect(await captureTier(dispatch, currentModel, { fast: true })).toBe("priority");
+					expect(await captureTier(dispatch, currentModel, { serviceTier: "priority" })).toBe("priority");
+					expect(await captureTier(dispatch, currentModel, { serviceTier: "ultrafast", fast: true })).toBe(
 						"ultrafast",
 					);
 				}
 
-				await command.handler("", { ...ctx, model: fastModel });
-				expect(await captureTier(foregroundStream, fastModel)).toBeUndefined();
-				expect(pi.setModel).toHaveBeenLastCalledWith(
-					expect.objectContaining({
-						id: "gpt-5.6-sol",
-						provider: "provimux",
-						cost: { input: 2, output: 10, cacheRead: 0.2, cacheWrite: 2.5 },
-					}),
-				);
+				// The next start: the tier's own price, and the tier sent.
+				resetStartRecords();
+				const restarted = createPiMock(new Map());
+				await providerExtension(restarted.pi);
+				const fastModel = restarted.registeredModels.get("provimux/gpt-5.6-sol")!;
+				expect(fastModel.cost).toEqual(prices[tier]);
+				const [, restartedProvider] = vi.mocked(restarted.pi.registerProvider).mock.calls.at(-1)!;
+				const restartedStream = restartedProvider.streamSimple!;
+				expect(await captureTier(restartedStream, fastModel)).toBe(tier);
+				const unsupportedModel = restarted.registeredModels.get("provimux/custom-model")!;
+				expect(await captureTier(restartedStream, unsupportedModel)).toBeUndefined();
 			} finally {
 				fetchMock.mockRestore();
 			}

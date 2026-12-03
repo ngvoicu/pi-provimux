@@ -242,9 +242,9 @@ export function unsupportedLevelMessage(model: LevelModel, requested: RequestedL
 }
 
 /**
- * What became of the list read Pi's start began in the background, once a refused run waited for it: `saved` (read
- * and saved, so the next run starts from it), `unsaved` (not finished in time, or failed), or `undefined` where no
- * such read was begun (Pi offline, or the list was not taken from the saved one).
+ * What became of the start's list read that came too late for the start (which registered the saved list instead),
+ * once a refused run waited for it: `saved` (read and saved, so the next run starts from it), `unsaved` (not finished in
+ * time, or failed), or `undefined` where no such read was out (Pi offline, or the start registered the list it read).
  */
 export type ListRead = "saved" | "unsaved" | undefined;
 
@@ -307,11 +307,11 @@ async function loadPiResolvers(): Promise<PiResolvers> {
  * to stderr, the run exits with 1, and no prompt is sent. Interactive and RPC sessions keep pi's own move.
  * What was asked is decided once, at the first prompt, against the session's models (`requestedThinkingLevel`).
  *
- * Pi sets the session's level once, against the model as registered when the session starts, and keeps it when this
- * extension registers the model again (its list read again in the background). So the run is also refused at the
+ * Pi sets the session's level once, against the model as registered when the session starts (the saved list, where
+ * the server's came too late; a running Pi never registers it again: start.ts). So the run is also refused at the
  * first prompt when the session's level is not the one asked. Before saying why, a refused run waits a few seconds
  * for the list read the start began (`settleList`), so that the next run starts from the list just saved. The check
- * is made once, at the prompt: a model registered again while the command runs is sent as Pi has it then.
+ * is made once, at the prompt.
  */
 export function registerThinkingLevelGuard(
 	pi: InputGuardApi,

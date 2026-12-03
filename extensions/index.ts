@@ -39,7 +39,7 @@ import {
 import { effortGapsReport } from "./effort-notes.ts";
 import { FastModeController, type FastPreference } from "./fast.ts";
 import { FastFooterController } from "./fast-footer.ts";
-import { GatewayList, type ListedSources, namedByModel, type SourcesReader } from "./gateway-list.ts";
+import { GatewayList, type ListedSources } from "./gateway-list.ts";
 import {
 	ANTHROPIC_MESSAGES_API,
 	CONFIG_FILE_NAME,
@@ -70,29 +70,24 @@ import {
 	resolveIdentity,
 	resolveMappedModels,
 	resolvePauseDefault,
+	resolveSavedModels,
 	resolveTpsDefault,
 	saveConfigFile,
 	tightenSavedFiles,
 	UNKNOWN_WINDOW,
 	withSessionAffinity,
 } from "./lib.ts";
-import { sameLifetimes } from "./lifetimes.ts";
 import type { PauseController } from "./pause.ts";
 import { pauseController, readPauseSetting, waitForPauseToEnd } from "./pause.ts";
 import { registerPauseFooter } from "./pause-footer.ts";
-import { readHeldDataset } from "./providers-dev.ts";
+import { type DataFile, heldDatasetOf, readHeldAnswers } from "./providers-dev.ts";
 import { registerTransientNetworkErrorRetry } from "./retry.ts";
 import { registerRouteCommand } from "./route.ts";
 import { answeringAdds, registerAnswerSettlement } from "./settle.ts";
+import { changeLines, type ListChanges, listChanges, type StartRecord, setStartRecord, startRecord } from "./start.ts";
 import { type ListRead, registerThinkingLevelGuard } from "./thinking-levels.ts";
 import registerTpsStatus from "./tps.ts";
-import {
-	answeredClaudeMessages,
-	answeredStream,
-	fetchModelAccounts,
-	routesOfSources,
-	UpstreamsAnnouncer,
-} from "./upstreams.ts";
+import { answeredClaudeMessages, answeredStream, routesOfSources, UpstreamsAnnouncer } from "./upstreams.ts";
 import { CacheLifetimes, registerWarmGuard } from "./warm-guard.ts";
 
 class ConfigPersistenceError extends Error {
@@ -106,32 +101,27 @@ class ConfigPersistenceError extends Error {
 interface RefreshResult {
 	modelCount: number;
 	modelsUrl: string;
-	staleCount?: number;
+	/** What the list read changes against the models in use (`/provimux-refresh`'s report). */
+	changes?: ListChanges;
 	/** Reasoning models whose effort switch or default effort providers.dev does not publish (the report's lines). */
 	effortGaps?: EffortGap[];
 }
 
-export const DEFAULT_AUTO_RECOVERY_DELAY_MS = 60_000;
-export const MAX_AUTO_RECOVERY_DELAY_MS = 300_000;
 /** How long a one-shot run refused at its first prompt waits for the start's list read to finish and be saved. */
 export const START_READ_WAIT_MS = 5_000;
+/**
+ * How long the start waits for the server's list (and providers.dev's values) when a saved list could serve instead:
+ * past it, the saved list is registered, and the list read, when it comes, is saved for the next start.
+ */
+export const START_LIST_WAIT_MS = 3_000;
 
-export interface RecoverySnapshot {
-	action: () => Promise<unknown>;
-	attempt: number;
-	delayMs: number;
-}
-
-class ModelRefreshCoordinator {
+/** One list read at a time: a newer one (a refresh, a login) aborts the one before, whose list is then not saved. */
+class ListReadCoordinator {
 	private generation = 0;
 	private activeController: AbortController | undefined;
-	private recoveryTimer: NodeJS.Timeout | undefined;
-	private recoveryAttempt = 0;
-	private activeRecovery: RecoverySnapshot | undefined;
 	private stopped = false;
 
 	begin(): { generation: number; signal: AbortSignal } {
-		this.clearRecoveryTimer();
 		this.activeController?.abort();
 		const controller = new AbortController();
 		this.activeController = controller;
@@ -143,77 +133,8 @@ class ModelRefreshCoordinator {
 		return !this.stopped && this.generation === generation;
 	}
 
-	scheduleRecovery(
-		action: () => Promise<unknown>,
-		baseDelayMs = DEFAULT_AUTO_RECOVERY_DELAY_MS,
-		maxDelayMs = MAX_AUTO_RECOVERY_DELAY_MS,
-	): void {
-		if (this.stopped) return;
-		this.clearRecoveryTimer();
-		const delay = Math.min(baseDelayMs * 1.5 ** this.recoveryAttempt, maxDelayMs);
-		this.recoveryAttempt += 1;
-		this.activeRecovery = { action, attempt: this.recoveryAttempt, delayMs: delay };
-
-		this.recoveryTimer = setTimeout(() => {
-			this.recoveryTimer = undefined;
-			if (this.stopped) return;
-			void action().catch((error) => {
-				const message = error instanceof Error ? error.message : String(error);
-				if (message.includes("is stale after session replacement or reload")) {
-					this.clearRecovery();
-					return;
-				}
-				// Suppressed: logging this into the TUI corrupts the display.
-				// The refresh path already reschedules the next attempt.
-			});
-		}, delay);
-		this.recoveryTimer.unref?.();
-	}
-
-	snapshotRecovery(): RecoverySnapshot | undefined {
-		if (!this.stopped && this.activeRecovery) {
-			return { ...this.activeRecovery };
-		}
-		return undefined;
-	}
-
-	restoreRecovery(snapshot: RecoverySnapshot): void {
-		if (this.stopped || !snapshot) return;
-		this.clearRecoveryTimer();
-		this.recoveryAttempt = snapshot.attempt;
-		this.activeRecovery = snapshot;
-		this.recoveryTimer = setTimeout(() => {
-			this.recoveryTimer = undefined;
-			if (this.stopped) return;
-			void snapshot.action().catch((error) => {
-				const message = error instanceof Error ? error.message : String(error);
-				if (message.includes("is stale after session replacement or reload")) {
-					this.clearRecovery();
-					return;
-				}
-				// Suppressed: logging this into the TUI corrupts the display.
-				// The refresh path already reschedules the next attempt.
-			});
-		}, snapshot.delayMs);
-		this.recoveryTimer.unref?.();
-	}
-
-	clearRecoveryTimer(): void {
-		if (this.recoveryTimer) {
-			clearTimeout(this.recoveryTimer);
-			this.recoveryTimer = undefined;
-		}
-	}
-
-	clearRecovery(): void {
-		this.clearRecoveryTimer();
-		this.recoveryAttempt = 0;
-		this.activeRecovery = undefined;
-	}
-
 	stop(): void {
 		this.stopped = true;
-		this.clearRecovery();
 		this.activeController?.abort();
 		this.activeController = undefined;
 		this.generation += 1;
@@ -352,10 +273,10 @@ async function promptConnection(
 	return { baseUrlInput, apiKey };
 }
 
-/** Loads and registers the models of a connection: the one function the start, a refresh and /login all go through. */
+/** Reads and saves the list of a connection for /login; registers nothing (start.ts). */
 type ConnectionLoader = (
 	connection: { baseUrlInput: string; apiKey: string },
-	options: { forceRefresh?: boolean; replaceCache?: boolean; offline?: boolean; login?: boolean },
+	options: { login?: boolean },
 ) => Promise<RefreshResult | undefined>;
 
 function createOAuthHandlers(options: {
@@ -363,10 +284,9 @@ function createOAuthHandlers(options: {
 	providerId: string;
 	providerName: string;
 	defaultBaseUrl: string;
-	refreshCoordinator: ModelRefreshCoordinator;
 	load: ConnectionLoader;
 }) {
-	const { agentDir, providerId, providerName, defaultBaseUrl, refreshCoordinator, load } = options;
+	const { agentDir, providerId, providerName, defaultBaseUrl, load } = options;
 
 	return {
 		name: providerName,
@@ -383,21 +303,17 @@ function createOAuthHandlers(options: {
 				});
 
 				callbacks.onProgress?.("Checking the address and the key: asking the server for its model list...");
-				const previousRecovery = refreshCoordinator.snapshotRecovery();
 				try {
 					// A login's list replaces the saved one: nothing of another key's or another address's list is kept.
-					const result = await load(
-						{ baseUrlInput, apiKey },
-						{ forceRefresh: true, replaceCache: true, login: true },
-					);
+					const result = await load({ baseUrlInput, apiKey }, { login: true });
 					if (!result) throw new Error("Model refresh was superseded by a newer request.");
 
-					logInfo(`login ok: registered ${result.modelCount} models from ${result.modelsUrl}`);
+					logInfo(`login ok: saved ${result.modelCount} models from ${result.modelsUrl} for the next start`);
+					callbacks.onProgress?.(
+						`Logged in: ${result.modelCount} ${providerName} models read from ${result.modelsUrl} and saved, with the address and the key. ${RESTART_TO_USE}`,
+					);
 					return buildOAuthCredentials(baseUrlInput, apiKey);
 				} catch (error) {
-					if (previousRecovery) {
-						refreshCoordinator.restoreRecovery(previousRecovery);
-					}
 					const message = error instanceof Error ? error.message : String(error);
 					logWarn(`login validation failed: ${message}`);
 					if (error instanceof ConfigPersistenceError) {
@@ -466,26 +382,15 @@ function registerProvider(
 		defaultBaseUrl: string;
 		agentDir: string;
 		streamSimple: ProvimuxCodexStreamSimple;
-		refreshCoordinator: ModelRefreshCoordinator;
 		load: ConnectionLoader;
 	},
 ): void {
-	const {
-		providerId,
-		providerName,
-		baseUrlInput,
-		apiKey,
-		models,
-		defaultBaseUrl,
-		agentDir,
-		streamSimple,
-		refreshCoordinator,
-		load,
-	} = options;
+	const { providerId, providerName, baseUrlInput, apiKey, models, defaultBaseUrl, agentDir, streamSimple, load } =
+		options;
 
 	const endpoints = resolveEndpoints(baseUrlInput);
 	if (models) registeredModels.set(providerId, new Map(models.map((model) => [model.id, model])));
-	const oauth = createOAuthHandlers({ agentDir, providerId, providerName, defaultBaseUrl, refreshCoordinator, load });
+	const oauth = createOAuthHandlers({ agentDir, providerId, providerName, defaultBaseUrl, load });
 
 	// Replace any previous registration so an earlier ambient apiKey does not linger
 	// via registerProvider merge semantics and reintroduce the auth-type selector.
@@ -595,16 +500,36 @@ export function registerPauseGuard(options: { pi: ExtensionAPI; agentDir: string
 	});
 }
 
+/** The mode a preference is, as said. */
+function fastModeText(preference: FastPreference): string {
+	return preference === false ? "Fast mode off" : preference === "ultrafast" ? "Ultra Fast mode on" : "Fast mode on";
+}
+
+/**
+ * `/fast` and `/ultrafast`: the setting is saved, and used from the next start. A Fast mode is part of the models
+ * registered (their prices are for it), and those never change in a running Pi (start.ts): this window keeps the mode it
+ * started with, for the tier its requests ask for and for the prices.
+ */
 export function registerFastCommands(options: {
 	pi: ExtensionAPI;
 	agentDir: string;
 	providerId: string;
 	fastMode: FastModeController;
 	onStatusChange?: (ctx: ExtensionContext) => void;
-	onModeChange?: (ctx: ExtensionContext) => Promise<void>;
 }): void {
-	const { pi, agentDir, providerId, fastMode, onStatusChange, onModeChange } = options;
-	let modeChangeInProgress = false;
+	const { pi, agentDir, providerId, fastMode, onStatusChange } = options;
+	/**
+	 * The setting as saved now in provimux.json (another window, or an earlier session of this one, may have changed it):
+	 * none saved, off; unreadable, the mode in use. PROVIMUX_FAST is not read here: it decides a start, not a toggle.
+	 */
+	const savedNow = (): FastPreference => {
+		try {
+			const saved = loadConfigFile(agentDir).fast;
+			return saved === undefined ? false : saved === true || saved === "ultrafast" ? saved : false;
+		} catch (error) {
+			return (error as NodeJS.ErrnoException).code === "ENOENT" ? false : fastMode.getPreference();
+		}
+	};
 
 	const createCommand = (
 		name: string,
@@ -622,103 +547,57 @@ export function registerFastCommands(options: {
 				);
 				return;
 			}
-			if (modeChangeInProgress) {
-				ctx.ui.notify(
-					"A change of Fast or Ultra Fast mode is still being applied. Try again in a moment.",
-					"warning",
-				);
+
+			const previousPreference = savedNow();
+			const preference = previousPreference === selected ? false : selected;
+			try {
+				saveConfigFile(agentDir, { fast: preference });
+			} catch (error) {
+				const message = error instanceof Error ? error.message : String(error);
+				ctx.ui.notify(`Could not save ${label} mode in ${CONFIG_FILE_NAME}: ${message}. Nothing changed.`, "error");
 				return;
 			}
+			onStatusChange?.(ctx);
 
-			modeChangeInProgress = true;
-			try {
-				const previousPreference = fastMode.getPreference();
-				const preference = previousPreference === selected ? false : selected;
-				let previousSavedPreference: FastPreference | undefined;
-				try {
-					previousSavedPreference = saveConfigFile(agentDir, { fast: preference }).fast;
-				} catch (error) {
-					const message = error instanceof Error ? error.message : String(error);
-					ctx.ui.notify(
-						`Could not save ${label} mode in ${CONFIG_FILE_NAME}: ${message}. ${label} mode stays as it was in this window.`,
-						"error",
-					);
-					return;
-				}
-				fastMode.setPreference(preference);
-				try {
-					await onModeChange?.(ctx);
-				} catch (error) {
-					// Restore all three views of the mode after a partial refresh:
-					// in-memory request behavior, persisted preference, and model metadata.
-					fastMode.setPreference(previousPreference);
-					const rollbackErrors: string[] = [];
-					try {
-						saveConfigFile(agentDir, { fast: previousSavedPreference });
-					} catch (rollbackError) {
-						rollbackErrors.push(
-							`config rollback failed: ${rollbackError instanceof Error ? rollbackError.message : String(rollbackError)}`,
-						);
-					}
-					try {
-						await onModeChange?.(ctx);
-					} catch (rollbackError) {
-						rollbackErrors.push(
-							`pricing rollback failed: ${rollbackError instanceof Error ? rollbackError.message : String(rollbackError)}`,
-						);
-					}
-					const message = error instanceof Error ? error.message : String(error);
-					const undone =
-						rollbackErrors.length > 0
-							? ` Putting back the saved setting or the prices failed (${rollbackErrors.join("; ")}): check ${CONFIG_FILE_NAME}.`
-							: " The saved setting was put back, and reloading the model list for it reported no error.";
-					ctx.ui.notify(
-						`${label} mode is back to what it was in this window: the model list, which carries the prices, could not be reloaded: ${message}.${undone}`,
-						"warning",
-					);
-					onStatusChange?.(ctx);
-					return;
-				}
-				onStatusChange?.(ctx);
-
-				const currentModel = ctx.model;
-				const sent =
-					currentModel !== undefined && currentModel.provider === providerId
-						? fastMode.getServiceTierFor(currentModel.id)
-						: undefined;
-				const supported = sent !== undefined;
-				const tier = selected === "ultrafast" ? "Ultra Fast" : "priority";
-				const unpriced =
-					sent !== undefined && currentModel !== undefined && fastMode.isTierPriceUnknown(currentModel.id, sent)
-						? ` providers.dev publishes no price for that tier on ${currentModel.id}: price unknown, counted as 0.`
-						: "";
-				const instead =
-					previousPreference !== false && preference !== false ? ` (in place of ${otherLabel} mode)` : "";
-				if (preference === false) {
-					ctx.ui.notify(
-						`${label} mode is off, saved for later starts: requests no longer ask for a faster service tier.`,
-						"info",
-					);
-				} else if (supported && currentModel) {
-					ctx.ui.notify(
-						`${label} mode is on, saved for later starts${instead}: requests to ${currentModel.id} ask the server for its ${tier} service tier, which can cost more.${unpriced} Type /${name} again to turn it off.`,
-						"info",
-					);
-				} else {
-					const current = !currentModel
-						? "no model is selected"
-						: currentModel.provider !== providerId
-							? `the current model (${currentModel.id}) is not a Provimux model, so its requests stay as they are`
-							: fastMode.isTierSupportUnknown(currentModel.id)
-								? `${label} is unavailable for the current model (${currentModel.id}): an account the server may answer it from names no providers.dev entry (or the entries it names disagree), so whether that account supports the ${tier} tier is unknown, and the tier is not sent`
-								: `the current model (${currentModel.id}) is not asked for the ${tier} tier (its providers.dev entry does not offer it, or it is sent in Claude's own format or with Pi's OpenAI Responses adapter), so its requests stay as they are`;
-					ctx.ui.notify(
-						`${label} mode is on, saved for later starts${instead}, but ${current}. It applies to the Provimux models whose providers.dev entry offers that service tier, except those sent in Claude's own format or with Pi's OpenAI Responses adapter. Type /${name} again to turn it off.`,
-						"warning",
-					);
-				}
-			} finally {
-				modeChangeInProgress = false;
+			const inUse = fastMode.getPreference();
+			const restart =
+				preference === inUse
+					? ""
+					: ` Restart Pi to use it: until then this window keeps ${fastModeText(inUse)}, for its requests and its prices.`;
+			const currentModel = ctx.model;
+			const sent =
+				currentModel !== undefined && currentModel.provider === providerId
+					? fastMode.serviceTierUnder(currentModel.id, preference)
+					: undefined;
+			const tier = selected === "ultrafast" ? "Ultra Fast" : "priority";
+			const unpriced =
+				sent !== undefined && currentModel !== undefined && fastMode.isTierPriceUnknown(currentModel.id, sent)
+					? ` providers.dev publishes no price for that tier on ${currentModel.id}: price unknown, counted as 0.`
+					: "";
+			const instead =
+				previousPreference !== false && preference !== false ? ` (in place of ${otherLabel} mode)` : "";
+			if (preference === false) {
+				ctx.ui.notify(
+					`${label} mode is off, saved for later starts: requests no longer ask for a faster service tier.${restart}`,
+					"info",
+				);
+			} else if (sent !== undefined && currentModel) {
+				ctx.ui.notify(
+					`${label} mode is on, saved for later starts${instead}: requests to ${currentModel.id} ask the server for its ${tier} service tier, which can cost more.${unpriced} Type /${name} again to turn it off.${restart}`,
+					"info",
+				);
+			} else {
+				const current = !currentModel
+					? "no model is selected"
+					: currentModel.provider !== providerId
+						? `the current model (${currentModel.id}) is not a Provimux model, so its requests stay as they are`
+						: fastMode.isTierSupportUnknown(currentModel.id)
+							? `${label} is unavailable for the current model (${currentModel.id}): an account the server may answer it from names no providers.dev entry (or the entries it names disagree), so whether that account supports the ${tier} tier is unknown, and the tier is not sent`
+							: `the current model (${currentModel.id}) is not asked for the ${tier} tier (its providers.dev entry does not offer it, or it is sent in Claude's own format or with Pi's OpenAI Responses adapter), so its requests stay as they are`;
+				ctx.ui.notify(
+					`${label} mode is on, saved for later starts${instead}, but ${current}. It applies to the Provimux models whose providers.dev entry offers that service tier, except those sent in Claude's own format or with Pi's OpenAI Responses adapter. Type /${name} again to turn it off.${restart}`,
+					"warning",
+				);
 			}
 		},
 	});
@@ -728,7 +607,7 @@ export function registerFastCommands(options: {
 			"fast",
 			"Fast",
 			true,
-			"Turn Fast mode on or off, saved for later starts: asks for the server's priority service tier on Provimux models whose entry lists a service tier, which can cost more",
+			"Turn Fast mode on or off for later starts: asks for the server's priority service tier on Provimux models whose entry lists a service tier, which can cost more",
 			"Ultra Fast",
 		),
 	);
@@ -738,7 +617,7 @@ export function registerFastCommands(options: {
 			"ultrafast",
 			"Ultra Fast",
 			"ultrafast",
-			"Turn Ultra Fast mode on or off, saved for later starts: asks for the server's Ultra Fast service tier on Provimux models whose entry lists a service tier, which can cost more",
+			"Turn Ultra Fast mode on or off for later starts: asks for the server's Ultra Fast service tier on Provimux models whose entry lists a service tier, which can cost more",
 			"Fast",
 		),
 	);
@@ -746,13 +625,15 @@ export function registerFastCommands(options: {
 
 /** The refresh command. */
 export const REFRESH_COMMAND = "provimux-refresh";
+/** How a report of a list saved for the next start ends: a running Pi never registers it (start.ts). */
+export const RESTART_TO_USE = "Restart Pi to use them: this window keeps the models and the values it started with.";
 
 export function registerRefreshCommand(options: {
 	pi: ExtensionAPI;
 	agentDir: string;
 	providerId: string;
 	providerName: string;
-	/** Reloads the list for the connection and registers it; undefined when a newer load superseded it. */
+	/** Reads the list for the connection and saves it, registering nothing; undefined when a newer read superseded it. */
 	onRefresh: (connection: NonNullable<ReturnType<typeof resolveConnection>>) => Promise<RefreshResult | undefined>;
 }): void {
 	const { pi, agentDir, providerId, providerName, onRefresh } = options;
@@ -769,8 +650,8 @@ export function registerRefreshCommand(options: {
 			if (!status.connection) {
 				ctx.ui.notify(
 					status.invalidAddress || status.keyHeldFor || status.unboundKey
-						? `${describeMissingConnection(status, providerName, providerId)} Until then there is no model list to reload.`
-						: `${providerName} has no key set up (no login, no apiKey in ${CONFIG_FILE_NAME}, no PROVIMUX_API_KEY), so there is no model list to reload. Type /login ${providerName} (or /login ${providerId}) and enter your server's address and key.`,
+						? `${describeMissingConnection(status, providerName, providerId)} Until then there is no model list to read.`
+						: `${providerName} has no key set up (no login, no apiKey in ${CONFIG_FILE_NAME}, no PROVIMUX_API_KEY), so there is no model list to read. Type /login ${providerName} (or /login ${providerId}) and enter your server's address and key.`,
 					"error",
 				);
 				return;
@@ -780,19 +661,18 @@ export function registerRefreshCommand(options: {
 				const result = await onRefresh(status.connection);
 				if (!result) return;
 
-				const staleSuffix =
-					result.staleCount && result.staleCount > 0
-						? ` (${result.staleCount} of them missing from the server's list right now, kept from the saved list for a while)`
-						: "";
 				const effort = effortGapsReport(result.effortGaps);
-				ctx.ui.notify(
-					`Reloaded ${result.modelCount} ${providerName} models${staleSuffix} from ${result.modelsUrl}. /model shows the new list.${effort ? `\n${effort}` : ""}`,
-					"info",
-				);
+				const lines = result.changes ? changeLines(result.changes) : [];
+				const read = `Read ${result.modelCount} ${providerName} models from ${result.modelsUrl} and saved them for the next start.`;
+				const text =
+					lines.length === 0
+						? `${read} They are the models in use here, with the same values.${effort ? `\n${effort}` : ""}`
+						: `${read} Against the models in use here:\n${lines.join("\n")}${effort ? `\n${effort}` : ""}\n${RESTART_TO_USE}`;
+				ctx.ui.notify(text, "info");
 			} catch (error) {
 				const message = error instanceof Error ? error.message : String(error);
 				ctx.ui.notify(
-					`Could not reload the ${providerName} models: ${message}. Check that the server is running, or type /login ${providerName} to change its address or key.`,
+					`Could not read the ${providerName} models: ${message}. Nothing was saved, and the models in use are unchanged. Check that the server is running, or type /login ${providerName} to change its address or key.`,
 					"error",
 				);
 			}
@@ -800,7 +680,7 @@ export function registerRefreshCommand(options: {
 
 	pi.registerCommand(REFRESH_COMMAND, {
 		description:
-			"Reload the model list from your Provimux server now, with the accounts behind each model and the providers.dev entries their answers named, and every value from providers.dev for those entries",
+			"Read the model list from your Provimux server now, with every value from providers.dev, save it for the next start, and say what changed against the models in use",
 		handler: refreshHandler(REFRESH_COMMAND),
 	});
 }
@@ -826,6 +706,11 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 	}
 	// Pi started offline: nothing is sent at start or in the background (the saved list only).
 	const offline = isPiOffline();
+	/**
+	 * This process's start, where an earlier call of this function made it (an earlier session of the process, or the
+	 * extension before `/reload`): its models and values are registered again as they were (start.ts).
+	 */
+	const earlier = startRecord(agentDir);
 
 	// The elapsed/TPS footer ships inside this entry point so pi lists the package once.
 	let tpsEnabled = true;
@@ -853,15 +738,18 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 	const proactiveCompaction = new ProactiveCompactionController(agentDir, identity.providerId);
 	proactiveCompaction.register(pi);
 
-	let fastPreference: FastPreference = false;
-	try {
-		fastPreference = resolveFastDefault(agentDir);
-	} catch (error) {
-		const message = error instanceof Error ? error.message : String(error);
-		logWarn(`invalid Fast configuration (${message}); using fast=false`);
+	// The start's Fast mode for as long as the process runs: the prices registered are for it (start.ts).
+	let fastPreference: FastPreference = earlier?.fast ?? false;
+	if (!earlier) {
+		try {
+			fastPreference = resolveFastDefault(agentDir);
+		} catch (error) {
+			const message = error instanceof Error ? error.message : String(error);
+			logWarn(`invalid Fast configuration (${message}); using fast=false`);
+		}
 	}
 	const fastMode = new FastModeController(fastPreference);
-	const modelRefreshCoordinator = new ModelRefreshCoordinator();
+	const listReads = new ListReadCoordinator();
 
 	/** The patched Codex module's socket closer, once it loaded: /provimux-route closes a released conversation's socket. */
 	let closeCodexWebSockets: ((sessionId?: string) => void) | undefined;
@@ -962,105 +850,61 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 	const fastFooter = new FastFooterController(identity.providerId, fastMode, () =>
 		proactiveCompaction.getCompactionSettings(),
 	);
-	let refreshModelsForFast: ((ctx: ExtensionContext) => Promise<void>) | undefined;
 	registerFastCommands({
 		pi,
 		agentDir,
 		providerId: identity.providerId,
 		fastMode,
 		onStatusChange: (ctx) => fastFooter.refresh(ctx),
-		onModeChange: async (ctx) => {
-			await refreshModelsForFast?.(ctx);
-		},
 	});
 	fastFooter.register(pi);
 
-	const scheduleActiveRecovery = (): void => {
-		if (offline) return;
-		modelRefreshCoordinator.scheduleRecovery(async () => {
-			const activeConn = resolveConnection(agentDir, identity.providerId);
-			if (!activeConn) {
-				modelRefreshCoordinator.clearRecovery();
-				return;
-			}
-			// As the start's first background refresh: the list read replaces the saved one.
-			await registerConfiguredProvider(activeConn, { forceRefresh: true, replaceCache: true });
-		}, DEFAULT_AUTO_RECOVERY_DELAY_MS);
-	};
-
 	/** The last model list (fetched, or the cache it was saved to) listed credentials: the proxy names what answers. */
 	let listsCredentials = false;
-	/** Said once per run: the gateway names no providers.dev entry, so every model's values are unknown (D3). */
-	let saidNoEntry = false;
-	/** The dataset last said to be held instead of a later one that could not be read whole. */
-	let saidHeld: string | undefined;
-	/**
-	 * A price that changes on a date changes at its instant (R4): the models are registered again then, from the saved
-	 * list priced at that instant from providers.dev's answers held, with no request.
-	 */
-	let priceTimer: ReturnType<typeof setTimeout> | undefined;
-	const schedulePriceChange = (loaded: MappedModels): void => {
-		if (priceTimer) clearTimeout(priceTimer);
-		priceTimer = undefined;
-		const at = loaded.nextPriceChange ? Date.parse(loaded.nextPriceChange) : Number.NaN;
-		if (!Number.isFinite(at)) return;
-		// setTimeout holds at most about 24.8 days: a later change is scheduled again when that one fires.
-		const delay = Math.min(Math.max(at - Date.now(), 0) + 1000, 2_147_000_000);
-		priceTimer = setTimeout(() => {
-			priceTimer = undefined;
-			const current = resolveConnection(agentDir, identity.providerId);
-			if (!current) return;
-			void registerConfiguredProvider(current, { offline: true }).catch(() => {
-				// Suppressed: logging this into the TUI corrupts the display. The next load prices it.
-			});
-		}, delay);
-		priceTimer.unref?.();
-	};
-	const handleRefreshOutcome = (loaded: MappedModels): void => {
-		// Only a credential lookup that answered (or the cache it was saved to) changes what is known.
-		if (typeof loaded.listsCredentials === "boolean") listsCredentials = loaded.listsCredentials;
-		if (loaded.namesEntries === false && loaded.models.length > 0 && !saidNoEntry) {
-			saidNoEntry = true;
+	/** providers.dev's answers held at the start: every value of an answer is read from them (start.ts). */
+	let held: DataFile | undefined;
+	const heldDataset = (refs: Iterable<string>) => heldDatasetOf(held ?? readHeldAnswers(agentDir), refs);
+
+	/** What the start says of the list it registered: once, in the log, before the session's screen. */
+	const sayLoaded = (loaded: MappedModels): void => {
+		if (loaded.namesEntries === false && loaded.models.length > 0) {
 			logWarn(
-				`the ${identity.providerName} server names no providers.dev entry for its models (it does not serve Provimux's contract 2: Provimux before pmx.4, or plain CLIProxyAPI; or no answer recorded yet): their prices, windows and output limits are unknown (0) until an answer names its entry.`,
+				`the ${identity.providerName} server names no providers.dev entry for its models (it does not serve Provimux's contract 2: Provimux before pmx.4, or plain CLIProxyAPI; or no answer recorded yet): their prices, windows and output limits are unknown (0) until a restart after an answer names its entry.`,
 			);
 		}
-		const held = loaded.providersDev;
-		if (held && !held.latest && held.dataset && saidHeld !== held.dataset) {
-			saidHeld = held.dataset;
+		const providersDev = loaded.providersDev;
+		if (providersDev && !providersDev.latest && providersDev.dataset) {
 			logWarn(
-				`providers.dev: the values are of dataset ${held.dataset} of ${held.generatedAt ?? "an unknown date"}: a later one is published and could not be read whole, so nothing of it is mixed in. It is read again at the next load.`,
+				`providers.dev: the values are of dataset ${providersDev.dataset} of ${providersDev.generatedAt ?? "an unknown date"}: a later one is published and could not be read whole, so nothing of it is mixed in. It is read again at the next start.`,
 			);
 		}
 		// An effort switch or a default effort providers.dev does not publish is not said here: Pi behaves there as it
 		// always did, so it is no fault. /provimux-refresh's report lists them, one line per model (effort-notes.ts).
-		const staleModels = loaded.models.filter((m) => m.stale);
-		latestStaleModelIds = staleModels.map((m) => m.id);
-
-		if (staleModels.length > 0) {
-			if (activeContext) {
-				checkAndNotifyStaleModel(activeContext);
-			}
-			scheduleActiveRecovery();
-		} else {
-			notifiedStaleModelId = undefined;
-			modelRefreshCoordinator.clearRecovery();
-		}
 	};
 
-	// Always register oauth so the provider is visible in /login immediately after install.
-	registerProvider(pi, {
+	/** Reads the list for /login: the address, the key and the list are saved; nothing is registered (start.ts). */
+	const loginLoad: ConnectionLoader = async (connection, options) => {
+		const read = await readList(connection, { login: options.login });
+		if (!read) return undefined;
+		return {
+			modelCount: read.loaded.models.length,
+			modelsUrl: read.loaded.modelsUrl,
+			effortGaps: read.loaded.effortGaps ?? [],
+		};
+	};
+	const providerOptions = {
 		providerId: identity.providerId,
 		providerName: identity.providerName,
-		baseUrlInput: defaultBaseUrl,
 		defaultBaseUrl,
 		agentDir,
 		streamSimple,
-		refreshCoordinator: modelRefreshCoordinator,
-		load: (connection, options) => registerConfiguredProvider(connection, options),
-	});
+		load: loginLoad,
+	};
+
+	// Always register oauth so the provider is visible in /login immediately after install.
+	registerProvider(pi, { ...providerOptions, baseUrlInput: defaultBaseUrl });
 	registerTransientNetworkErrorRetry(pi, identity.providerId);
-	/** The start's read of the server's list, begun in the background when the models were taken from the saved list. */
+	/** The start's read of the server's list, still on its way when the start took the saved list instead. */
 	let startRead: Promise<RefreshResult | undefined> | undefined;
 	/** Waits for the start's read, a few seconds at most: whether its list was saved (read, and not superseded). */
 	const settleStartRead = async (): Promise<ListRead> => {
@@ -1084,86 +928,41 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 	// Each answer that names its entry is counted at that entry's price, its cache writes at the lifetime written.
 	registerAnswerSettlement(pi, {
 		providerId: identity.providerId,
-		// Only what is held: an answer never waits on providers.dev.
-		dataset: (entry) => readHeldDataset(agentDir, [entry]),
-		// null where the gateway does not know what it adds there, or the held list has no row for the account that
+		// Only what was held at the start: an answer never waits on providers.dev, nor reads what came since.
+		dataset: (entry) => heldDataset([entry]),
+		// null where the start's list does not know what the gateway adds there, or has no row for the account that
 		// answered: neither the lifetime written nor its price is known.
 		adds: (modelId, account) => answeringAdds(gateway.sources()?.accounts.get(modelId), account),
 		onSettled: (modelId, priceUnknown) => fastMode.setAnswerPriceUnknown(modelId, priceUnknown),
 	});
-	// Which providers.dev entries each model is, for other extensions: read when they are told (at the start, on
-	// /provimux-refresh), and told again when a list read names other entries.
-	const gateway = new GatewayList(fetchModelSources, () => {
-		// Offline: an answer that names a new entry brings no read of the list.
-		const current = offline ? null : resolveConnection(agentDir, identity.providerId);
-		return current
-			? { plainModelsUrl: resolveEndpoints(current.baseUrlInput).plainModelsUrl, apiKey: current.apiKey }
-			: null;
-	});
-	// The cache lifetime Pi schedules its refreshes on: each model declares its answering account's (lifetimes.ts), and
-	// the guard stops a refresh where the answer's lifetime is unknown or not what Pi scheduled on (warm-guard.ts).
+	// Which providers.dev entries each model is, as the start's list says, for other extensions.
+	const gateway = new GatewayList(fetchModelSources, () => null);
+	// The cache lifetime Pi schedules its refreshes on: each model declares its forecast, as registered at the start
+	// (lifetimes.ts), and the guard stops a refresh where the answer's lifetime is unknown or not what Pi scheduled on
+	// (warm-guard.ts).
 	const lifetimes = new CacheLifetimes({
 		rows: (modelId) => gateway.sources()?.accounts.get(modelId),
-		// Only what is held: an answer never waits on providers.dev.
-		dataset: (entries) => readHeldDataset(agentDir, entries),
+		dataset: (entries) => heldDataset(entries),
 	});
-	/** What was registered last: registered again, each model with its declaration now, where an answer changes one. */
-	let lastRegistration: Omit<Parameters<typeof registerProvider>[1], "models"> & { models: PiProviderModel[] } = {
-		providerId: identity.providerId,
-		providerName: identity.providerName,
-		baseUrlInput: defaultBaseUrl,
-		defaultBaseUrl,
-		agentDir,
-		streamSimple,
-		refreshCoordinator: modelRefreshCoordinator,
-		load: (connection, options) => registerConfiguredProvider(connection, options),
-		models: [],
-	};
-	const registerDeclared = (): void => {
-		registerProvider(pi, { ...lastRegistration, models: lifetimes.declare(lastRegistration.models) });
-	};
-	/** Whether a registered model's declaration is no longer what this process knows. */
-	const declarationsChanged = (): boolean => {
-		const held = registeredModels.get(identity.providerId);
-		return lifetimes
-			.declare(lastRegistration.models)
-			.some((model) => !sameLifetimes(model.promptCache, held?.get(model.id)?.promptCache));
-	};
 	// Before the routes' announcer: its handler takes each answer's statement off the stream event once read.
 	registerWarmGuard(pi, {
 		providerId: identity.providerId,
 		lifetimes,
 		registered: (modelId) => registeredModels.get(identity.providerId)?.get(modelId),
-		declareAgain: () => {
-			if (lastRegistration.models.length > 0) registerDeclared();
-		},
-		// Once per contradicting report (CacheLifetimes.settle); never while Pi is offline.
-		readList: () => {
-			const current = offline ? null : resolveConnection(agentDir, identity.providerId);
-			if (!current) return;
-			void gateway.read(resolveEndpoints(current.baseUrlInput).plainModelsUrl, current.apiKey).catch(() => {
-				// Suppressed: logging this into the TUI corrupts the display. The next contradicting report reads again.
-			});
-		},
 	});
-	// A list read says what each account adds now: a declaration that follows from it is registered at once.
-	gateway.onChange(() => {
-		if (loadReads > 0 || lastRegistration.models.length === 0) return;
-		if (declarationsChanged()) registerDeclared();
-	});
-	const routesFrom = async (baseUrlInput: string, apiKey: string, signal?: AbortSignal) => {
-		if (gateway.namesEntries !== true) return fetchModelAccounts(baseUrlInput, apiKey, signal);
-		const url = resolveEndpoints(baseUrlInput).plainModelsUrl;
-		const sources = await gateway.read(url, apiKey, undefined, signal);
-		if (!sources.read) throw new Error(`${url} was not read`);
-		return routesOfSources(sources);
-	};
 	const upstreams = new UpstreamsAnnouncer(
 		pi,
 		identity.providerId,
-		// Offline: the routes are not looked up for other extensions.
+		// Offline: the routes are not told to other extensions.
 		() => (offline ? null : resolveConnection(agentDir, identity.providerId)),
-		routesFrom,
+		// The routes of the start's list, with no request. Where the start read no list (the saved one served), no model
+		// has a route: other extensions then know none, rather than keep routes another Pi told them before.
+		async () => {
+			const sources = gateway.sources();
+			return sources?.read
+				? routesOfSources(sources)
+				: { owners: Object.create(null), accounts: Object.create(null) };
+		},
 		gateway,
 	);
 	upstreams.register();
@@ -1193,6 +992,8 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 	let activeContext: ExtensionContext | undefined;
 	let latestStaleModelIds: string[] = [];
 	let notifiedStaleModelId: string | undefined;
+	/** What the start's read that came late changed against the models in use, said once a session can show it. */
+	let lateNotice: string | undefined;
 
 	const checkAndNotifyStaleModel = (ctx: ExtensionContext): void => {
 		try {
@@ -1208,7 +1009,7 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 				if (notifiedStaleModelId !== affectedStaleId) {
 					notifiedStaleModelId = affectedStaleId;
 					ctx.ui.notify(
-						`Model '${affectedStaleId}' is missing from the ${identity.providerName} server's list right now; Pi keeps it from the saved list for a while.`,
+						`Model '${affectedStaleId}' was missing from the ${identity.providerName} server's list when its list was last read; Pi keeps it from the saved list for a while.`,
 						"warning",
 					);
 				}
@@ -1224,193 +1025,129 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 			throw error;
 		}
 	};
+	const sayLate = (ctx: ExtensionContext): void => {
+		if (!lateNotice) return;
+		const text = lateNotice;
+		lateNotice = undefined;
+		try {
+			ctx.ui.notify(text, "info");
+		} catch {
+			// A session replaced or reloaded: the next one says it.
+			lateNotice = text;
+		}
+	};
 
 	pi.on("session_start", (_event, ctx) => {
 		activeContext = ctx;
 		checkAndNotifyStaleModel(ctx);
+		sayLate(ctx);
 	});
 	pi.on("session_shutdown", () => {
 		activeContext = undefined;
-		latestStaleModelIds = [];
 		notifiedStaleModelId = undefined;
-		modelRefreshCoordinator.stop();
-		if (priceTimer) clearTimeout(priceTimer);
-		priceTimer = undefined;
+		listReads.stop();
 	});
 
-	const connectionStatus = resolveConnectionStatus(agentDir, identity.providerId);
-	const connection = connectionStatus.connection;
-	// The model loads read the list through the shared reader: what they read is also what the routes told use. The
-	// entries a load's list named are those its models' values were read for.
-	let namedAtLoad: string | undefined;
-	// By model and account: a model's first answer as an entry another model already named is a change.
-	const namedKey = (sources: ListedSources) => JSON.stringify([...namedByModel(sources)].sort());
-	let loadReads = 0;
-	const readSources: SourcesReader = async (url, apiKey, timeoutMs, signal) => {
-		// A load's own read registers the models it reads: it brings no second registration.
-		loadReads++;
-		try {
-			const sources = await gateway.read(url, apiKey, timeoutMs, signal, false);
-			if (sources.read) namedAtLoad = namedKey(sources);
-			return sources;
-		} finally {
-			loadReads--;
-		}
-	};
-	// A read an answer brought names entries the models were not read for (a model's first answer): the models are
-	// registered again, with the values of those entries. Once per change; never while Pi is offline.
-	let rereading = false;
-	gateway.onChange((sources) => {
-		if (offline || rereading || loadReads > 0 || namedAtLoad === undefined || namedKey(sources) === namedAtLoad)
-			return;
-		const current = resolveConnection(agentDir, identity.providerId);
-		if (!current) return;
-		rereading = true;
-		namedAtLoad = namedKey(sources);
-		void registerConfiguredProvider(current, { forceRefresh: true })
-			.catch(() => {
-				// Suppressed: logging this into the TUI corrupts the display. The next answer's read tries again.
-			})
-			.finally(() => {
-				rereading = false;
-			});
-	});
 	/**
-	 * The one loader: the start, a refresh, a price change and /login all register through it, so each reads the list
-	 * through the shared reader (`namedAtLoad`) and arms the price-change timer. A login saves the address and key once
-	 * its list was read, and registers OAuth-only.
+	 * Reads the list for a connection, with every value from providers.dev, and saves it for the next start (a newer read
+	 * supersedes it: undefined then). Registers nothing: only the start does (start.ts). A login also saves the address
+	 * and the key, once its list was read.
 	 */
-	const registerConfiguredProvider: ConnectionLoader = async (currentConnection, options = {}) => {
-		const refresh = modelRefreshCoordinator.begin();
-		try {
-			const { loaded, fromCache } = await resolveMappedModels(
-				agentDir,
-				currentConnection.baseUrlInput,
-				currentConnection.apiKey,
-				{
-					forceRefresh: options.forceRefresh,
-					replaceCache: options.replaceCache,
-					fastMode: fastMode.getPreference(),
-					claudeMessages: resolveClaudeMessagesDefault(agentDir),
-					signal: refresh.signal,
-					shouldCommit: () => modelRefreshCoordinator.isCurrent(refresh.generation),
-					readSources,
-					offline: options.offline,
-				},
-			);
-			if (!modelRefreshCoordinator.isCurrent(refresh.generation)) return undefined;
-
-			if (options.login) {
-				try {
-					saveConfigFile(agentDir, {
-						baseUrl: currentConnection.baseUrlInput,
-						apiKey: currentConnection.apiKey,
-						// The key is for this address only: a later change of the address alone does not send it elsewhere.
-						apiKeyFor: currentConnection.baseUrlInput,
-						providerId: identity.providerId,
-						providerName: identity.providerName,
-					});
-				} catch (error) {
-					throw new ConfigPersistenceError(error);
-				}
+	const readList = async (
+		connection: { baseUrlInput: string; apiKey: string },
+		options: { login?: boolean } = {},
+	): Promise<{ loaded: MappedModels; sources?: ListedSources } | undefined> => {
+		const read = listReads.begin();
+		let sources: ListedSources | undefined;
+		const { loaded } = await resolveMappedModels(agentDir, connection.baseUrlInput, connection.apiKey, {
+			forceRefresh: true,
+			// The list read replaces the saved one: a model the server no longer lists is gone at the next start.
+			replaceCache: true,
+			fastMode: fastMode.getPreference(),
+			claudeMessages: resolveClaudeMessagesDefault(agentDir),
+			signal: read.signal,
+			shouldCommit: () => listReads.isCurrent(read.generation),
+			readSources: async (url, apiKey, timeoutMs, signal) => {
+				const listed = await gateway.read(url, apiKey, timeoutMs, signal, false);
+				if (listed.read) sources = listed;
+				return listed;
+			},
+		});
+		if (!listReads.isCurrent(read.generation)) return undefined;
+		if (options.login) {
+			try {
+				saveConfigFile(agentDir, {
+					baseUrl: connection.baseUrlInput,
+					apiKey: connection.apiKey,
+					// The key is for this address only: a later change of the address alone does not send it elsewhere.
+					apiKeyFor: connection.baseUrlInput,
+					providerId: identity.providerId,
+					providerName: identity.providerName,
+				});
+			} catch (error) {
+				throw new ConfigPersistenceError(error);
 			}
+		}
+		return { loaded, ...(sources ? { sources } : {}) };
+	};
 
-			fastMode.setServiceTiers(loaded.models);
-			schedulePriceChange(loaded);
-
-			// Prefer OAuth-only registration when /login already stored credentials (or is storing them now) so
-			// `/login <provider>` jumps straight into the multi-field flow. Fall back to
-			// ambient apiKey only for config-file / env setups without auth.json.
-			const hasStoredLogin = options.login || hasLoginCredential(agentDir, identity.providerId);
-			// Each model with its declaration: the forecast as loaded, or its answering account's once one answered.
-			lastRegistration = {
-				providerId: identity.providerId,
-				providerName: identity.providerName,
-				baseUrlInput: currentConnection.baseUrlInput,
-				apiKey: hasStoredLogin ? undefined : currentConnection.apiKey,
-				models: loaded.models,
-				defaultBaseUrl,
-				agentDir,
-				streamSimple,
-				refreshCoordinator: modelRefreshCoordinator,
-				load: registerConfiguredProvider,
-			};
-			registerDeclared();
-
-			if (fromCache) {
-				// Only a credential lookup that answered (or the cache it was saved to) changes what is known.
-				if (typeof loaded.listsCredentials === "boolean") listsCredentials = loaded.listsCredentials;
-				const cachedStaleModels = loaded.models.filter((m) => m.stale);
-				if (cachedStaleModels.length > 0) {
-					latestStaleModelIds = cachedStaleModels.map((m) => m.id);
-					if (activeContext) {
-						checkAndNotifyStaleModel(activeContext);
+	/** Registers this process's start: the one registration of its models (start.ts). */
+	const registerStart = (record: StartRecord): void => {
+		held = record.held;
+		gateway.fix(record.sources);
+		fastMode.setServiceTiers(record.models ?? []);
+		listsCredentials = record.listsCredentials ?? false;
+		latestStaleModelIds = (record.models ?? []).filter((model) => model.stale).map((model) => model.id);
+		if (record.models && record.models.length > 0) {
+			registerProvider(pi, {
+				...providerOptions,
+				baseUrlInput: record.baseUrlInput ?? defaultBaseUrl,
+				apiKey: record.apiKey,
+				models: record.models,
+			});
+		}
+	};
+	/** The record of a start that registered these models, read for this connection. */
+	const recordOf = (
+		connection: { baseUrlInput: string; apiKey: string } | undefined,
+		loaded?: MappedModels,
+		sources?: ListedSources,
+	): StartRecord => {
+		// OAuth-only where a login holds the key, so `/login <provider>` jumps straight into the multi-field flow; the
+		// key from provimux.json or the environment otherwise.
+		const hasStoredLogin = hasLoginCredential(agentDir, identity.providerId);
+		return {
+			fast: fastMode.getPreference(),
+			held: readHeldAnswers(agentDir),
+			...(loaded && connection
+				? {
+						models: loaded.models,
+						baseUrlInput: connection.baseUrlInput,
+						...(hasStoredLogin ? {} : { apiKey: connection.apiKey }),
+						modelsUrl: loaded.modelsUrl,
+						...(typeof loaded.listsCredentials === "boolean"
+							? { listsCredentials: loaded.listsCredentials }
+							: {}),
 					}
-				}
-				// The start's reload from the server: its list replaces the saved one, so a model the server no longer
-				// lists (Serve only my names, another key) is gone after a restart. Not when Pi is offline.
-				if (!options.forceRefresh && !options.offline) {
-					startRead = registerConfiguredProvider(currentConnection, {
-						forceRefresh: true,
-						replaceCache: true,
-					}).catch(() => {
-						// Suppressed: logging this into the TUI corrupts the display.
-						// The refresh path already reschedules the next attempt.
-						return undefined;
-					});
-				}
-			} else {
-				handleRefreshOutcome(loaded);
-			}
-
-			return {
-				modelCount: loaded.models.length,
-				modelsUrl: loaded.modelsUrl,
-				staleCount: loaded.models.filter((m) => m.stale).length,
-				effortGaps: loaded.effortGaps ?? [],
-			};
-		} catch (error) {
-			if (!modelRefreshCoordinator.isCurrent(refresh.generation)) return undefined;
-			const message = error instanceof Error ? error.message : String(error);
-			if (message.includes("is stale after session replacement or reload")) {
-				modelRefreshCoordinator.clearRecovery();
-				return undefined;
-			}
-			// A failed login asks again: its own recovery is put back by the login.
-			if (options.forceRefresh && !options.login) {
-				scheduleActiveRecovery();
-			}
-			throw error;
-		}
+				: {}),
+			...(sources ? { sources } : {}),
+		};
 	};
-	refreshModelsForFast = async (ctx: ExtensionContext): Promise<void> => {
-		const currentConnection = resolveConnection(agentDir, identity.providerId);
-		if (!currentConnection) return;
 
-		const refreshed = await registerConfiguredProvider(currentConnection, { forceRefresh: true });
-		if (!refreshed) return;
-		const currentModel = ctx.model;
-		if (!currentModel || currentModel.provider !== identity.providerId) return;
-
-		const refreshedModel = ctx.modelRegistry.find(identity.providerId, currentModel.id);
-		if (!refreshedModel) {
-			throw new Error(`Refreshed model ${identity.providerId}/${currentModel.id} is unavailable`);
-		}
-		if (JSON.stringify(refreshedModel.cost) === JSON.stringify(currentModel.cost)) return;
-		if (!(await pi.setModel(refreshedModel))) {
-			throw new Error(`Unable to activate refreshed model ${identity.providerId}/${currentModel.id}`);
-		}
-	};
 	registerRefreshCommand({
 		pi,
 		agentDir,
 		providerId: identity.providerId,
 		providerName: identity.providerName,
 		onRefresh: async (currentConnection) => {
-			gateway.forgetReads();
-			const result = await registerConfiguredProvider(currentConnection, { forceRefresh: true, replaceCache: true });
-			void upstreams.refreshed();
-			return result;
+			const read = await readList(currentConnection);
+			if (!read) return undefined;
+			return {
+				modelCount: read.loaded.models.length,
+				modelsUrl: read.loaded.modelsUrl,
+				effortGaps: read.loaded.effortGaps ?? [],
+				changes: listChanges(startRecord(agentDir)?.models ?? [], read.loaded.models),
+			};
 		},
 	});
 
@@ -1428,34 +1165,115 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 		},
 	});
 
+	// A session after the first in this process (`/new`, `/resume`, `/fork`), or the extension loaded again by `/reload`:
+	// the start's models and values, registered again as they were, with no request.
+	if (earlier) {
+		registerStart(earlier);
+		return;
+	}
+
+	const connectionStatus = resolveConnectionStatus(agentDir, identity.providerId);
+	const connection = connectionStatus.connection;
 	if (!connection) {
+		const record = recordOf(undefined);
+		setStartRecord(agentDir, record);
+		registerStart(record);
 		if (connectionStatus.invalidAddress || connectionStatus.keyHeldFor || connectionStatus.unboundKey) {
 			logWarn(describeMissingConnection(connectionStatus, identity.providerName, identity.providerId));
 			return;
 		}
 		logInfo(
-			`not configured yet. Use /login ${identity.providerName} or /login ${identity.providerId}. ` +
+			`not configured yet. Use /login ${identity.providerName} or /login ${identity.providerId}, then restart Pi. ` +
 				`Menu path: /login → Sign in with an account → ${identity.providerName}. ` +
 				`Or set ${CONFIG_FILE_NAME} / PROVIMUX_API_KEY.`,
 		);
 		return;
 	}
 
+	const claudeMessages = resolveClaudeMessagesDefault(agentDir);
+	/** The saved list, priced now for the mode in use: what the start registers when the server does not answer in time. */
+	const savedList = (anyMode: boolean): MappedModels | null =>
+		resolveSavedModels(agentDir, connection.baseUrlInput, connection.apiKey, {
+			fastMode: fastMode.getPreference(),
+			claudeMessages,
+			anyMode,
+		});
+	const start = async (): Promise<{ record: StartRecord; loaded: MappedModels }> => {
+		// Pi started offline: the saved list, whatever mode it was saved in, and nothing sent.
+		if (offline) {
+			const saved = savedList(true);
+			if (!saved) throw new OfflineNoCacheError(connection.baseUrlInput);
+			return { record: recordOf(connection, saved), loaded: saved };
+		}
+		const fresh = readList(connection);
+		const saved = savedList(false);
+		// No saved list to fall back on: the read, however long it takes (its own timeouts).
+		if (!saved) {
+			const read = await fresh;
+			if (!read) throw new Error("the start's read was superseded");
+			return { record: recordOf(connection, read.loaded, read.sources), loaded: read.loaded };
+		}
+		let timer: NodeJS.Timeout | undefined;
+		const outcome = await Promise.race([
+			fresh.then(
+				(read) => ({ read }),
+				(error: unknown) => ({ error }),
+			),
+			new Promise<undefined>((resolve) => {
+				timer = setTimeout(() => resolve(undefined), START_LIST_WAIT_MS);
+			}),
+		]);
+		clearTimeout(timer);
+		if (outcome && "read" in outcome && outcome.read) {
+			return {
+				record: recordOf(connection, outcome.read.loaded, outcome.read.sources),
+				loaded: outcome.read.loaded,
+			};
+		}
+		if (outcome === undefined) {
+			// Late: the saved list is registered, and the read, when it comes, is saved for the next start.
+			const inUse = saved.models;
+			startRead = fresh.then(
+				(read) => {
+					if (!read) return undefined;
+					const lines = changeLines(listChanges(inUse, read.loaded.models));
+					if (lines.length > 0) {
+						lateNotice = `The ${identity.providerName} server's model list came after the start, so this window uses the list saved before. The list read is saved for the next start; against the models in use here:\n${lines.join("\n")}\n${RESTART_TO_USE}`;
+						if (activeContext) sayLate(activeContext);
+					}
+					return {
+						modelCount: read.loaded.models.length,
+						modelsUrl: read.loaded.modelsUrl,
+						effortGaps: read.loaded.effortGaps ?? [],
+					};
+				},
+				() => undefined,
+			);
+		}
+		// The server did not answer in time, or answered with an error: the saved list.
+		return { record: recordOf(connection, saved), loaded: saved };
+	};
+
+	let record: StartRecord;
 	try {
-		// No saved list that matches: the first load replaces whatever was saved (another mode's list).
-		await registerConfiguredProvider(connection, { offline, replaceCache: true });
+		const started = await start();
+		record = started.record;
+		sayLoaded(started.loaded);
 	} catch (error) {
+		record = recordOf(undefined);
 		const message = error instanceof Error ? error.message : String(error);
 		if (error instanceof OfflineNoCacheError) {
 			logWarn(
-				`${message}: no ${identity.providerName} models are registered, and nothing was sent. Start Pi without --offline, or type /provimux-refresh to ask the server now.`,
+				`${message}: no ${identity.providerName} models are registered, and nothing was sent. Start Pi without --offline, or type /provimux-refresh to save the server's list, then restart Pi.`,
 			);
 		} else if (isUnauthorizedModelsError(error)) {
 			logWarn(`models request unauthorized (${message}). Use /login ${identity.providerName} to reconfigure.`);
 		} else {
 			logWarn(
-				`failed to load models (${message}). When the server answers, type /provimux-refresh or /reload; or use /login ${identity.providerName}, or check ${CONFIG_FILE_NAME} / PROVIMUX_* env vars.`,
+				`failed to load models (${message}). When the server answers, restart Pi; or use /login ${identity.providerName}, or check ${CONFIG_FILE_NAME} / PROVIMUX_* env vars.`,
 			);
 		}
 	}
+	setStartRecord(agentDir, record);
+	registerStart(record);
 }

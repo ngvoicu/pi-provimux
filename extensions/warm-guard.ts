@@ -545,10 +545,13 @@ export interface WarmGuardOptions {
 	lifetimes: CacheLifetimes;
 	/** The model as this extension registered it last; undefined: not one of its models. */
 	registered: (modelId: string) => DeclaringModel | undefined;
-	/** Registers the provider again, each model with its declaration now (`CacheLifetimes.declare`). */
-	declareAgain: () => void;
-	/** Reads the gateway's list once more (an answer's report contradicted its row). */
-	readList: () => void;
+	/**
+	 * Registers the provider again, each model with its declaration now (`CacheLifetimes.declare`). pi-provimux passes
+	 * none: a running Pi's models never change (start.ts), and the guard stops a refresh Pi timed on another lifetime.
+	 */
+	declareAgain?: () => void;
+	/** Reads the gateway's list once more (an answer's report contradicted its row); none: the start's list stands. */
+	readList?: () => void;
 }
 
 /** Pi's events and this provider's requests, for the declaration and the guard. */
@@ -556,6 +559,7 @@ export function registerWarmGuard(pi: ExtensionAPI, options: WarmGuardOptions): 
 	const { providerId, lifetimes } = options;
 	/** Registers again where a model's declaration is no longer what was registered. */
 	const declareAgainWhereChanged = (modelId: string) => {
+		if (!options.declareAgain) return;
 		const model = options.registered(modelId);
 		if (!model) return;
 		const now = lifetimes.declared(model);
@@ -588,7 +592,7 @@ export function registerWarmGuard(pi: ExtensionAPI, options: WarmGuardOptions): 
 		const message = event.message as unknown;
 		if (!isRecord(message) || message.role !== "assistant") return undefined;
 		const { modelId, contradicts } = lifetimes.settle(message, providerId);
-		if (contradicts) options.readList();
+		if (contradicts) options.readList?.();
 		if (modelId) declareAgainWhereChanged(modelId);
 		return undefined;
 	});

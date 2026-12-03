@@ -7,9 +7,9 @@
  * turn's response.created), read by the gateway from the request it really sent. Those entries are how this extension
  * reaches providers.dev's values (registered.ts). Nothing here guesses an entry from a model's name or an account's kind.
  *
- * An answer that names an entry the list held does not name for its model and account brings one more read of the list,
- * once per model, account and entry, so that the model's values are read for it (index.ts registers the models again
- * when a read names other entries for a model). A read that failed is tried again by the next such answer.
+ * Once the start registered the models (`fix`), what the list says is the start's for as long as the process runs: a
+ * later read (`/provimux-refresh`, the start's read that came late) is returned to who asked for it and changes nothing
+ * here, and an answer that names an entry the list does not brings no read.
  */
 import type { Account } from "./sources.ts";
 
@@ -106,6 +106,8 @@ export class GatewayList {
 	/** The entries whose answers already brought a read of their own. */
 	private readFor = new Set<string>();
 	private listeners = new Set<(sources: ListedSources) => void>();
+	/** The start's list is fixed: nothing read later is taken. */
+	private fixed = false;
 
 	constructor(
 		private readonly reader: SourcesReader,
@@ -139,9 +141,20 @@ export class GatewayList {
 		return promise;
 	}
 
+	/**
+	 * What the list says for as long as the process runs: the list the start's models were read from, or none where the
+	 * start took the saved list (or had none). Nothing read later is taken.
+	 */
+	fix(sources: ListedSources | undefined): void {
+		this.fixed = false;
+		this.latest = undefined;
+		if (sources) this.take(sources);
+		this.fixed = true;
+	}
+
 	private take(sources: ListedSources): void {
-		// A list that was not read says nothing, either way.
-		if (!sources.read) return;
+		// A list that was not read says nothing, either way; nor one read after the start's was fixed.
+		if (!sources.read || this.fixed) return;
 		if (sources.answers) this.namesEntries = true;
 		else if (this.namesEntries === undefined) this.namesEntries = false;
 		this.latest = sources;
@@ -165,6 +178,16 @@ export class GatewayList {
 		return this.latest;
 	}
 
+	/** Whether what the list says is the start's, for as long as the process runs (`fix`). */
+	isFixed(): boolean {
+		return this.fixed;
+	}
+
+	/** Whether the list names this entry for this model, on the account of this marker where one is given. */
+	names(entry: string, model: string, account?: string): boolean {
+		return namesFor(this.latest, entry, model, account);
+	}
+
 	/**
 	 * An answer to `model` named this entry, from the account of this marker: where the list last read does not name it
 	 * for that model and account, the list is read once more, once per model, account and entry. Another model's naming
@@ -172,7 +195,7 @@ export class GatewayList {
 	 */
 	noteAnswer(entry: string, model: string, account?: string): void {
 		this.namesEntries = true;
-		if (namesFor(this.latest, entry, model, account)) return;
+		if (this.fixed || namesFor(this.latest, entry, model, account)) return;
 		const key = `${model}\n${account ?? ""}\n${entry}`;
 		if (this.readFor.has(key)) return;
 		this.readFor.add(key);

@@ -78,19 +78,19 @@ describe("what /fast and /ultrafast say", () => {
 			await commands.get(name)?.handler("", ctx);
 		expect(notify.mock.calls).toEqual([
 			[
-				"Fast mode is on, saved for later starts: requests to gpt-5.6-sol ask the server for its priority service tier, which can cost more. Type /fast again to turn it off.",
+				"Fast mode is on, saved for later starts: requests to gpt-5.6-sol ask the server for its priority service tier, which can cost more. Type /fast again to turn it off. Restart Pi to use it: until then this window keeps Fast mode off, for its requests and its prices.",
 				"info",
 			],
 			[
-				"Ultra Fast mode is on, saved for later starts (in place of Fast mode): requests to gpt-5.6-sol ask the server for its Ultra Fast service tier, which can cost more. Type /ultrafast again to turn it off.",
+				"Ultra Fast mode is on, saved for later starts (in place of Fast mode): requests to gpt-5.6-sol ask the server for its Ultra Fast service tier, which can cost more. Type /ultrafast again to turn it off. Restart Pi to use it: until then this window keeps Fast mode off, for its requests and its prices.",
 				"info",
 			],
 			[
-				"Fast mode is on, saved for later starts (in place of Ultra Fast mode): requests to gpt-5.6-sol ask the server for its priority service tier, which can cost more. Type /fast again to turn it off.",
+				"Fast mode is on, saved for later starts (in place of Ultra Fast mode): requests to gpt-5.6-sol ask the server for its priority service tier, which can cost more. Type /fast again to turn it off. Restart Pi to use it: until then this window keeps Fast mode off, for its requests and its prices.",
 				"info",
 			],
 			[
-				"Ultra Fast mode is on, saved for later starts (in place of Fast mode): requests to gpt-5.6-sol ask the server for its Ultra Fast service tier, which can cost more. Type /ultrafast again to turn it off.",
+				"Ultra Fast mode is on, saved for later starts (in place of Fast mode): requests to gpt-5.6-sol ask the server for its Ultra Fast service tier, which can cost more. Type /ultrafast again to turn it off. Restart Pi to use it: until then this window keeps Fast mode off, for its requests and its prices.",
 				"info",
 			],
 			["Ultra Fast mode is off, saved for later starts: requests no longer ask for a faster service tier.", "info"],
@@ -109,7 +109,7 @@ describe("what /fast and /ultrafast say", () => {
 			?.handler("", { model: supported, ui: { notify } } as unknown as ExtensionCommandContext);
 		expect(fastMode.getServiceTierFor(supported.id)).toBeUndefined();
 		expect(notify).toHaveBeenLastCalledWith(
-			"Fast mode is on, saved for later starts, but Fast is unavailable for the current model (gpt-5.6-sol): an account the server may answer it from names no providers.dev entry (or the entries it names disagree), so whether that account supports the priority tier is unknown, and the tier is not sent. It applies to the Provimux models whose providers.dev entry offers that service tier, except those sent in Claude's own format or with Pi's OpenAI Responses adapter. Type /fast again to turn it off.",
+			"Fast mode is on, saved for later starts, but Fast is unavailable for the current model (gpt-5.6-sol): an account the server may answer it from names no providers.dev entry (or the entries it names disagree), so whether that account supports the priority tier is unknown, and the tier is not sent. It applies to the Provimux models whose providers.dev entry offers that service tier, except those sent in Claude's own format or with Pi's OpenAI Responses adapter. Type /fast again to turn it off. Restart Pi to use it: until then this window keeps Fast mode off, for its requests and its prices.",
 			"warning",
 		);
 	});
@@ -122,7 +122,7 @@ describe("what /fast and /ultrafast say", () => {
 		const notify = vi.fn();
 		await commands.get("fast")?.handler("", { ui: { notify } } as unknown as ExtensionCommandContext);
 		expect(notify).toHaveBeenLastCalledWith(
-			"Fast mode is on, saved for later starts, but no model is selected. It applies to the Provimux models whose providers.dev entry offers that service tier, except those sent in Claude's own format or with Pi's OpenAI Responses adapter. Type /fast again to turn it off.",
+			"Fast mode is on, saved for later starts, but no model is selected. It applies to the Provimux models whose providers.dev entry offers that service tier, except those sent in Claude's own format or with Pi's OpenAI Responses adapter. Type /fast again to turn it off. Restart Pi to use it: until then this window keeps Fast mode off, for its requests and its prices.",
 			"warning",
 		);
 	});

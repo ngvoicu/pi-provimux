@@ -25,6 +25,7 @@ import {
 	VALUES_SOURCE,
 } from "../extensions/lib.ts";
 import { dataCachePath, fetchDataset } from "../extensions/providers-dev.ts";
+import { resetStartRecords } from "../extensions/start.ts";
 import { exampleDataset, providersDevAnswer, withEntry, withServiceTiers } from "./providers-dev-fixture.ts";
 import { provimuxList, served } from "./provimux-fixture.ts";
 
@@ -223,6 +224,8 @@ describe("2. a key is sent only to the address it was given for", () => {
 			if (edited) writeFileSync(config(), JSON.stringify({ baseUrl: B, apiKey: "sk-old", providerId: "provimux" }));
 			const { sent, spy } = recordFetch(() => new Response(JSON.stringify({ models: [codexModel("m1")] })));
 			const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+			// Each pass is a new start of Pi.
+			resetStartRecords();
 			const mock = piMock();
 			await providerExtension(mock.pi);
 			await settle();
@@ -381,7 +384,7 @@ describe("4. a login checks that it read a model list", () => {
 });
 
 describe("5. a new key's list replaces the old one", () => {
-	it("key A with one model, then a login with key B and an empty catalog: no model is registered", async () => {
+	it("key A with one model, then a login with key B and an empty catalog: B's empty list is saved, no model is registered, and the next start registers none", async () => {
 		const byKey: Record<string, string[]> = { "sk-a": ["model-of-a"], "sk-b": [] };
 		recordFetch((_url, key) => new Response(JSON.stringify({ models: (byKey[key ?? ""] ?? []).map(codexModel) })));
 		vi.spyOn(console, "info").mockImplementation(() => {});
@@ -392,12 +395,19 @@ describe("5. a new key's list replaces the old one", () => {
 			async ({ message }: { message: string }) =>
 				message.includes("URL") ? A : key;
 
+		// A login saves its list for the next start: the running Pi registers no model (start.ts).
 		await mock.oauth().login({ onPrompt: prompts("sk-a") });
-		expect(mock.lastModels()).toEqual(["model-of-a"]);
+		expect(mock.lastModels()).toEqual([]);
+		expect(loadModelsCache(agentDir, A, "sk-a")?.models.map((model) => model.id)).toEqual(["model-of-a"]);
 
 		await mock.oauth().login({ onPrompt: prompts("sk-b") });
 		expect(mock.lastModels()).toEqual([]);
 		expect(loadModelsCache(agentDir, A, "sk-b")?.models).toEqual([]);
+
+		resetStartRecords();
+		const restarted = piMock();
+		await providerExtension(restarted.pi);
+		expect(restarted.lastModels()).toEqual([]);
 	});
 
 	it("the review's three offline starts under A, B and C: a list with no keyId registers nothing, and nothing is sent", async () => {
@@ -421,6 +431,8 @@ describe("5. a new key's list replaces the old one", () => {
 			process.env.PROVIMUX_API_KEY = key;
 			const { sent, spy } = recordFetch(() => new Response(JSON.stringify({ models: [] })));
 			const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+			// Each pass is a new start of Pi.
+			resetStartRecords();
 			const mock = piMock();
 			await providerExtension(mock.pi);
 			await settle();
@@ -491,6 +503,8 @@ describe("8. Fast pricing offline", () => {
 		// never Fast's.
 		delete process.env.PROVIMUX_FAST;
 		saveConfigFile(agentDir, { fast: "ultrafast" });
+		// The next start.
+		resetStartRecords();
 		const ultra = piMock();
 		await providerExtension(ultra.pi);
 		expect(ultra.lastCosts()[0]?.input).toBe(2);
@@ -498,7 +512,7 @@ describe("8. Fast pricing offline", () => {
 });
 
 describe("9. the startup retry replaces the saved list", () => {
-	it("after an outage, a retry with a smaller catalog removes the dropped model", async () => {
+	it("after an outage at start, nothing reads the list again in that Pi; the next start's smaller list removes the dropped model", async () => {
 		vi.useFakeTimers();
 		try {
 			saveConfigFile(agentDir, { baseUrl: A, apiKey: "sk-a", apiKeyFor: A });
@@ -506,7 +520,7 @@ describe("9. the startup retry replaces the saved list", () => {
 			let lists = 0;
 			recordFetch(() => {
 				lists += 1;
-				// The start's background refresh: the gateway is down. The retry: it lists one model.
+				// The start: the gateway is down. The next start: it lists one model.
 				if (lists === 1) return new Response("down", { status: 503 });
 				return new Response(JSON.stringify({ models: [codexModel("kept")] }));
 			});
@@ -516,9 +530,15 @@ describe("9. the startup retry replaces the saved list", () => {
 			expect(lists).toBe(1);
 			expect(mock.lastModels()).toEqual(["kept", "dropped"]);
 
-			await vi.advanceTimersByTimeAsync(65_000);
+			await vi.advanceTimersByTimeAsync(3_600_000);
+			expect(lists).toBe(1);
+			expect(mock.lastModels()).toEqual(["kept", "dropped"]);
+
+			resetStartRecords();
+			const restarted = piMock();
+			await providerExtension(restarted.pi);
 			expect(lists).toBe(2);
-			expect(mock.lastModels()).toEqual(["kept"]);
+			expect(restarted.lastModels()).toEqual(["kept"]);
 			expect(loadModelsCache(agentDir, A, "sk-a")?.models.map((m) => m.id)).toEqual(["kept"]);
 		} finally {
 			vi.useRealTimers();
@@ -584,7 +604,7 @@ describe("10. prices at their published instant (R4), and providers.dev's copy o
 		}
 	});
 
-	it("in an open session: registered again at the change's instant, with no request", async () => {
+	it("in an open session: the price registered at the start stays past the change's instant, with no request; the next start registers the new one", async () => {
 		vi.useFakeTimers();
 		try {
 			vi.setSystemTime(new Date("2027-02-28T23:59:00.000Z"));
@@ -594,17 +614,27 @@ describe("10. prices at their published instant (R4), and providers.dev's copy o
 			await providerExtension(mock.pi);
 			await vi.advanceTimersByTimeAsync(100);
 			expect(mock.lastCosts()[0]?.input).toBe(6);
+			const registrations = (mock.pi.registerProvider as ReturnType<typeof vi.fn>).mock.calls.length;
 			vi.restoreAllMocks();
 			const { sent } = recordFetch(() => new Response("{}"));
 			await vi.advanceTimersByTimeAsync(2 * 60_000);
-			expect(mock.lastCosts()[0]?.input).toBe(12);
+			expect((mock.pi.registerProvider as ReturnType<typeof vi.fn>).mock.calls.length).toBe(registrations);
+			expect(mock.lastCosts()[0]?.input).toBe(6);
+			expect(sent).toEqual([]);
+
+			// The next start, offline: the saved list priced at its instant.
+			process.env.PI_OFFLINE = "1";
+			resetStartRecords();
+			const restarted = piMock();
+			await providerExtension(restarted.pi);
+			expect(restarted.lastCosts()[0]?.input).toBe(12);
 			expect(sent).toEqual([]);
 		} finally {
 			vi.useRealTimers();
 		}
 	});
 
-	it("a fresh /login arms the price change as the configured start does: $6 in before the instant, $12 after", async () => {
+	it("a fresh /login saves the list and registers nothing; the next start registers the price of its instant", async () => {
 		vi.useFakeTimers();
 		try {
 			vi.setSystemTime(new Date("2027-02-28T23:59:00Z"));
@@ -612,12 +642,20 @@ describe("10. prices at their published instant (R4), and providers.dev's copy o
 			serve(dated());
 			const mock = piMock();
 			await providerExtension(mock.pi);
+			const progress: string[] = [];
 			await mock.oauth().login({
 				onPrompt: async ({ message }: { message: string }) => (message.includes("URL") ? A : "sk-a"),
+				onProgress: (line: string) => progress.push(line),
 			});
-			expect(mock.lastCosts()[0]?.input).toBe(6);
+			expect(mock.lastCosts()).toEqual([]);
+			expect(progress.at(-1)).toContain("Restart Pi to use them");
+			expect(loadModelsCache(agentDir, A, "sk-a")?.models.map((model) => model.id)).toEqual(["gpt-6.2-sol"]);
+
 			await vi.advanceTimersByTimeAsync(2 * 60_000);
-			expect(mock.lastCosts()[0]?.input).toBe(12);
+			resetStartRecords();
+			const restarted = piMock();
+			await providerExtension(restarted.pi);
+			expect(restarted.lastCosts()[0]?.input).toBe(12);
 		} finally {
 			vi.useRealTimers();
 		}

@@ -4,7 +4,7 @@ import { join } from "node:path";
 import type { Api, Model } from "@earendil-works/pi-ai";
 import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import providerExtension from "../extensions/index.ts";
+import providerExtension, { RESTART_TO_USE, START_LIST_WAIT_MS } from "../extensions/index.ts";
 import {
 	CONFIG_FILE_NAME,
 	DEFAULT_MODEL_STALE_TTL_MS,
@@ -718,64 +718,100 @@ describe("provider startup cache behavior", () => {
 		});
 	});
 
-	it("uses the cache immediately and refreshes the model list in the background", async () => {
+	it("with a saved list, the start waits a short while for the server's list and registers that one, once", async () => {
 		await withTempAgentDir(async (agentDir) => {
 			writeConfig(agentDir, { baseUrl: "http://127.0.0.1:8317", apiKey: "key" });
-			const cached = createMappedModels({ models: [createModel("startup-cached")], fastModelIds: ["cached-fast"] });
-			saveModelsCache(agentDir, cached, 1, "key");
-
-			let releaseRemote!: (response: Response) => void;
-			const remoteResponse = new Promise<Response>((resolve) => {
-				releaseRemote = resolve;
-			});
+			saveModelsCache(agentDir, createMappedModels({ models: [createModel("startup-cached")] }), 1, "key");
 			const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
-				if (isSideRequest(input)) {
-					return new Response("{}", { status: 200 });
-				}
-				return remoteResponse;
+				if (isSideRequest(input)) return new Response("{}", { status: 200 });
+				return new Response(JSON.stringify({ models: [createCodexModel("startup-fresh", true)] }), { status: 200 });
 			});
-			const { pi, commands } = createPiMock();
-
+			const { pi } = createPiMock();
 			try {
-				await expect(providerExtension(pi)).resolves.toBeUndefined();
-				expect(fetchMock).toHaveBeenCalledTimes(2);
-				expect(commands.has("provimux-refresh")).toBe(true);
-
-				const initialCallsWithModels = (
+				await providerExtension(pi);
+				const registered = (
 					(pi.registerProvider as ReturnType<typeof vi.fn>).mock.calls as Array<
 						[string, { models?: PiProviderModel[] }]
 					>
 				).filter(([, config]) => config.models && config.models.length > 0);
-				expect(initialCallsWithModels[0]?.[1].models?.map((model: PiProviderModel) => model.id)).toEqual([
-					"startup-cached",
+				expect(registered.map(([, config]) => config.models?.map((model) => model.id))).toEqual([
+					["startup-fresh"],
 				]);
-
-				releaseRemote(
-					new Response(JSON.stringify({ models: [createCodexModel("background-fresh", true)] }), { status: 200 }),
-				);
-				await waitForAsyncRefresh();
-
-				const refreshedCallsWithModels = (
-					(pi.registerProvider as ReturnType<typeof vi.fn>).mock.calls as Array<
-						[string, { models?: PiProviderModel[] }]
-					>
-				).filter(([, config]) => config.models && config.models.length > 0);
-				expect(refreshedCallsWithModels.at(-1)?.[1].models?.[0].id).toBe("background-fresh");
-				const diskCache = loadModelsCache(agentDir, "http://127.0.0.1:8317");
-				expect(diskCache?.models[0].id).toBe("background-fresh");
-				// The gateway lists a tier for it, and no providers.dev entry offers one (none is named): no tier.
-				expect(diskCache?.fastModelIds).toEqual([]);
+				expect(loadModelsCache(agentDir, "http://127.0.0.1:8317")?.models.map((model) => model.id)).toEqual([
+					"startup-fresh",
+				]);
 			} finally {
 				fetchMock.mockRestore();
 			}
 		});
 	});
 
-	it("does not let a superseded background refresh overwrite a newer refresh", async () => {
+	it("the server's list after the wait: the saved list is registered, the list read is saved for the next start and said, and nothing is registered again", async () => {
 		await withTempAgentDir(async (agentDir) => {
 			writeConfig(agentDir, { baseUrl: "http://127.0.0.1:8317", apiKey: "key" });
-			const cached = createMappedModels({ models: [createModel("startup-cached")] });
-			saveModelsCache(agentDir, cached, 1, "key");
+			saveModelsCache(agentDir, createMappedModels({ models: [createModel("startup-cached")] }), 1, "key");
+			let releaseRemote!: (response: Response) => void;
+			const remoteResponse = new Promise<Response>((resolve) => {
+				releaseRemote = resolve;
+			});
+			const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+				if (isSideRequest(input)) return new Response("{}", { status: 200 });
+				return remoteResponse;
+			});
+			const { pi, emit } = createPiMock();
+			const notify = vi.fn();
+			try {
+				// The start waits its few seconds on the real clock; the fake one from then on.
+				const startup = providerExtension(pi);
+				const started = Date.now();
+				await expect(startup).resolves.toBeUndefined();
+				expect(Date.now() - started).toBeGreaterThanOrEqual(START_LIST_WAIT_MS - 50);
+				vi.useFakeTimers();
+				await emit("session_start", { reason: "startup" }, { ui: { notify } });
+				const registered = () =>
+					(
+						(pi.registerProvider as ReturnType<typeof vi.fn>).mock.calls as Array<
+							[string, { models?: PiProviderModel[] }]
+						>
+					).filter(([, config]) => config.models && config.models.length > 0);
+				expect(registered().map(([, config]) => config.models?.map((model) => model.id))).toEqual([
+					["startup-cached"],
+				]);
+
+				releaseRemote(
+					new Response(JSON.stringify({ models: [createCodexModel("background-fresh", true)] }), { status: 200 }),
+				);
+				await vi.advanceTimersByTimeAsync(100);
+
+				// Saved for the next start, said, and never registered here.
+				expect(loadModelsCache(agentDir, "http://127.0.0.1:8317")?.models.map((model) => model.id)).toEqual([
+					"background-fresh",
+				]);
+				expect(registered()).toHaveLength(1);
+				expect(notify).toHaveBeenCalledWith(
+					[
+						"The Provimux server's model list came after the start, so this window uses the list saved before. The list read is saved for the next start; against the models in use here:",
+						"Added: background-fresh.",
+						"Removed: startup-cached.",
+						RESTART_TO_USE,
+					].join("\n"),
+					"info",
+				);
+				// No timer reads it again.
+				const sent = fetchMock.mock.calls.length;
+				await vi.advanceTimersByTimeAsync(600_000);
+				expect(fetchMock.mock.calls.length).toBe(sent);
+			} finally {
+				vi.useRealTimers();
+				fetchMock.mockRestore();
+			}
+		});
+	}, 15_000);
+
+	it("a late start read superseded by /provimux-refresh: the newer list is saved, and neither is registered", async () => {
+		await withTempAgentDir(async (agentDir) => {
+			writeConfig(agentDir, { baseUrl: "http://127.0.0.1:8317", apiKey: "key" });
+			saveModelsCache(agentDir, createMappedModels({ models: [createModel("startup-cached")] }), 1, "key");
 
 			let releaseBackground!: (response: Response) => void;
 			const backgroundResponse = new Promise<Response>((resolve) => {
@@ -793,7 +829,12 @@ describe("provider startup cache behavior", () => {
 			const { pi, commands } = createPiMock();
 
 			try {
-				await providerExtension(pi);
+				// The start waits its few seconds on the real clock; the fake one from then on.
+				const startup = providerExtension(pi);
+				const started = Date.now();
+				await startup;
+				expect(Date.now() - started).toBeGreaterThanOrEqual(START_LIST_WAIT_MS - 50);
+				vi.useFakeTimers();
 				const refresh = commands.get("provimux-refresh")!;
 				const notify = vi.fn();
 				await refresh.handler("", { ui: { notify } } as unknown as ExtensionCommandContext);
@@ -802,7 +843,7 @@ describe("provider startup cache behavior", () => {
 				expect(diskCacheAfterNewerRefresh?.models[0]?.id).toBe("newer");
 
 				releaseBackground(new Response(JSON.stringify({ models: [createCodexModel("older")] }), { status: 200 }));
-				await waitForAsyncRefresh();
+				await vi.advanceTimersByTimeAsync(100);
 
 				const diskCacheAfterOlderRefresh = loadModelsCache(agentDir, "http://127.0.0.1:8317");
 				expect(diskCacheAfterOlderRefresh?.models[0]?.id).toBe("newer");
@@ -811,12 +852,13 @@ describe("provider startup cache behavior", () => {
 						[string, { models?: PiProviderModel[] }]
 					>
 				).filter(([, config]) => config.models && config.models.length > 0);
-				expect(callsWithModels.at(-1)?.[1].models?.[0]?.id).toBe("newer");
+				expect(callsWithModels.map(([, config]) => config.models?.[0]?.id)).toEqual(["startup-cached"]);
 			} finally {
+				vi.useRealTimers();
 				fetchMock.mockRestore();
 			}
 		});
-	});
+	}, 15_000);
 
 	it("keeps the cache when the background refresh fails", async () => {
 		await withTempAgentDir(async (agentDir) => {
@@ -849,7 +891,7 @@ describe("provider startup cache behavior", () => {
 		});
 	});
 
-	it("the start's background refresh replaces the saved list: a model the server no longer lists is gone after a restart", async () => {
+	it("the start's list replaces the saved one: a model the server no longer lists is neither registered nor kept", async () => {
 		await withTempAgentDir(async (agentDir) => {
 			writeConfig(agentDir, { baseUrl: "http://127.0.0.1:8317", apiKey: "key" });
 			writeFileSync(
@@ -862,15 +904,12 @@ describe("provider startup cache behavior", () => {
 			});
 			saveModelsCache(agentDir, cached, Date.now(), "key");
 
-			let releaseRemote!: (response: Response) => void;
-			const remoteResponse = new Promise<Response>((resolve) => {
-				releaseRemote = resolve;
-			});
 			const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
 				if (isSideRequest(input)) {
 					return new Response("{}", { status: 200 });
 				}
-				return remoteResponse;
+				// The server lists only gpt-4o now.
+				return new Response(JSON.stringify({ models: [createCodexModel("gpt-4o")] }), { status: 200 });
 			});
 			const { pi, emit } = createPiMock();
 			const notify = vi.fn();
@@ -880,21 +919,12 @@ describe("provider startup cache behavior", () => {
 				await providerExtension(pi);
 				await emit("session_start", { reason: "startup" }, ctx);
 
-				// Remote returns only gpt-4o (temporarily drops gemini-3.8-flash-high)
-				releaseRemote(new Response(JSON.stringify({ models: [createCodexModel("gpt-4o")] }), { status: 200 }));
-				await waitForAsyncRefresh();
-
-				// The start's reload replaces the saved list: gemini-3.8-flash-high, no longer listed, is gone
 				const callsWithModels = (
 					(pi.registerProvider as ReturnType<typeof vi.fn>).mock.calls as Array<
 						[string, { models?: PiProviderModel[] }]
 					>
 				).filter(([, config]) => config.models && config.models.length > 0);
-				const lastRegisteredModels = callsWithModels.at(-1)?.[1].models;
-				const gemini = lastRegisteredModels?.find((m) => m.id === "gemini-3.8-flash-high");
-				expect(lastRegisteredModels?.map((m) => m.id)).toEqual(["gpt-4o"]);
-				expect(gemini).toBeUndefined();
-
+				expect(callsWithModels.map(([, config]) => config.models?.map((m) => m.id))).toEqual([["gpt-4o"]]);
 				const diskCache = loadModelsCache(agentDir, "http://127.0.0.1:8317");
 				expect(diskCache?.models.map((m) => m.id)).toEqual(["gpt-4o"]);
 
@@ -1108,7 +1138,7 @@ describe("provider startup cache behavior", () => {
 		});
 	});
 
-	it("schedules auto-recovery when the start's background refresh fails and retries on transient recovery failure", async () => {
+	it("a start whose read fails takes the saved list, and nothing reads the list later: no timer", async () => {
 		vi.useFakeTimers();
 		await withTempAgentDir(async (agentDir) => {
 			writeConfig(agentDir, { baseUrl: "http://127.0.0.1:8317", apiKey: "key" });
@@ -1123,19 +1153,7 @@ describe("provider startup cache behavior", () => {
 					return new Response("{}", { status: 200 });
 				}
 				fetchCount += 1;
-				if (fetchCount === 1) {
-					// The start's background refresh fails: recovery is scheduled
-					throw new Error("503 Service Unavailable");
-				}
-				if (fetchCount === 2) {
-					// First auto-recovery attempt fails with 503
-					throw new Error("503 Service Unavailable");
-				}
-				// Second auto-recovery attempt succeeds with restored model
-				return new Response(
-					JSON.stringify({ models: [createCodexModel("gemini-3.8-flash-high"), createCodexModel("gpt-4o")] }),
-					{ status: 200 },
-				);
+				throw new Error("503 Service Unavailable");
 			});
 			const { pi, emit } = createPiMock();
 
@@ -1143,141 +1161,29 @@ describe("provider startup cache behavior", () => {
 				await providerExtension(pi);
 				await emit("session_start", { reason: "startup" }, { ui: { notify: vi.fn() } });
 				await vi.advanceTimersByTimeAsync(100);
-
 				expect(fetchCount).toBe(1);
+				expect(
+					(
+						(pi.registerProvider as ReturnType<typeof vi.fn>).mock.calls as Array<
+							[string, { models?: PiProviderModel[] }]
+						>
+					)
+						.filter(([, config]) => config.models && config.models.length > 0)
+						.map(([, config]) => config.models?.map((m) => m.id)),
+				).toEqual([["gemini-3.8-flash-high", "gpt-4o"]]);
 
-				// Advance past first recovery delay (60s) -> triggers fetchCount 2 (failure)
-				await vi.advanceTimersByTimeAsync(65_000);
-				expect(fetchCount).toBe(2);
-
-				// Advance past backoff retry delay -> triggers fetchCount 3 (success)
-				await vi.advanceTimersByTimeAsync(100_000);
-				expect(fetchCount).toBe(3);
-
-				const diskCache = loadModelsCache(agentDir, "http://127.0.0.1:8317");
-				const restored = diskCache?.models.find((m) => m.id === "gemini-3.8-flash-high");
-				expect(restored).toBeDefined();
-				expect(restored?.stale).toBe(false);
+				await vi.advanceTimersByTimeAsync(3_600_000);
+				expect(fetchCount).toBe(1);
+				expect(
+					(
+						(pi.registerProvider as ReturnType<typeof vi.fn>).mock.calls as Array<
+							[string, { models?: PiProviderModel[] }]
+						>
+					).filter(([, config]) => config.models && config.models.length > 0),
+				).toHaveLength(1);
 			} finally {
 				vi.useRealTimers();
 				fetchMock.mockRestore();
-			}
-		});
-	});
-
-	it("stops auto-recovery without re-scheduling when context is stale after session replacement or reload", async () => {
-		vi.useFakeTimers();
-		await withTempAgentDir(async (agentDir) => {
-			writeConfig(agentDir, { baseUrl: "http://127.0.0.1:8317", apiKey: "key" });
-			const cached = createMappedModels({
-				models: [createModel("gemini-3.8-flash-high"), createModel("gpt-4o")],
-			});
-			saveModelsCache(agentDir, cached, Date.now(), "key");
-
-			let fetchCount = 0;
-			const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
-				if (isSideRequest(input)) {
-					return new Response("{}", { status: 200 });
-				}
-				fetchCount += 1;
-				// The start's background refresh fails: recovery is scheduled
-				if (fetchCount === 1) throw new Error("503 Service Unavailable");
-				// Dropping gemini produces stale models
-				return new Response(JSON.stringify({ models: [createCodexModel("gpt-4o")] }), { status: 200 });
-			});
-			const warnMock = vi.spyOn(console, "warn").mockImplementation(() => {});
-			const { pi, emit } = createPiMock();
-
-			// Stale context proxy throws when accessing any property
-			let isStale = false;
-			const staleErrorMsg =
-				"This extension ctx is stale after session replacement or reload. Do not use a captured pi or command ctx after ctx.newSession(), ctx.fork(), ctx.switchSession(), or ctx.reload().";
-			const mockCtx = {
-				ui: { notify: vi.fn() },
-				get model() {
-					if (isStale) throw new Error(staleErrorMsg);
-					return { id: "gpt-4o", provider: "provimux" };
-				},
-			};
-
-			try {
-				await providerExtension(pi);
-				await emit("session_start", { reason: "startup" }, mockCtx);
-				await vi.advanceTimersByTimeAsync(100);
-
-				expect(fetchCount).toBe(1);
-
-				// Mark context as stale (simulating reload or switchSession)
-				isStale = true;
-
-				// Advance past first recovery delay -> recovery executes
-				await vi.advanceTimersByTimeAsync(65_000);
-				expect(fetchCount).toBe(2);
-
-				// Verify it did not log auto-recovery retry warning
-				expect(warnMock).not.toHaveBeenCalledWith(expect.stringContaining("auto-recovery refresh failed"));
-			} finally {
-				vi.useRealTimers();
-				fetchMock.mockRestore();
-				warnMock.mockRestore();
-			}
-		});
-	});
-
-	it("stops auto-recovery without re-scheduling when ExtensionAPI is stale after session replacement or reload", async () => {
-		vi.useFakeTimers();
-		await withTempAgentDir(async (agentDir) => {
-			writeConfig(agentDir, { baseUrl: "http://127.0.0.1:8317", apiKey: "key" });
-			const cached = createMappedModels({
-				models: [createModel("gemini-3.8-flash-high"), createModel("gpt-4o")],
-			});
-			saveModelsCache(agentDir, cached, Date.now(), "key");
-
-			let fetchCount = 0;
-			const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
-				if (isSideRequest(input)) {
-					return new Response("{}", { status: 200 });
-				}
-				fetchCount += 1;
-				// The start's background refresh fails: recovery is scheduled
-				if (fetchCount === 1) throw new Error("503 Service Unavailable");
-				return new Response(JSON.stringify({ models: [createCodexModel("gpt-4o")] }), { status: 200 });
-			});
-			const warnMock = vi.spyOn(console, "warn").mockImplementation(() => {});
-			const { pi, emit } = createPiMock();
-
-			let piIsStale = false;
-			const staleErrorMsg =
-				"This extension ctx is stale after session replacement or reload. Do not use a captured pi or command ctx after ctx.newSession(), ctx.fork(), ctx.switchSession(), or ctx.reload().";
-			const origRegisterProvider = pi.registerProvider.bind(pi);
-			pi.registerProvider = ((...args: Parameters<typeof origRegisterProvider>) => {
-				if (piIsStale) throw new Error(staleErrorMsg);
-				return origRegisterProvider(...args);
-			}) as typeof origRegisterProvider;
-
-			try {
-				await providerExtension(pi);
-				await emit("session_start", { reason: "startup" }, { ui: { notify: vi.fn() } });
-				await vi.advanceTimersByTimeAsync(100);
-
-				expect(fetchCount).toBe(1);
-
-				// Mark ExtensionAPI as stale
-				piIsStale = true;
-
-				// Advance past recovery delay -> recovery triggers, hits stale pi, and halts
-				await vi.advanceTimersByTimeAsync(65_000);
-				expect(fetchCount).toBe(2);
-
-				expect(warnMock).not.toHaveBeenCalledWith(expect.stringContaining("will retry"));
-
-				// Advance timers further: no subsequent retry should be scheduled
-				await vi.advanceTimersByTimeAsync(200_000);
-				expect(fetchCount).toBe(2);
-			} finally {
-				vi.useRealTimers();
-				fetchMock.mockRestore();
-				warnMock.mockRestore();
 			}
 		});
 	});
@@ -1377,7 +1283,7 @@ describe("what providers.dev does not publish of the effort: in /provimux-refres
 				expect(logged).toEqual([]);
 				const [report, level] = notify.mock.calls.at(-1) as [string, string];
 				expect(level).toBe("info");
-				expect(report).toContain("Reloaded 1 Provimux models");
+				expect(report).toContain("Read 1 Provimux models");
 				expect(report.split("\n").slice(1)).toEqual([
 					"Effort: providers.dev publishes no effort switch or no default effort for 1 model (nothing is wrong: Pi behaves there as it always did):",
 					"• gpt-reasoner: no mid-conversation effort switch and no default effort published. Pi: a change of thinking level is sent as Pi always sends it, not as a mid-conversation switch; each request carries the effort of the level you pick, as Pi builds it, and none is filled in.",
@@ -1414,7 +1320,7 @@ describe("what providers.dev does not publish of the effort: in /provimux-refres
 					.get("provimux-refresh")!
 					.handler("", { ui: { notify } } as unknown as ExtensionCommandContext);
 				const [report] = notify.mock.calls.at(-1) as [string];
-				expect(report).toContain("Reloaded 1 Provimux models");
+				expect(report).toContain("Read 1 Provimux models");
 				expect(report).not.toContain("Effort");
 			} finally {
 				fetchMock.mockRestore();
@@ -1430,7 +1336,7 @@ describe("/provimux-refresh command", () => {
 			await expect(providerExtension(pi)).resolves.toBeUndefined();
 			const refresh = commands.get("provimux-refresh");
 			expect(refresh).toBeDefined();
-			expect(refresh?.description).toContain("Reload");
+			expect(refresh?.description).toContain("Read");
 			expect(refresh?.description).toContain("Provimux");
 		});
 	});
@@ -1445,7 +1351,7 @@ describe("/provimux-refresh command", () => {
 
 			await commands.get("provimux-refresh")!.handler("", ctx);
 			expect(notify).toHaveBeenCalledWith(
-				"Provimux has no key set up (no login, no apiKey in provimux.json, no PROVIMUX_API_KEY), so there is no model list to reload. Type /login Provimux (or /login provimux) and enter your server's address and key.",
+				"Provimux has no key set up (no login, no apiKey in provimux.json, no PROVIMUX_API_KEY), so there is no model list to read. Type /login Provimux (or /login provimux) and enter your server's address and key.",
 				"error",
 			);
 		});
@@ -1480,45 +1386,58 @@ describe("/provimux-refresh command", () => {
 		});
 	});
 
-	it("force-refreshes models, updates the cache, and updates fast model ids", async () => {
+	it("reads and saves the list, says what changed against the models in use, and registers nothing", async () => {
 		await withTempAgentDir(async (agentDir) => {
 			writeConfig(agentDir, { baseUrl: "http://127.0.0.1:8317", apiKey: "key" });
-			// Recent entry is still inside the stale retention window, so only replaceCache removes it.
-			const previous = createMappedModels({
-				models: [{ ...createModel("previous-model"), lastSeenAt: Date.now() }],
-				fastModelIds: ["previous-model"],
+			let catalog = [createCodexModel("kept"), createCodexModel("dropped")];
+			const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+				if (isSideRequest(input)) return new Response("{}", { status: 200 });
+				return new Response(JSON.stringify({ models: catalog }), { status: 200 });
 			});
-			saveModelsCache(agentDir, previous, Date.now(), "key");
-
-			const fetchMock = vi
-				.spyOn(globalThis, "fetch")
-				.mockImplementation(() =>
-					Promise.resolve(
-						new Response(JSON.stringify({ models: [createCodexModel("refreshed", true)] }), { status: 200 }),
-					),
-				);
 			const { pi, commands } = createPiMock();
 
 			try {
 				await providerExtension(pi);
 				const refresh = commands.get("provimux-refresh")!;
 				const notify = vi.fn();
-				const model = { id: "refreshed", provider: "provimux" } as Model<Api>;
-				const ctx = { model, ui: { notify } } as unknown as ExtensionCommandContext;
+				const ctx = {
+					model: { id: "kept", provider: "provimux" },
+					ui: { notify },
+				} as unknown as ExtensionCommandContext;
 
+				// Nothing changed: said so, with no restart.
 				await refresh.handler("", ctx);
+				expect(notify).toHaveBeenLastCalledWith(
+					"Read 2 Provimux models from http://127.0.0.1:8317/v1/models?client_version=pi and saved them for the next start. They are the models in use here, with the same values.",
+					"info",
+				);
 
-				expect(fetchMock).toHaveBeenCalledTimes(4);
-				expect(notify).toHaveBeenCalledWith(expect.stringContaining("Reloaded 1 Provimux models"), "info");
-
-				const diskCache = loadModelsCache(agentDir, "http://127.0.0.1:8317");
-				expect(diskCache?.models.map((model) => model.id)).toEqual(["refreshed"]);
-				// The gateway lists a tier for it, and no providers.dev entry offers one (none is named): no tier.
-				expect(diskCache?.fastModelIds).toEqual([]);
-				const infoMessages = notify.mock.calls
-					.filter(([, level]) => level === "info")
-					.map(([message]) => String(message));
-				expect(infoMessages.some((message) => message.includes("kept from the saved list"))).toBe(false);
+				catalog = [{ ...createCodexModel("kept"), display_name: "Kept, renamed" }, createCodexModel("added")];
+				await refresh.handler("", ctx);
+				expect(notify).toHaveBeenLastCalledWith(
+					[
+						"Read 2 Provimux models from http://127.0.0.1:8317/v1/models?client_version=pi and saved them for the next start. Against the models in use here:",
+						"Added: added.",
+						"Removed: dropped.",
+						"Changed: kept: name kept → Kept, renamed.",
+						RESTART_TO_USE,
+					].join("\n"),
+					"info",
+				);
+				expect(loadModelsCache(agentDir, "http://127.0.0.1:8317")?.models.map((model) => model.id)).toEqual([
+					"kept",
+					"added",
+				]);
+				// One registration with models: the start's.
+				expect(
+					(
+						(pi.registerProvider as ReturnType<typeof vi.fn>).mock.calls as Array<
+							[string, { models?: PiProviderModel[] }]
+						>
+					)
+						.filter(([, config]) => config.models && config.models.length > 0)
+						.map(([, config]) => config.models?.map((m) => m.id)),
+				).toEqual([["kept", "dropped"]]);
 			} finally {
 				fetchMock.mockRestore();
 			}
@@ -1543,10 +1462,7 @@ describe("/provimux-refresh command", () => {
 
 				await refresh.handler("", ctx);
 
-				expect(notify).toHaveBeenCalledWith(
-					expect.stringContaining("Could not reload the Provimux models"),
-					"error",
-				);
+				expect(notify).toHaveBeenCalledWith(expect.stringContaining("Could not read the Provimux models"), "error");
 			} finally {
 				fetchMock.mockRestore();
 			}
@@ -1598,88 +1514,18 @@ describe("/provimux-refresh command", () => {
 				expect(fetchCount).toBe(1);
 				const diskCacheAfterLogin = loadModelsCache(agentDir, "http://127.0.0.1:8317");
 				expect(diskCacheAfterLogin?.models.map((m) => m.id)).toEqual(["gpt-4o"]);
+				// Saved for the next start: the running Pi registers no model (start.ts).
+				expect(
+					(
+						(pi.registerProvider as ReturnType<typeof vi.fn>).mock.calls as Array<
+							[string, { models?: PiProviderModel[] }]
+						>
+					).filter(([, config]) => config.models && config.models.length > 0),
+				).toHaveLength(0);
 
 				// Nothing was kept, so nothing is recovered
 				await vi.advanceTimersByTimeAsync(65_000);
 				expect(fetchCount).toBe(1);
-			} finally {
-				vi.useRealTimers();
-				fetchMock.mockRestore();
-			}
-		});
-	});
-
-	it("restores auto-recovery task when login fails and is cancelled", async () => {
-		vi.useFakeTimers();
-		await withTempAgentDir(async (agentDir) => {
-			writeConfig(agentDir, { baseUrl: "http://127.0.0.1:8317", apiKey: "valid-key" });
-			const cached = createMappedModels({
-				models: [createModel("gemini-3.8-flash-high"), createModel("gpt-4o")],
-			});
-			saveModelsCache(agentDir, cached, Date.now(), "valid-key");
-
-			let fetchCount = 0;
-			const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
-				if (isSideRequest(input)) {
-					return new Response("{}", { status: 200 });
-				}
-				fetchCount += 1;
-				if (fetchCount === 1) {
-					// Startup background refresh fails: recovery is scheduled
-					throw new Error("503 Service Unavailable");
-				}
-				if (fetchCount === 2) {
-					// Login attempt returns 401 unauthorized
-					return new Response(JSON.stringify({ error: "invalid key" }), { status: 401 });
-				}
-				// Auto-recovery refresh recovers gemini
-				return new Response(
-					JSON.stringify({
-						models: [createCodexModel("gemini-3.8-flash-high"), createCodexModel("gpt-4o")],
-					}),
-					{ status: 200 },
-				);
-			});
-			const { pi, emit } = createPiMock();
-
-			try {
-				await providerExtension(pi);
-				await emit("session_start", { reason: "startup" }, { ui: { notify: vi.fn() } });
-				await vi.advanceTimersByTimeAsync(100);
-
-				// Background refresh failed (fetchCount: 1), recovery scheduled
-				expect(fetchCount).toBe(1);
-
-				const registerCalls = (pi.registerProvider as ReturnType<typeof vi.fn>).mock.calls;
-				const registerCall = registerCalls.find(([name, config]) => name === "provimux" && config.oauth?.login);
-				expect(registerCall).toBeDefined();
-				const oauth = registerCall![1].oauth;
-
-				let promptCount = 0;
-				// Login fails on first attempt, then user cancels prompt on second attempt
-				await expect(
-					oauth.login({
-						onPrompt: async ({ message }: { message: string }) => {
-							promptCount += 1;
-							if (promptCount <= 2) {
-								return message.includes("URL") ? "http://127.0.0.1:8317" : "bad-key";
-							}
-							throw new Error("User cancelled login");
-						},
-						onProgress: vi.fn(),
-					}),
-				).rejects.toThrow("User cancelled login");
-
-				expect(fetchCount).toBe(2);
-
-				// Advance past recovery delay (60s)
-				await vi.advanceTimersByTimeAsync(65_000);
-				// The previous recovery was restored and fires successfully!
-				expect(fetchCount).toBe(3);
-
-				const diskCache = loadModelsCache(agentDir, "http://127.0.0.1:8317");
-				const restoredGemini = diskCache?.models.find((m) => m.id === "gemini-3.8-flash-high");
-				expect(restoredGemini?.stale).toBe(false);
 			} finally {
 				vi.useRealTimers();
 				fetchMock.mockRestore();
@@ -1714,86 +1560,6 @@ describe("/provimux-refresh command", () => {
 				// Warning must still be emitted from the cached stale state
 				expect(notify).toHaveBeenCalledWith(expect.stringContaining("gemini-3.8-flash-high"), "warning");
 			} finally {
-				fetchMock.mockRestore();
-			}
-		});
-	});
-
-	it("restores recovery task when login is cancelled while a recovery request is in flight", async () => {
-		vi.useFakeTimers();
-		await withTempAgentDir(async (agentDir) => {
-			writeConfig(agentDir, { baseUrl: "http://127.0.0.1:8317", apiKey: "valid-key" });
-			const cached = createMappedModels({
-				models: [createModel("gemini-3.8-flash-high"), createModel("gpt-4o")],
-			});
-			saveModelsCache(agentDir, cached, Date.now(), "valid-key");
-
-			let fetchCount = 0;
-			let releaseRecovery!: (response: Response) => void;
-			const recoveryPromise = new Promise<Response>((resolve) => {
-				releaseRecovery = resolve;
-			});
-
-			const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
-				if (isSideRequest(input)) {
-					return new Response("{}", { status: 200 });
-				}
-				fetchCount += 1;
-				if (fetchCount === 1) {
-					// The start's background refresh fails: recovery is scheduled
-					throw new Error("503 Service Unavailable");
-				}
-				if (fetchCount === 2) {
-					// Auto-recovery request hangs in flight
-					return recoveryPromise;
-				}
-				// Subsequent recovery after cancellation recovers gemini
-				return new Response(
-					JSON.stringify({
-						models: [createCodexModel("gemini-3.8-flash-high"), createCodexModel("gpt-4o")],
-					}),
-					{ status: 200 },
-				);
-			});
-			const { pi, emit } = createPiMock();
-
-			try {
-				await providerExtension(pi);
-				await emit("session_start", { reason: "startup" }, { ui: { notify: vi.fn() } });
-				await vi.advanceTimersByTimeAsync(100);
-
-				// Fast-forward past first recovery delay (60s) -> fetchCount 2 (recovery request in-flight)
-				await vi.advanceTimersByTimeAsync(65_000);
-				expect(fetchCount).toBe(2);
-
-				const registerCalls = (pi.registerProvider as ReturnType<typeof vi.fn>).mock.calls;
-				const registerCall = registerCalls.find(([name, config]) => name === "provimux" && config.oauth?.login);
-				expect(registerCall).toBeDefined();
-				const oauth = registerCall![1].oauth;
-
-				// User initiates login while recovery is in-flight, but cancels prompt immediately
-				await expect(
-					oauth.login({
-						onPrompt: async () => {
-							throw new Error("Cancelled by user");
-						},
-						onProgress: vi.fn(),
-					}),
-				).rejects.toThrow("Cancelled by user");
-
-				// Release the in-flight request (which aborts or completes with 503)
-				releaseRecovery(new Response("{}", { status: 503 }));
-				await vi.advanceTimersByTimeAsync(100);
-
-				// Advance past restored recovery delay with backoff
-				await vi.advanceTimersByTimeAsync(100_000);
-				expect(fetchCount).toBeGreaterThanOrEqual(3);
-
-				const diskCache = loadModelsCache(agentDir, "http://127.0.0.1:8317");
-				const restoredGemini = diskCache?.models.find((m) => m.id === "gemini-3.8-flash-high");
-				expect(restoredGemini?.stale).toBe(false);
-			} finally {
-				vi.useRealTimers();
 				fetchMock.mockRestore();
 			}
 		});
@@ -1842,88 +1608,6 @@ describe("/provimux-refresh command", () => {
 				).filter(([, config]) => config.apiKey === "secret-to-be-deleted");
 				// Exactly 1 call occurred during startup (the saved list; the background refresh failed)
 				expect(callsWithDeletedKey.length).toBe(1);
-			} finally {
-				vi.useRealTimers();
-				fetchMock.mockRestore();
-			}
-		});
-	});
-
-	it("preserves auto-recovery scheduled during prompt wait when login subsequently fails and is cancelled", async () => {
-		vi.useFakeTimers();
-		await withTempAgentDir(async (agentDir) => {
-			writeConfig(agentDir, { baseUrl: "http://127.0.0.1:8317", apiKey: "valid-key" });
-			const cached = createMappedModels({
-				models: [createModel("gemini-3.8-flash-high"), createModel("gpt-4o")],
-			});
-			saveModelsCache(agentDir, cached, Date.now(), "valid-key");
-
-			let fetchCount = 0;
-			let releaseBackground!: (response: Response) => void;
-			const backgroundPromise = new Promise<Response>((resolve) => {
-				releaseBackground = resolve;
-			});
-
-			const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
-				if (isSideRequest(input)) {
-					return new Response("{}", { status: 200 });
-				}
-				fetchCount += 1;
-				if (fetchCount === 1) {
-					// Startup background refresh is in-flight
-					return backgroundPromise;
-				}
-				if (fetchCount === 2) {
-					// Login attempt fails with 401
-					return new Response(JSON.stringify({ error: "bad key" }), { status: 401 });
-				}
-				// Auto-recovery refresh recovers gemini
-				return new Response(
-					JSON.stringify({
-						models: [createCodexModel("gemini-3.8-flash-high"), createCodexModel("gpt-4o")],
-					}),
-					{ status: 200 },
-				);
-			});
-			const { pi, emit } = createPiMock();
-
-			try {
-				await providerExtension(pi);
-				await emit("session_start", { reason: "startup" }, { ui: { notify: vi.fn() } });
-
-				const registerCalls = (pi.registerProvider as ReturnType<typeof vi.fn>).mock.calls;
-				const registerCall = registerCalls.find(([name, config]) => name === "provimux" && config.oauth?.login);
-				expect(registerCall).toBeDefined();
-				const oauth = registerCall![1].oauth;
-
-				let promptCount = 0;
-				// Start login while background refresh is in flight (no recovery scheduled yet)
-				const loginPromise = oauth.login({
-					onPrompt: async ({ message }: { message: string }) => {
-						promptCount += 1;
-						if (promptCount === 1) {
-							// While waiting at the prompt, the background refresh fails: recovery is scheduled
-							releaseBackground(new Response("{}", { status: 503 }));
-							await vi.advanceTimersByTimeAsync(100);
-							return message.includes("URL") ? "http://127.0.0.1:8317" : "bad-key";
-						}
-						if (promptCount === 2) {
-							return "bad-key";
-						}
-						throw new Error("Login cancelled after failure");
-					},
-					onProgress: vi.fn(),
-				});
-
-				await expect(loginPromise).rejects.toThrow("Login cancelled after failure");
-
-				// Advance past recovery delay (60s)
-				await vi.advanceTimersByTimeAsync(65_000);
-				expect(fetchCount).toBe(3);
-
-				const diskCache = loadModelsCache(agentDir, "http://127.0.0.1:8317");
-				const restoredGemini = diskCache?.models.find((m) => m.id === "gemini-3.8-flash-high");
-				expect(restoredGemini?.stale).toBe(false);
 			} finally {
 				vi.useRealTimers();
 				fetchMock.mockRestore();

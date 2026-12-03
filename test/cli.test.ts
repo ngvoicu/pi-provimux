@@ -167,6 +167,8 @@ let plainList = false;
 let requests: SentRequest[] = [];
 /** Holds the first credential-list request after the session started until the condition on the run's events holds. */
 let holdAccounts: { taken?: boolean; until: (events: Observed[]) => boolean } | undefined;
+/** Every read of the gateway's model list (either form), in order. */
+let listReads: string[] = [];
 let run: { events: string; released: string } | undefined;
 
 interface Observed {
@@ -317,6 +319,7 @@ async function answerAccounts(req: IncomingMessage, res: ServerResponse, url: UR
 async function serve(req: IncomingMessage, res: ServerResponse) {
 	const url = new URL(req.url ?? "/", "http://fixture");
 	if (url.pathname === "/v1/models") {
+		listReads.push(url.search);
 		if (url.searchParams.get("include") === "entries") return answerAccounts(req, res, url);
 		res.writeHead(200, { "content-type": "application/json" });
 		res.end(JSON.stringify(modelsBody(url)));
@@ -480,6 +483,7 @@ beforeEach(() => {
 	);
 	models = MODELS.map((m) => ({ ...m, levels: [...m.levels] }));
 	requests = [];
+	listReads = [];
 	atA = [];
 	holdAccounts = undefined;
 	sessionRoute = undefined;
@@ -665,24 +669,21 @@ describe("pi's CLI with this extension, against a fixture proxy", { timeout: 120
 		expect(result.requests.map((r) => r.model)).toEqual(["nemotron-3-5-super"]);
 	});
 
-	it("/reload while the old session's lookup is out: its late answer is dropped, the new session goes on", async () => {
-		// The first session's list is answered once the replacement session has started; /observe-hold keeps that
-		// session going until then, and the second prompt follows.
-		holdAccounts = { until: (events) => events.filter((e) => e.event === "start").length >= 2 };
-		const result = await pi(
-			["-p", "--no-session", "--model", CLAUDE, "first", "/observe-reload", "/observe-hold", "second"],
-			{ askRoutes: true },
-		);
+	it("/reload: the start's models and values registered again as they were, with no read of the list; the routes told again from the start's list", async () => {
+		const result = await pi(["-p", "--no-session", "--model", CLAUDE, "first", "/observe-reload", "second"], {
+			askRoutes: true,
+		});
 		expect(result.code, said(result)).toBe(0);
 		expect(result.stderr).not.toContain(STALE);
-		expect(result.events.filter((e) => e.event === "held").map((e) => e.payload)).toEqual([true]);
 		expect(result.requests.map((r) => r.path)).toEqual(["/v1/messages", "/v1/messages"]);
 		expect(result.events.filter((e) => e.event === "start").map((e) => e.payload.reason)).toEqual([
 			"startup",
 			"reload",
 		]);
-		// The replacement session's own lookup was answered and told.
-		expect(result.events.filter((e) => e.event === "routes")).toHaveLength(1);
+		// The start's two reads only (the catalog and the list with its accounts): /reload reads nothing.
+		expect(listReads).toHaveLength(2);
+		// Each session asked for the routes, and was told them.
+		expect(result.events.filter((e) => e.event === "routes")).toHaveLength(2);
 	});
 
 	it("--model with a literal id ending in :high selects that model, sends it, exit 0", async () => {
@@ -975,7 +976,8 @@ describe("the provider id, in pi's CLI", { timeout: 300_000 }, () => {
 		});
 		expect(login.code, said(login)).toBe(0);
 		expect(login.events.filter((e) => e.event === "login").map((e) => e.payload)).toEqual(["oauth"]);
-		expect(picker(login), said(login)).toEqual([all("provimux")]);
+		// Saved for the next start: the running Pi registers no model (start.ts).
+		expect(picker(login), said(login)).toEqual([[]]);
 
 		const config = JSON.parse(readFileSync(CONFIG(), "utf8"));
 		expect(config).toMatchObject({

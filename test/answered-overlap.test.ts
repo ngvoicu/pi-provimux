@@ -34,6 +34,7 @@ import providerExtension from "../extensions/index.ts";
 import { MODELS_CACHE_FILE_NAME, resolveMappedModels } from "../extensions/lib.ts";
 import { dataCachePath } from "../extensions/providers-dev.ts";
 import type { Account } from "../extensions/sources.ts";
+import { resetStartRecords } from "../extensions/start.ts";
 import { ANSWERED_EVENT, REQUEST_EVENT, UPSTREAMS_EVENT } from "../extensions/upstreams.ts";
 import { exampleDataset, providersDevAnswer, withEntry as withExampleEntry } from "./providers-dev-fixture.ts";
 import { marker as accountMarker, served } from "./provimux-fixture.ts";
@@ -450,7 +451,9 @@ interface Harness {
 	/** Quits the session. */
 	dispose: () => Promise<void>;
 	/** The models cache on disk. */
-	cache: () => { fetchedAt: number; listsCredentials?: boolean };
+	cache: () => { fetchedAt: number; listsCredentials?: boolean; models?: Array<{ id: string }> };
+	/** The folder of this Pi's agent folder and project: a restart (`restartOf`) starts there again. */
+	root: string;
 }
 
 const savedEnv = new Map<string, string | undefined>();
@@ -505,6 +508,8 @@ interface StartOptions {
 	sentTier?: string;
 	/** provimux.json names no connection: Pi starts unconfigured and the connection comes from a fresh /login. */
 	freshLogin?: boolean;
+	/** A new Pi process in the folder of an earlier one (`Harness.root`): what that one saved is there. */
+	restartOf?: string;
 }
 
 /** A UI for the session: the footer's "answered" status is recorded, everything else does nothing. */
@@ -522,8 +527,10 @@ function recordingUi(statuses: Array<string | undefined>) {
 
 async function startPi(options: StartOptions = {}): Promise<Harness> {
 	const ask = options.ask ?? true;
-	const root = mkdtempSync(join(tmpdir(), "pi-provimux-overlap-"));
-	tempDirs.push(root);
+	const root = options.restartOf ?? mkdtempSync(join(tmpdir(), "pi-provimux-overlap-"));
+	if (!options.restartOf) tempDirs.push(root);
+	// Another process, as far as the extension knows (start.ts).
+	if (options.restartOf) resetStartRecords();
 	const agentDir = join(root, "agent");
 	const cwd = join(root, "project");
 	mkdirSync(agentDir, { recursive: true });
@@ -695,7 +702,8 @@ async function startPi(options: StartOptions = {}): Promise<Harness> {
 			prompt: async ({ message }: { message: string }) => (message.includes("URL") ? baseUrl : "sk-fixture"),
 		} as never);
 	if (ask) await until("the routes", () => routesTold);
-	else await until("the models", () => !!session.modelRuntime.getModel(PROVIDER, CLAUDE));
+	// A fresh /login registers nothing in the running Pi: its list is for the next start (start.ts).
+	else if (!options.freshLogin) await until("the models", () => !!session.modelRuntime.getModel(PROVIDER, CLAUDE));
 	const model = (id: string) => {
 		const found = session.modelRuntime.getModel(PROVIDER, id);
 		if (!found) throw new Error(`no model ${id}`);
@@ -727,6 +735,7 @@ async function startPi(options: StartOptions = {}): Promise<Harness> {
 			return quit;
 		},
 		cache: () => JSON.parse(readFileSync(join(agentDir, MODELS_CACHE_FILE_NAME), "utf8")),
+		root,
 	};
 }
 
@@ -744,7 +753,6 @@ const CLAUDE_LOGIN = named_("claude-subscription/claude-opus-5-5", true);
 const CLAUDE_KEY = named_("anthropic/claude-opus-5-5", false);
 const CODEX_LOGIN = named_("openai-codex/gpt-6.1-sol", true);
 const OPENAI_KEY = named_("openai/gpt-6.1-sol", false);
-const DEVIN_LOGIN = named_("devin/gpt-6.1-sol", true);
 
 /** Sends one request with the session's callbacks, as an extension's own call does; resolves with its end. */
 async function send(pi: Harness, model: Model<Api>, marker: string, extra: Partial<SimpleStreamOptions> = {}) {
@@ -1273,9 +1281,9 @@ describe("the footer only ever shows the route that produced the answer the user
 
 	describe("only a credential lookup that answered changes what is known", () => {
 		/**
-		 * pi starts on a cache that lists credentials; its background refresh's credential lookup is held. `early`: an
-		 * unnamed turn while it is held. Then the lookup answers `then` (a status, or the list as `listing` is), and an
-		 * unnamed turn follows.
+		 * pi starts on a cache that lists credentials; the start's credential lookup is held past the start's wait, so the
+		 * saved list is registered. `early`: an unnamed turn while it is held. Then the lookup answers `then` (a status, or
+		 * the list as `listing` is), saved for the next start, and an unnamed turn follows: this window is as it started.
 		 */
 		async function refresh(then: number | "plain" | "listed", early: boolean) {
 			let release = () => {};
@@ -1330,11 +1338,11 @@ describe("the footer only ever shows the route that produced the answer the user
 			});
 		});
 
-		it("the lookup answers from a proxy that is plain now: cleared, nothing", async () => {
+		it("the lookup answers late from a proxy that is plain now: cleared on disk for the next start; this window stays as it started", async () => {
 			expect(await refresh("plain", true)).toEqual({
 				seeded: true,
 				kept: null,
-				shown: ["answered: unknown", undefined],
+				shown: ["answered: unknown", "answered: unknown"],
 			});
 		});
 	});
@@ -1418,8 +1426,12 @@ describe("the footer only ever shows the route that produced the answer the user
 	it("another extension returns a shallow copy of the message at its end: still named", async () => {
 		const pi = await startPi({ copier: true, transport: "sse" });
 		try {
-			await turn(pi, CLAUDE, "copied", { headers: devinLogin() });
-			expect(pi.reports).toEqual([report(CLAUDE, [DEVIN_LOGIN])]);
+			await turn(pi, CLAUDE, "copied", { headers: login("claude") });
+			expect(pi.reports).toEqual([report(CLAUDE, [CLAUDE_LOGIN])]);
+			// An entry the start's list does not name for the model (devin/gpt-6.1-sol): told as none, its values not the
+			// start's (start.ts); the footer still says what answered.
+			await turn(pi, CLAUDE, "copieddevin", { headers: devinLogin() });
+			expect(pi.reports.at(-1)).toEqual(report(CLAUDE, []));
 			expect(footer(pi)).toBe("answered: Devin sub");
 			await turn(pi, GPT, "copiedgpt", { headers: openRouterKey() });
 			expect(footer(pi)).toBe("answered: OpenRouter api");
@@ -1428,7 +1440,7 @@ describe("the footer only ever shows the route that produced the answer the user
 		}
 	});
 
-	it("a model no answer named has no values; its first answer's entry brings them, by one read of the list", async () => {
+	it("a model no answer named has no values; its first answer brings no read and changes nothing in the running Pi; the next start has them", async () => {
 		// The accounts name nothing yet: every value of the model is unknown.
 		listing = {
 			claude: [{ provider: "claude", kind: "oauth", priority: 0 }],
@@ -1440,12 +1452,25 @@ describe("the footer only ever shows the route that produced the answer the user
 			expect(pi.model(CLAUDE)).toMatchObject({ maxTokens: 0, compat: { supportsMaxOutputTokens: false } });
 			// The server records the answer: its list now names the entry, and the answer names it.
 			listing = DEFAULT_LISTING;
+			const before = listHits;
 			await turn(pi, CLAUDE, "firstanswer", { headers: login("claude") });
-			// providers.dev's values for claude-subscription/claude-opus-5-5 (the fixture's acme/acme-large).
-			await until("the model registered again", () => pi.model(CLAUDE).contextWindow === 400_000);
-			expect(pi.model(CLAUDE)).toMatchObject({ maxTokens: 64_000, cost: { input: 2, output: 10 } });
+			await pause(300);
+			// No read of the list, and the model as the start registered it (start.ts).
+			expect(listHits).toBe(before);
+			expect(pi.model(CLAUDE)).toMatchObject({ contextWindow: 0, maxTokens: 0, cost: { input: 0 } });
 		} finally {
 			await pi.dispose();
+		}
+		// The next start: providers.dev's values for claude-subscription/claude-opus-5-5 (the fixture's acme/acme-large).
+		const next = await startPi({ ask: false, transport: "sse", restartOf: pi.root });
+		try {
+			expect(next.model(CLAUDE)).toMatchObject({
+				contextWindow: 400_000,
+				maxTokens: 64_000,
+				cost: { input: 2, output: 10 },
+			});
+		} finally {
+			await next.dispose();
 		}
 	});
 
@@ -1520,7 +1545,7 @@ describe("the footer only ever shows the route that produced the answer the user
 
 	// The review's replay: an alias no answer named yet first answers as an entry another model (GPT) already named.
 	// The list is read once more for it, and it is registered again with that entry's values.
-	it("an alias whose first answer names an entry another model already named gets that entry's values", async () => {
+	it("an alias whose first answer names an entry another model already named: settled at that entry's price, registered with its values at the next start", async () => {
 		listing = { claude: [{ provider: "codex", kind: "oauth", priority: 0 }], codex: DEFAULT_LISTING.codex };
 		const pi = await startPi({ ask: false, transport: "sse" });
 		try {
@@ -1531,14 +1556,21 @@ describe("the footer only ever shows the route that produced the answer the user
 			};
 			const before = listHits;
 			await turn(pi, CLAUDE, "alias", { headers: login("codex") });
-			// Its first answer: at the named entry's price already ($2 in, $10 out: 3 and 1 tokens).
+			// Its first answer: at the named entry's price, from what was held at the start ($2 in, $10 out: 3 and 1 tokens).
 			const first = pi.session.messages.at(-1) as { usage: { cost: { total: number } } };
 			expect(first.usage.cost.total).toBeCloseTo((3 * 2 + 1 * 10) / 1e6, 12);
-			await until("the model registered again", () => pi.model(CLAUDE).contextWindow === 400_000);
-			expect(listHits - before).toBeGreaterThanOrEqual(1);
-			expect(pi.model(CLAUDE).cost).toMatchObject({ input: 2, output: 10 });
+			await pause(300);
+			expect(listHits).toBe(before);
+			expect(pi.model(CLAUDE)).toMatchObject({ contextWindow: 0, cost: { input: 0 } });
 		} finally {
 			await pi.dispose();
+		}
+		const next = await startPi({ ask: false, transport: "sse", restartOf: pi.root });
+		try {
+			expect(next.model(CLAUDE).contextWindow).toBe(400_000);
+			expect(next.model(CLAUDE).cost).toMatchObject({ input: 2, output: 10 });
+		} finally {
+			await next.dispose();
 		}
 	});
 
@@ -1556,11 +1588,10 @@ describe("the footer only ever shows the route that produced the answer the user
 				shown.push(footer(pi));
 				await turn(pi, CLAUDE, "third", { headers: {} });
 				shown.push(footer(pi));
-				// The startup list, and the one read the answer naming an entry the list names for no account brought
-				// (devin/gpt-6.1-sol): nobody asked for the routes.
-				await until("the read the answer brought", () => listHits === 2);
-				await pause(50);
-				expect(listHits).toBe(2);
+				// The startup list only: an answer naming an entry the list names for no account (devin/gpt-6.1-sol)
+				// brings no read in a running Pi (start.ts), and nobody asked for the routes.
+				await pause(300);
+				expect(listHits).toBe(1);
 				expect(pi.reports).toEqual([]);
 				expect(shown).toEqual(["answered: unknown", "answered: Devin sub", "answered: unknown"]);
 			} finally {
@@ -1779,21 +1810,24 @@ describe("each answer settled from what its request sent and the data held", { t
 });
 
 describe("a fresh /login loads as the configured start does", { timeout: 20_000 }, () => {
-	it("an alias's first answer as another model's entry brings that entry's values, after a fresh /login", async () => {
+	it("a fresh /login saves the list and registers nothing; the next start registers it, with the values of the entries its answers named", async () => {
 		listing = { claude: [{ provider: "claude", kind: "oauth", priority: 0 }], codex: DEFAULT_LISTING.codex };
 		const pi = await startPi({ ask: false, transport: "sse", freshLogin: true });
 		try {
-			listing = {
-				...listing,
-				claude: [{ provider: "codex", kind: "oauth", priority: 0, ...named("openai-codex/gpt-6.1-sol") }],
-			};
-			await turn(pi, CLAUDE, "freshalias", {
-				headers: { ...login("codex"), "X-Provimux-Account": accountMarker(`${CLAUDE}#0/codex/oauth`) },
-			});
-			await until("the entry's values", () => pi.model(CLAUDE).contextWindow === 400_000);
-			expect(pi.model(CLAUDE).contextWindow).toBe(400_000);
+			expect(pi.session.modelRuntime.getModel(PROVIDER, CLAUDE)).toBeUndefined();
+			expect(pi.cache().models?.map((model) => model.id)).toContain(CLAUDE);
 		} finally {
 			await pi.dispose();
+		}
+		listing = {
+			...listing,
+			claude: [{ provider: "codex", kind: "oauth", priority: 0, ...named("openai-codex/gpt-6.1-sol") }],
+		};
+		const next = await startPi({ ask: false, transport: "sse", restartOf: pi.root });
+		try {
+			expect(next.model(CLAUDE).contextWindow).toBe(400_000);
+		} finally {
+			await next.dispose();
 		}
 	});
 });

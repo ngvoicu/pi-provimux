@@ -84,8 +84,13 @@ export class FastModeController {
 
 	/** The tier the preference names, where the model offers it; else none is sent. */
 	getServiceTierFor(modelId: string): FastServiceTier | undefined {
-		if (!this.isEnabled()) return undefined;
-		const tier: FastServiceTier = this.preference === "ultrafast" ? "ultrafast" : "priority";
+		return this.serviceTierUnder(modelId, this.preference);
+	}
+
+	/** The tier a preference would send to the model: what a start with it sends (`/fast` saves one for the next). */
+	serviceTierUnder(modelId: string, preference: FastPreference): FastServiceTier | undefined {
+		if (preference === false) return undefined;
+		const tier: FastServiceTier = preference === "ultrafast" ? "ultrafast" : "priority";
 		return this.tiersByModel.get(modelId.trim())?.includes(tier) ? tier : undefined;
 	}
 }

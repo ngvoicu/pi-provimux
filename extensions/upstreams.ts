@@ -801,7 +801,10 @@ export class UpstreamsAnnouncer {
 		const entry = statedEntry(stated);
 		if (entry === undefined && !(account && this.gateway?.namesEntries === true)) return undefined;
 		if (entry) this.gateway?.noteAnswer(entry, modelId, account);
-		return { entry: entry ?? null, ...(account ? { account } : {}) };
+		// Once the start's list is fixed (start.ts), an entry it does not name for this model and account is told as none:
+		// its values are not the start's, so nobody pays anything on them in this Pi.
+		const told = entry && this.gateway?.isFixed() && !this.gateway.names(entry, modelId, account) ? null : entry;
+		return { entry: told ?? null, ...(account ? { account } : {}) };
 	}
 
 	/** The session shut down: what it asked for is dropped, the lookup in flight aborted. */

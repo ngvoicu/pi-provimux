@@ -408,7 +408,7 @@ describe("S1: only where the gateway adds a cache lifetime", () => {
 			expect(pi.model().promptCache).toBeUndefined();
 		});
 
-	it("a login and a key tied at one priority: nothing until the login has answered; that first answer is not warmed", async () => {
+	it("a login and a key tied at one priority: nothing declared, also once the login has answered (a running Pi's models never change); that answer is not warmed", async () => {
 		const { l, k } = rowsOf();
 		rows = [l, { ...k, priority: 9 }];
 		const pi = await open("streaming", false);
@@ -419,7 +419,7 @@ describe("S1: only where the gateway adds a cache lifetime", () => {
 			sent = await pi.warmAll(() => ({ row: l, report: "read" }));
 		});
 		expect(sent).toBe(0);
-		expect(pi.model().promptCache).toEqual({ short: 3600, long: 3600 });
+		expect(pi.model().promptCache).toBeUndefined();
 	});
 });
 
@@ -491,7 +491,7 @@ describe("the first review's six cases still end with no paid refresh beyond the
 		expect(refreshes().filter((post) => post.report !== "read")).toHaveLength(1);
 	});
 
-	it("2. a stale 5-minute report: the reloaded list adds the hour, the next write has no split: the current row decides, one refresh", async () => {
+	it("2. a stale 5-minute report, then a list read that adds the hour: saved for the next start; the running Pi declares nothing and sends no refresh", async () => {
 		const { l } = rowsOf();
 		rows = [{ ...l, adds: {} }];
 		const pi = await open("streaming", false);
@@ -499,18 +499,16 @@ describe("the first review's six cases still end with no paid refresh beyond the
 		expect(pi.model().promptCache).toBeUndefined();
 		rows = [l];
 		await pi.refreshList();
-		expect(pi.model().promptCache).toEqual({ short: 3600, long: 3600 });
+		expect(pi.model().promptCache).toBeUndefined();
 		let sent = -1;
-		let ttl = 0;
 		await pi.turn({ row: l, report: "untold" }, async () => {
-			ttl = pi.warmer().run.ttlMs;
+			expect(pi.warmer().run).toBeUndefined();
 			sent = await pi.warmAll(() => ({ row: l, report: "read" }));
 		});
-		expect(ttl).toBe(3_600_000);
-		expect(sent).toBe(1);
+		expect(sent).toBe(0);
 	});
 
-	it("3. a list reload between turn_start and the request's dispatch: the value as sent counts: none", async () => {
+	it("3. a list read between turn_start and the request's dispatch changes nothing: the start's row and the request's timing agree, the one refresh at 3,240 s", async () => {
 		const { l, k } = rowsOf();
 		rows = [l, k];
 		const pi = await open();
@@ -521,12 +519,15 @@ describe("the first review's six cases still end with no paid refresh beyond the
 			rows = [l, k];
 		};
 		let sent = -1;
+		let dueAt = 0;
 		await pi.turn({ row: l, report: "hour" }, async () => {
-			// The key tried first now: nothing declared, so Pi timed the request on nothing.
-			expect(pi.warmer().run).toBeUndefined();
+			// The list read says the key is tried first now; the running Pi keeps the start's list and declaration.
+			const run = pi.warmer().run;
+			dueAt = run.nextWarmAt - run.startedAt;
 			sent = await pi.warmAll(() => ({ row: l, report: "read" }));
 		});
-		expect(sent).toBe(0);
+		expect(dueAt).toBe(3_240_000);
+		expect(sent).toBe(1);
 	});
 
 	it("4. overlapping streams: a held key answer, a side request reporting the hour: none", async () => {
@@ -552,7 +553,7 @@ describe("the first review's six cases still end with no paid refresh beyond the
 		expect(sent).toBe(0);
 	});
 
-	it("5. a listed account answers without naming an entry: none, and nothing declared", async () => {
+	it("5. a listed account answers without naming an entry: none sent; the declaration stays the start's", async () => {
 		const { l } = rowsOf();
 		rows = [l];
 		const pi = await open();
@@ -561,7 +562,7 @@ describe("the first review's six cases still end with no paid refresh beyond the
 			sent = await pi.warmAll(() => ({ row: l, report: "read" }));
 		});
 		expect(sent).toBe(0);
-		expect(pi.model().promptCache).toBeUndefined();
+		expect(pi.model().promptCache).toEqual({ short: 3600, long: 3600 });
 	});
 
 	it("6. a failed response from an unlisted account after streamed usage: no warming for it", async () => {

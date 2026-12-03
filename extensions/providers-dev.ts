@@ -43,7 +43,7 @@ export interface Held {
 	generatedAt?: string;
 }
 
-interface DataFile {
+export interface DataFile {
 	schema: number;
 	/** /api/v1/meta, as last read. */
 	meta?: Held;
@@ -268,7 +268,20 @@ function keep(file: DataFile, url: string, answer: Held, complete: string | unde
 
 /** What is held on disk for these refs, with no request: the offline read, and the reprice of a saved list. */
 export function readHeldDataset(agentDir: string | undefined, refs: Iterable<string>): HeldDataset {
-	return datasetOf(readDataFile(dataCachePath(agentDir)), [...new Set(refs)].sort());
+	return heldDatasetOf(readHeldAnswers(agentDir), refs);
+}
+
+/**
+ * Every answer held on disk now, whole: what a Pi process reads providers.dev's values from for as long as it runs
+ * (start.ts), whatever another window or `/provimux-refresh` writes to the file later.
+ */
+export function readHeldAnswers(agentDir: string | undefined): DataFile {
+	return readDataFile(dataCachePath(agentDir));
+}
+
+/** The answers of some held answers for these refs, as `readHeldDataset` reads the file. */
+export function heldDatasetOf(file: DataFile, refs: Iterable<string>): HeldDataset {
+	return datasetOf(file, [...new Set(refs)].sort());
 }
 
 /**

@@ -1,8 +1,8 @@
 # Changelog
 
 To update an installed pi-provimux to any version below: `pi update --extension npm:pi-provimux` (or
-`pi update --extension git:github.com/ngvoicu/pi-provimux` for a Git install), then `/reload` in each Pi that is open,
-or start Pi again. A bare `pi update` updates Pi itself, not this extension.
+`pi update --extension git:github.com/ngvoicu/pi-provimux` for a Git install), then restart each Pi that is open (quit
+it and start it again; `/reload` is not enough). A bare `pi update` updates Pi itself, not this extension.
 
 ## 105.0.17
 

@@ -1583,6 +1583,40 @@ export class OfflineNoCacheError extends Error {
 	}
 }
 
+/** A saved list holds each model's price with and without each service tier: any Fast mode reads it. */
+function savedListMatches(cache: ModelsCacheFile, claudeMessages: ClaudeMessagesMode | undefined): boolean {
+	return claudeMessagesMode(cache.claudeMessages) === (claudeMessages ?? "off") && cache.formats === MODEL_FORMATS;
+}
+
+/** A saved list is priced at the instant it is used, from providers.dev's answers held (R4), for the mode in use. */
+function pricedSavedList(
+	agentDir: string,
+	cache: ModelsCacheFile,
+	fastMode: FastPreference | undefined,
+): ModelsCacheFile {
+	const routed = cache.models.flatMap((model) => (model.route ? namedEntries(model.route) : []));
+	const now = new Date().toISOString();
+	const held = readHeldDataset(agentDir, routed);
+	// The effort is never the saved one (a list of 105.0.15 holds models.dev's default): from the answers held.
+	const repriced = withPublishedEffort(routed.length > 0 ? repriceAt(cache, held, now) : cache, held, now);
+	return fastMode === undefined ? repriced : applyFastMode(repriced, fastMode);
+}
+
+/**
+ * The saved list for this address and key, priced now for the mode in use, with no request; null where none is saved,
+ * or (unless `anyMode`, as offline) the one saved is of another Claude Messages mode or another set of formats.
+ */
+export function resolveSavedModels(
+	agentDir: string,
+	baseUrlInput: string,
+	apiKey: string,
+	options: { fastMode?: FastPreference; claudeMessages?: ClaudeMessagesMode; anyMode?: boolean } = {},
+): ModelsCacheFile | null {
+	const saved = loadModelsCache(agentDir, baseUrlInput, apiKey);
+	if (!saved || !(options.anyMode || savedListMatches(saved, options.claudeMessages))) return null;
+	return pricedSavedList(agentDir, saved, options.fastMode);
+}
+
 /**
  * Load mapped models from the matching cache, or fetch remotely and update the cache. Only a list saved for this
  * address and key is read. A forced refresh bypasses the cache read but still retains models missing from the fresh
@@ -1607,18 +1641,8 @@ export async function resolveMappedModels(
 		offline?: boolean;
 	} = {},
 ): Promise<ResolvedModelsResult> {
-	// A saved list holds each model's price with and without each service tier: any Fast mode reads it.
-	const cacheMatches = (cache: ModelsCacheFile): boolean =>
-		claudeMessagesMode(cache.claudeMessages) === (options.claudeMessages ?? "off") && cache.formats === MODEL_FORMATS;
-	// A saved list is priced at the instant it is used, from providers.dev's answers held (R4), for the mode in use.
-	const priced = (cache: ModelsCacheFile): ModelsCacheFile => {
-		const routed = cache.models.flatMap((model) => (model.route ? namedEntries(model.route) : []));
-		const now = new Date().toISOString();
-		const held = readHeldDataset(agentDir, routed);
-		// The effort is never the saved one (a list of 105.0.15 holds models.dev's default): from the answers held.
-		const repriced = withPublishedEffort(routed.length > 0 ? repriceAt(cache, held, now) : cache, held, now);
-		return options.fastMode === undefined ? repriced : applyFastMode(repriced, options.fastMode);
-	};
+	const cacheMatches = (cache: ModelsCacheFile) => savedListMatches(cache, options.claudeMessages);
+	const priced = (cache: ModelsCacheFile) => pricedSavedList(agentDir, cache, options.fastMode);
 
 	const existingCache = loadModelsCache(agentDir, baseUrlInput, apiKey);
 	if (options.offline) {
