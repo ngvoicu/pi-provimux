@@ -98,8 +98,8 @@ describe("the model list", () => {
 				priority: 5,
 				account: "a.aaaaaaaaaaaaaaaaaaaa",
 				expected: OPENROUTER,
+				// Its adds holds x: 1, which is not read: not stated in a form read whole (no addsStated).
 				adds: { "cache.retention": "1h" },
-				addsStated: true,
 			},
 		]);
 		expect([...entriesNamed(sources)].sort()).toEqual([LOGIN_ENTRY, OPENROUTER]);

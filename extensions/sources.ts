@@ -32,8 +32,10 @@ export interface Account {
 	 */
 	adds?: Record<string, string> | null;
 	/**
-	 * true: the gateway stated `adds` on this account's row, as an object (`{}` included) or null. Absent: it did not
-	 * (no `adds`, as from Provimux before 8.1.8-pmx.4, or one that is neither), so `adds` absent says nothing.
+	 * true: the gateway stated `adds` on this account's row and every part of it was read: null, or an object (`{}`
+	 * included) whose every value is a string. Absent: it did not (no `adds`, as from Provimux before 8.1.8-pmx.4), or
+	 * not in a form read whole (a number, an array, an object with a value that is not a string, which is left out of
+	 * `adds`), so `adds` here does not say all the gateway adds.
 	 */
 	addsStated?: true;
 }
@@ -65,6 +67,17 @@ function statedAdds(value: unknown): Record<string, string> | null | undefined {
 	return Object.keys(adds).length > 0 ? adds : undefined;
 }
 
+/**
+ * Whether a row's `adds` was stated in a form read whole: null, or an object whose every value is a string. A row with
+ * no `adds`, or one with anything that is not read (a value that is not a string, an array, a number), is not.
+ */
+function addsReadWhole(account: Record<string, unknown>): boolean {
+	if (!Object.hasOwn(account, "adds")) return false;
+	const value = account.adds;
+	if (value === null) return true;
+	return isRecord(value) && Object.values(value).every((setting) => typeof setting === "string");
+}
+
 /** The `accounts` of a model list entry; what is not a credential is left out. */
 export function parseAccounts(value: unknown): Account[] {
 	const accounts: Account[] = [];
@@ -81,9 +94,7 @@ export function parseAccounts(value: unknown): Account[] {
 			...(answered.length > 0 ? { answered } : {}),
 			...(typeof account.expected === "string" && account.expected ? { expected: account.expected } : {}),
 			...(adds !== undefined ? { adds } : {}),
-			...(Object.hasOwn(account, "adds") && (account.adds === null || isRecord(account.adds))
-				? { addsStated: true as const }
-				: {}),
+			...(addsReadWhole(account) ? { addsStated: true as const } : {}),
 		});
 	}
 	return accounts;

@@ -18,7 +18,8 @@
  *   account listed, in order, with what contract 2 states for it: `priority` (absent: none given), `answered`,
  *   `expected` (null) and `adds` ({}: it adds nothing; null: what it adds is unknown, and so is the cache lifetime a
  *   request there gets: a reader times and prices no cache on it), and `addsStated`: whether the gateway stated `adds`
- *   for the account (false: its row has none, and `adds` {} then says nothing of what it adds).
+ *   for the account in a form read whole (false: its row has none, or one with a part not read, and `adds` then does
+ *   not say all it adds).
  * - `model-upstreams:answered`: `{ provider, model, upstreams }`, once per answer, while the request is out: the entry
  *   the answer named. Over HTTP and SSE only the response headers count; over the Codex WebSocket, which has no headers
  *   per turn, only the fields the gateway puts on response.created. An answer that names no entry, from a gateway that
@@ -98,9 +99,11 @@ export interface AccountRow {
 	 */
 	adds: Record<string, string> | null;
 	/**
-	 * Whether the gateway stated `adds` for this account (since 105.0.16): true where its row carries `adds` (`{}`, an
-	 * object or null); false where it carries none (Provimux before 8.1.8-pmx.4), so `adds` {} here says nothing of
-	 * what it adds. `adds` itself is as before, for a reader that does not read this.
+	 * Whether the gateway stated `adds` for this account in a form read whole (since 105.0.16): true only where its row
+	 * carries `adds` as null or as an object whose every value is a string (`{}` included); false where it carries
+	 * none (Provimux before 8.1.8-pmx.4) or anything with a part not read (`{"cache.retention": 42}`, an array value,
+	 * a number), so `adds` here does not say all it adds. `adds` itself is as before, for a reader that does not read
+	 * this.
 	 */
 	addsStated: boolean;
 }

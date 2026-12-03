@@ -919,9 +919,11 @@ each entry up on providers.dev. [pi-cache-keeper](https://github.com/ngvoicu/pi-
   to a request on that account, by providers.dev control id, such as `{ "cache.retention": "1h" }` on a Claude login
   (`{}`: nothing; `null`: unknown, as Provimux says where a payload rule it is configured with can reach the
   request's cache fields: the lifetime a request there gets is unknown, so a reader times and prices no cache on it).
-  `addsStated` says whether the server stated `adds` for the account at all: `true` where its row carries `adds`
-  (`{}`, an object or `null`), `false` where it carries none (Provimux before 8.1.8-pmx.4), so that `adds: {}` there
-  says nothing of what it adds; `adds` itself is given as before, for a reader that does not read `addsStated`.
+  `addsStated` says whether the server stated `adds` for the account in a form read whole: `true` only where its row
+  carries `adds` as `null` or as an object whose every value is a string (`{}` included); `false` where it carries
+  none (Provimux before 8.1.8-pmx.4) or one with anything not read (`{"cache.retention": 42}`, an array, a number),
+  so that `adds` there does not say all the server adds; `adds` itself is given as before, for a reader that does not
+  read `addsStated`.
   A server that lists no accounts gives no `accounts`. They are told as given, with no value worked out
   from them: a reader takes the entries an account names (its `answered`, else its `expected`) and reads them on
   providers.dev, and `adds` gives the cache lifetime a request carries before its first answer.

@@ -116,6 +116,41 @@ describe("addsStated, per account, beside adds", () => {
 		]);
 	});
 
+	it("an object with a part not read is not stated: a value that is not a string, an array value; adds keeps what was read", () => {
+		const shown = rows([
+			{ ...base, adds: { "cache.retention": 42 } },
+			{ ...base, adds: { "cache.retention": ["1h"] } },
+			{ ...base, adds: { "cache.retention": "1h", other: 17 } },
+			{ ...base, adds: { "cache.retention": null } },
+			{ ...base, adds: { "cache.retention": { value: "1h" } } },
+			{ ...base, adds: 42 },
+			{ ...base, adds: false },
+			{ ...base, adds: [] },
+		]).map(({ adds, addsStated }) => ({ adds, addsStated }));
+		expect(shown).toEqual([
+			{ adds: {}, addsStated: false },
+			{ adds: {}, addsStated: false },
+			{ adds: { "cache.retention": "1h" }, addsStated: false },
+			{ adds: {}, addsStated: false },
+			{ adds: {}, addsStated: false },
+			{ adds: {}, addsStated: false },
+			{ adds: {}, addsStated: false },
+			{ adds: {}, addsStated: false },
+		]);
+	});
+
+	it("a well-formed map, every value a string, is stated, whatever its controls", () => {
+		expect(
+			rows([
+				{ ...base, adds: { "cache.retention": "1h", service_tier: "priority" } },
+				{ ...base, adds: { "cache.retention": "5m" } },
+			]).map(({ adds, addsStated }) => ({ adds, addsStated })),
+		).toEqual([
+			{ adds: { "cache.retention": "1h", service_tier: "priority" }, addsStated: true },
+			{ adds: { "cache.retention": "5m" }, addsStated: true },
+		]);
+	});
+
 	it("two logins at the top that both state {}: both stated; one of them silent: that one not", () => {
 		const pool = (second: Record<string, unknown>) =>
 			rows([

@@ -27,9 +27,10 @@ no longer appears at start: Pi behaves there as it always did, so nothing is wro
 models after its reload, one line per model, with what is unknown and what Pi does instead.
 
 **Whether your server stated `adds`, for pi-cache-keeper.** Each account of `model-upstreams` now carries
-`addsStated`: `true` where the server's row states `adds` (`{}`, an object or `null`), `false` where it states none
-(Provimux before 8.1.8-pmx.4). `adds` is given as before (`{}` where none was stated), for a reader that does not read
-`addsStated`; a reader that does can tell "adds nothing" from "did not say".
+`addsStated`: `true` only where the server's row states `adds` in a form read whole (`null`, or an object whose every
+value is a string, `{}` included), `false` where it states none (Provimux before 8.1.8-pmx.4) or one with anything not
+read (`{"cache.retention": 42}`, an array value). `adds` is given as before (`{}` where none was stated), for a reader
+that does not read `addsStated`; a reader that does can tell "adds nothing" from "did not say".
 
 ## 105.0.15
 
