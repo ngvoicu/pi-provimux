@@ -4,6 +4,15 @@ To update an installed pi-provimux to any version below: `pi update --extension 
 `pi update --extension git:github.com/ngvoicu/pi-provimux` for a Git install), then `/reload` in each Pi that is open,
 or start Pi again. A bare `pi update` updates Pi itself, not this extension.
 
+## 105.0.17
+
+**Changing the thinking level on a Codex model keeps the cache, on Pi 1.7.0 and later.** On Pi 1.7.0 and later,
+changing the thinking level mid-conversation on a Codex model through Provimux changed the conversation's base level,
+so the cached prefix was lost. It no longer does: the base level stays the one the conversation started with, the
+change is sent as a change, and the cache is kept. On Pi 1.6.0 nothing changes.
+
+**Update** with `pi update --extension npm:pi-provimux`, then `/reload`.
+
 ## 105.0.16
 
 **The default effort is the one providers.dev publishes.** pi-provimux read a model's default effort, and whether its
