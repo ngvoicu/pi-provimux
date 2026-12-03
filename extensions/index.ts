@@ -105,6 +105,8 @@ interface RefreshResult {
 	changes?: ListChanges;
 	/** Reasoning models whose effort switch or default effort providers.dev does not publish (the report's lines). */
 	effortGaps?: EffortGap[];
+	/** A login's list was registered: the running Pi had no Provimux model (start.ts). */
+	registered?: boolean;
 }
 
 /** How long a one-shot run refused at its first prompt waits for the start's list read to finish and be saved. */
@@ -273,7 +275,10 @@ async function promptConnection(
 	return { baseUrlInput, apiKey };
 }
 
-/** Reads and saves the list of a connection for /login; registers nothing (start.ts). */
+/**
+ * Reads and saves the list of a connection for /login, and registers it only where the running Pi has no Provimux model
+ * (start.ts).
+ */
 type ConnectionLoader = (
 	connection: { baseUrlInput: string; apiKey: string },
 	options: { login?: boolean },
@@ -308,9 +313,15 @@ function createOAuthHandlers(options: {
 					const result = await load({ baseUrlInput, apiKey }, { login: true });
 					if (!result) throw new Error("Model refresh was superseded by a newer request.");
 
-					logInfo(`login ok: saved ${result.modelCount} models from ${result.modelsUrl} for the next start`);
+					logInfo(
+						result.registered
+							? `login ok: registered ${result.modelCount} models from ${result.modelsUrl}`
+							: `login ok: saved ${result.modelCount} models from ${result.modelsUrl} for the next start`,
+					);
 					callbacks.onProgress?.(
-						`Logged in: ${result.modelCount} ${providerName} models read from ${result.modelsUrl} and saved, with the address and the key. ${RESTART_TO_USE}`,
+						result.registered
+							? `Logged in: ${result.modelCount} ${providerName} models read from ${result.modelsUrl}, saved with the address and the key, and in /model now.`
+							: `Logged in: ${result.modelCount} ${providerName} models read from ${result.modelsUrl} and saved, with the address and the key. ${RESTART_TO_USE}`,
 					);
 					return buildOAuthCredentials(baseUrlInput, apiKey);
 				} catch (error) {
@@ -500,15 +511,10 @@ export function registerPauseGuard(options: { pi: ExtensionAPI; agentDir: string
 	});
 }
 
-/** The mode a preference is, as said. */
-function fastModeText(preference: FastPreference): string {
-	return preference === false ? "Fast mode off" : preference === "ultrafast" ? "Ultra Fast mode on" : "Fast mode on";
-}
-
 /**
- * `/fast` and `/ultrafast`: the setting is saved, and used from the next start. A Fast mode is part of the models
- * registered (their prices are for it), and those never change in a running Pi (start.ts): this window keeps the mode it
- * started with, for the tier its requests ask for and for the prices.
+ * `/fast` and `/ultrafast`: the tier each request asks for switches at once, and the choice is saved for later starts.
+ * Nothing is registered again (start.ts): the models keep the prices registered at the start, and each answer that names
+ * its entry is counted at the tier its request sent (settle.ts).
  */
 export function registerFastCommands(options: {
 	pi: ExtensionAPI;
@@ -518,18 +524,6 @@ export function registerFastCommands(options: {
 	onStatusChange?: (ctx: ExtensionContext) => void;
 }): void {
 	const { pi, agentDir, providerId, fastMode, onStatusChange } = options;
-	/**
-	 * The setting as saved now in provimux.json (another window, or an earlier session of this one, may have changed it):
-	 * none saved, off; unreadable, the mode in use. PROVIMUX_FAST is not read here: it decides a start, not a toggle.
-	 */
-	const savedNow = (): FastPreference => {
-		try {
-			const saved = loadConfigFile(agentDir).fast;
-			return saved === undefined ? false : saved === true || saved === "ultrafast" ? saved : false;
-		} catch (error) {
-			return (error as NodeJS.ErrnoException).code === "ENOENT" ? false : fastMode.getPreference();
-		}
-	};
 
 	const createCommand = (
 		name: string,
@@ -548,22 +542,21 @@ export function registerFastCommands(options: {
 				return;
 			}
 
-			const previousPreference = savedNow();
+			const previousPreference = fastMode.getPreference();
 			const preference = previousPreference === selected ? false : selected;
 			try {
 				saveConfigFile(agentDir, { fast: preference });
 			} catch (error) {
 				const message = error instanceof Error ? error.message : String(error);
-				ctx.ui.notify(`Could not save ${label} mode in ${CONFIG_FILE_NAME}: ${message}. Nothing changed.`, "error");
+				ctx.ui.notify(
+					`Could not save ${label} mode in ${CONFIG_FILE_NAME}: ${message}. ${label} mode stays as it was in this window.`,
+					"error",
+				);
 				return;
 			}
+			fastMode.setPreference(preference);
 			onStatusChange?.(ctx);
 
-			const inUse = fastMode.getPreference();
-			const restart =
-				preference === inUse
-					? ""
-					: ` Restart Pi to use it: until then this window keeps ${fastModeText(inUse)}, for its requests and its prices.`;
 			const currentModel = ctx.model;
 			const sent =
 				currentModel !== undefined && currentModel.provider === providerId
@@ -578,12 +571,12 @@ export function registerFastCommands(options: {
 				previousPreference !== false && preference !== false ? ` (in place of ${otherLabel} mode)` : "";
 			if (preference === false) {
 				ctx.ui.notify(
-					`${label} mode is off, saved for later starts: requests no longer ask for a faster service tier.${restart}`,
+					`${label} mode is off, saved for later starts: requests no longer ask for a faster service tier.`,
 					"info",
 				);
 			} else if (sent !== undefined && currentModel) {
 				ctx.ui.notify(
-					`${label} mode is on, saved for later starts${instead}: requests to ${currentModel.id} ask the server for its ${tier} service tier, which can cost more.${unpriced} Type /${name} again to turn it off.${restart}`,
+					`${label} mode is on, saved for later starts${instead}: requests to ${currentModel.id} ask the server for its ${tier} service tier, which can cost more.${unpriced} Type /${name} again to turn it off.`,
 					"info",
 				);
 			} else {
@@ -595,7 +588,7 @@ export function registerFastCommands(options: {
 							? `${label} is unavailable for the current model (${currentModel.id}): an account the server may answer it from names no providers.dev entry (or the entries it names disagree), so whether that account supports the ${tier} tier is unknown, and the tier is not sent`
 							: `the current model (${currentModel.id}) is not asked for the ${tier} tier (its providers.dev entry does not offer it, or it is sent in Claude's own format or with Pi's OpenAI Responses adapter), so its requests stay as they are`;
 				ctx.ui.notify(
-					`${label} mode is on, saved for later starts${instead}, but ${current}. It applies to the Provimux models whose providers.dev entry offers that service tier, except those sent in Claude's own format or with Pi's OpenAI Responses adapter. Type /${name} again to turn it off.${restart}`,
+					`${label} mode is on, saved for later starts${instead}, but ${current}. It applies to the Provimux models whose providers.dev entry offers that service tier, except those sent in Claude's own format or with Pi's OpenAI Responses adapter. Type /${name} again to turn it off.`,
 					"warning",
 				);
 			}
@@ -607,7 +600,7 @@ export function registerFastCommands(options: {
 			"fast",
 			"Fast",
 			true,
-			"Turn Fast mode on or off for later starts: asks for the server's priority service tier on Provimux models whose entry lists a service tier, which can cost more",
+			"Turn Fast mode on or off, saved for later starts: asks for the server's priority service tier on Provimux models whose entry lists a service tier, which can cost more",
 			"Ultra Fast",
 		),
 	);
@@ -617,7 +610,7 @@ export function registerFastCommands(options: {
 			"ultrafast",
 			"Ultra Fast",
 			"ultrafast",
-			"Turn Ultra Fast mode on or off for later starts: asks for the server's Ultra Fast service tier on Provimux models whose entry lists a service tier, which can cost more",
+			"Turn Ultra Fast mode on or off, saved for later starts: asks for the server's Ultra Fast service tier on Provimux models whose entry lists a service tier, which can cost more",
 			"Fast",
 		),
 	);
@@ -738,15 +731,14 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 	const proactiveCompaction = new ProactiveCompactionController(agentDir, identity.providerId);
 	proactiveCompaction.register(pi);
 
-	// The start's Fast mode for as long as the process runs: the prices registered are for it (start.ts).
-	let fastPreference: FastPreference = earlier?.fast ?? false;
-	if (!earlier) {
-		try {
-			fastPreference = resolveFastDefault(agentDir);
-		} catch (error) {
-			const message = error instanceof Error ? error.message : String(error);
-			logWarn(`invalid Fast configuration (${message}); using fast=false`);
-		}
+	// The tier each request asks for: the saved choice, switched at once by /fast and /ultrafast. The prices registered
+	// stay those of the start's mode (start.ts).
+	let fastPreference: FastPreference = false;
+	try {
+		fastPreference = resolveFastDefault(agentDir);
+	} catch (error) {
+		const message = error instanceof Error ? error.message : String(error);
+		logWarn(`invalid Fast configuration (${message}); using fast=false`);
 	}
 	const fastMode = new FastModeController(fastPreference);
 	const listReads = new ListReadCoordinator();
@@ -882,14 +874,25 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 		// always did, so it is no fault. /provimux-refresh's report lists them, one line per model (effort-notes.ts).
 	};
 
-	/** Reads the list for /login: the address, the key and the list are saved; nothing is registered (start.ts). */
+	/**
+	 * Reads the list for /login: the address, the key and the list are saved. Where the running Pi has no Provimux model
+	 * (a first login, or a start that found none), the list is registered now and is this process's start from then on:
+	 * Pi holds no copy of a model that was never registered. Otherwise it is for the next start (start.ts).
+	 */
 	const loginLoad: ConnectionLoader = async (connection, options) => {
 		const read = await readList(connection, { login: options.login });
 		if (!read) return undefined;
+		const registerNow = !startRecord(agentDir)?.models?.length;
+		if (registerNow) {
+			const record = recordOf(connection, read.loaded, read.sources, options.login);
+			setStartRecord(agentDir, record);
+			registerStart(record);
+		}
 		return {
 			modelCount: read.loaded.models.length,
 			modelsUrl: read.loaded.modelsUrl,
 			effortGaps: read.loaded.effortGaps ?? [],
+			registered: registerNow,
 		};
 	};
 	const providerOptions = {
@@ -1112,12 +1115,12 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 		connection: { baseUrlInput: string; apiKey: string } | undefined,
 		loaded?: MappedModels,
 		sources?: ListedSources,
+		login = false,
 	): StartRecord => {
-		// OAuth-only where a login holds the key, so `/login <provider>` jumps straight into the multi-field flow; the
-		// key from provimux.json or the environment otherwise.
-		const hasStoredLogin = hasLoginCredential(agentDir, identity.providerId);
+		// OAuth-only where a login holds the key (or is storing it now), so `/login <provider>` jumps straight into the
+		// multi-field flow; the key from provimux.json or the environment otherwise.
+		const hasStoredLogin = login || hasLoginCredential(agentDir, identity.providerId);
 		return {
-			fast: fastMode.getPreference(),
 			held: readHeldAnswers(agentDir),
 			...(loaded && connection
 				? {
@@ -1183,7 +1186,7 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 			return;
 		}
 		logInfo(
-			`not configured yet. Use /login ${identity.providerName} or /login ${identity.providerId}, then restart Pi. ` +
+			`not configured yet. Use /login ${identity.providerName} or /login ${identity.providerId}. ` +
 				`Menu path: /login → Sign in with an account → ${identity.providerName}. ` +
 				`Or set ${CONFIG_FILE_NAME} / PROVIMUX_API_KEY.`,
 		);

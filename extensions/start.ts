@@ -5,7 +5,8 @@
  * and hands an old copy back without telling an extension. A model registered again under an open session therefore
  * leaves Pi, and every extension that reads the object Pi hands, deciding on values nobody states any more. So the
  * models, and every value read with them, are read once, at the start, and never change in that process:
- * - the models as registered (and the Fast mode their prices are for);
+ * - the models as registered (their prices are those of the Fast mode the start found saved; `/fast` switches the tier
+ *   requests ask for at once, and each answer is counted at the tier it sent: settle.ts);
  * - the gateway's list they were read from (each account's `adds`, the entries its answers named): what an answer is
  *   settled and a cache refresh judged by, and the routes told to other extensions;
  * - providers.dev's answers held on disk then: what an answer's price and lifetime are read from.
@@ -16,14 +17,11 @@
  * changes nothing here.
  */
 
-import type { FastPreference } from "./fast.ts";
 import type { ListedSources } from "./gateway-list.ts";
 import type { PiProviderModel } from "./lib.ts";
 import type { DataFile } from "./providers-dev.ts";
 
 export interface StartRecord {
-	/** The Fast mode in force: the prices registered are for it, and the tier sent is its. */
-	fast: FastPreference;
 	/** The models registered, as loaded (each model's declaration is the forecast); none: no model was registered. */
 	models?: PiProviderModel[];
 	/** The connection the models were registered with: its address, and the key where no login holds one. */

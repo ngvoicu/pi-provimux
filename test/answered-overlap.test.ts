@@ -1810,19 +1810,25 @@ describe("each answer settled from what its request sent and the data held", { t
 });
 
 describe("a fresh /login loads as the configured start does", { timeout: 20_000 }, () => {
-	it("a fresh /login saves the list and registers nothing; the next start registers it, with the values of the entries its answers named", async () => {
+	it("a fresh /login registers its list at once; an alias's first answer as another model's entry changes nothing there, and the next start has that entry's values", async () => {
 		listing = { claude: [{ provider: "claude", kind: "oauth", priority: 0 }], codex: DEFAULT_LISTING.codex };
 		const pi = await startPi({ ask: false, transport: "sse", freshLogin: true });
 		try {
-			expect(pi.session.modelRuntime.getModel(PROVIDER, CLAUDE)).toBeUndefined();
-			expect(pi.cache().models?.map((model) => model.id)).toContain(CLAUDE);
+			// The running Pi had no Provimux model: the login's list is registered now (start.ts).
+			await until("the models", () => !!pi.session.modelRuntime.getModel(PROVIDER, CLAUDE));
+			expect(pi.model(CLAUDE).contextWindow).toBe(0);
+			listing = {
+				...listing,
+				claude: [{ provider: "codex", kind: "oauth", priority: 0, ...named("openai-codex/gpt-6.1-sol") }],
+			};
+			await turn(pi, CLAUDE, "freshalias", {
+				headers: { ...login("codex"), "X-Provimux-Account": accountMarker(`${CLAUDE}#0/codex/oauth`) },
+			});
+			await pause(300);
+			expect(pi.model(CLAUDE).contextWindow).toBe(0);
 		} finally {
 			await pi.dispose();
 		}
-		listing = {
-			...listing,
-			claude: [{ provider: "codex", kind: "oauth", priority: 0, ...named("openai-codex/gpt-6.1-sol") }],
-		};
 		const next = await startPi({ ask: false, transport: "sse", restartOf: pi.root });
 		try {
 			expect(next.model(CLAUDE).contextWindow).toBe(400_000);

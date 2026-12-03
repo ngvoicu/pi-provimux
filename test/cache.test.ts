@@ -1514,14 +1514,14 @@ describe("/provimux-refresh command", () => {
 				expect(fetchCount).toBe(1);
 				const diskCacheAfterLogin = loadModelsCache(agentDir, "http://127.0.0.1:8317");
 				expect(diskCacheAfterLogin?.models.map((m) => m.id)).toEqual(["gpt-4o"]);
-				// Saved for the next start: the running Pi registers no model (start.ts).
+				// The running Pi had no Provimux model: the login's list is registered now (start.ts).
 				expect(
 					(
 						(pi.registerProvider as ReturnType<typeof vi.fn>).mock.calls as Array<
 							[string, { models?: PiProviderModel[] }]
 						>
 					).filter(([, config]) => config.models && config.models.length > 0),
-				).toHaveLength(0);
+				).toHaveLength(1);
 
 				// Nothing was kept, so nothing is recovered
 				await vi.advanceTimersByTimeAsync(65_000);

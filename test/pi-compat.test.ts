@@ -143,7 +143,7 @@ describe("pi 0.82.0 compatibility", () => {
 	it.each([
 		["fast", "priority"],
 		["ultrafast", "ultrafast"],
-	] as const)("/%s in a running window changes neither the tier sent nor the price; the next start applies the tier's own price and sends it", async (name, tier) => {
+	] as const)("/%s switches the tier sent at once, with nothing registered again (the start's prices); the next start registers the tier's own price", async (name, tier) => {
 		const prices = {
 			priority: { input: 4, output: 20, cacheRead: 0.4, cacheWrite: 5 },
 			ultrafast: { input: 12, output: 60, cacheRead: 1.2, cacheWrite: 15 },
@@ -234,10 +234,14 @@ describe("pi 0.82.0 compatibility", () => {
 				const registrations = vi.mocked(pi.registerProvider).mock.calls.length;
 				await command.handler("", ctx);
 
-				// Saved for the next start: this window's models, prices and requests stay as they started.
+				// The tier sent switches at once; the models stay as registered at the start, prices included.
 				expect(pi.setModel).not.toHaveBeenCalled();
 				expect(vi.mocked(pi.registerProvider).mock.calls.length).toBe(registrations);
-				expect(await captureTier(foregroundStream, currentModel)).toBeUndefined();
+				expect(registeredModels.get("provimux/gpt-5.6-sol")?.cost.input).toBe(2);
+				expect(await captureTier(foregroundStream, currentModel)).toBe(tier);
+				const unsupported = registeredModels.get("provimux/custom-model")!;
+				expect(await captureTier(foregroundStream, unsupported)).toBeUndefined();
+				// Compat calls use only their own options, never the foreground mode.
 				for (const dispatch of [stream, streamSimple]) {
 					expect(await captureTier(dispatch, currentModel)).toBeUndefined();
 					expect(await captureTier(dispatch, currentModel, { fast: true })).toBe("priority");
@@ -246,6 +250,10 @@ describe("pi 0.82.0 compatibility", () => {
 						"ultrafast",
 					);
 				}
+
+				await command.handler("", ctx);
+				expect(await captureTier(foregroundStream, currentModel)).toBeUndefined();
+				await command.handler("", ctx);
 
 				// The next start: the tier's own price, and the tier sent.
 				resetStartRecords();

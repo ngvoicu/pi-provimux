@@ -976,8 +976,8 @@ describe("the provider id, in pi's CLI", { timeout: 300_000 }, () => {
 		});
 		expect(login.code, said(login)).toBe(0);
 		expect(login.events.filter((e) => e.event === "login").map((e) => e.payload)).toEqual(["oauth"]);
-		// Saved for the next start: the running Pi registers no model (start.ts).
-		expect(picker(login), said(login)).toEqual([[]]);
+		// The running Pi had no Provimux model: the login's list is registered at once (start.ts).
+		expect(picker(login), said(login)).toEqual([all("provimux")]);
 
 		const config = JSON.parse(readFileSync(CONFIG(), "utf8"));
 		expect(config).toMatchObject({
