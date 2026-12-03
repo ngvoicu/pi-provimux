@@ -278,8 +278,11 @@ export interface MappedModels {
 	listsCredentials?: boolean;
 	/** The gateway named a providers.dev entry for at least one model: false, every model's values are unknown (D3). */
 	namesEntries?: boolean;
-	/** Reasoning models whose effort switch or default effort is unknown on providers.dev: Pi's own behaviour there. */
-	effortUnknown?: string[];
+	/**
+	 * Reasoning models whose effort switch or default effort providers.dev does not publish, with which of the two: Pi's
+	 * own behaviour there. Shown on request (`/provimux-refresh`), never at start: nothing is wrong where it is unknown.
+	 */
+	effortGaps?: EffortGap[];
 	/** Which providers.dev dataset the values are of, and whether it is the latest published (`held`). */
 	providersDev?: HeldInfo;
 	/** The first instant at which a price of these models changes (R4): they are priced again then. */
@@ -293,8 +296,21 @@ export interface MappedModels {
 	formats?: typeof MODEL_FORMATS;
 }
 
-/** What a saved model list records of where its values come from (`MappedModels.values`). */
-export const VALUES_SOURCE = "providers.dev as published, 3";
+/** A reasoning model whose mid-conversation effort switch or default effort providers.dev does not publish. */
+export interface EffortGap {
+	id: string;
+	/** providers.dev states no mid-conversation effort switch (effort_updates) for the model's format. */
+	switchUnknown: boolean;
+	/** providers.dev states no default effort (default_effort) for the model's format. */
+	defaultUnknown: boolean;
+}
+
+/**
+ * What a saved model list records of where its values come from (`MappedModels.values`). 4: the effort switch and the
+ * default effort are the summary's `effort` (API 1.28.0), no longer an entry's full record (models.dev's default), so a
+ * list saved before is not used.
+ */
+export const VALUES_SOURCE = "providers.dev as published, 4";
 
 export interface ModelsCacheFile extends MappedModels {
 	fetchedAt: number;
@@ -1251,7 +1267,7 @@ export async function loadMappedModels(
 			: await (list.dataset ?? ((named: string[]) => fetchDataset(agentDir, named, signal)))(refs);
 	const at = new Date().toISOString();
 	/** Reasoning models whose effort switch or default effort providers.dev does not publish: Pi's own behaviour. */
-	const effortUnknown: string[] = [];
+	const effortGaps: EffortGap[] = [];
 	const models = remoteModels
 		.map((model) => {
 			const id = codexModelId(model);
@@ -1289,7 +1305,11 @@ export async function loadMappedModels(
 			const mapped = toPiModel(model, values, priced.standardCost, claudeFormat, source, promptCache);
 			if (!mapped) return null;
 			if (mapped.reasoning && (values.effort_updates === null || values.default_effort === null))
-				effortUnknown.push(mapped.id);
+				effortGaps.push({
+					id: mapped.id,
+					switchUnknown: values.effort_updates === null,
+					defaultUnknown: values.default_effort === null,
+				});
 			// The route is kept with the model: a saved list is priced again at the instant it is used (R4).
 			const kept: PiProviderModel = {
 				...mapped,
@@ -1316,7 +1336,7 @@ export async function loadMappedModels(
 		// Said only by a list that was read: a failed lookup says nothing either way.
 		...(sources.read ? { listsCredentials: sources.accounts.size > 0 } : {}),
 		namesEntries: refs.length > 0,
-		effortUnknown,
+		effortGaps,
 		...("held" in data ? { providersDev: (data as HeldDataset).held } : {}),
 		...nextChangeOf(data, refs, at),
 		values: VALUES_SOURCE,

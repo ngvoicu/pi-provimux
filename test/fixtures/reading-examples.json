@@ -1,10 +1,10 @@
 {
-  "about": "The worked examples of the reference reader (scripts/lib/reference-reader.ts), which reads the rules R1 to R8 over the summaries and the listings, under step 5 of version 3 of \"Reading the data as a client\" (API 1.27.2): where several entries count, the kinds of input and the reasoning levels are read item by item. It is not served; a client whose reader reads the summaries (pi-provimux, pi-cache-keeper, Provimux) copies this file from the repository. version is the version of the guide's steps whose rule it follows. It is the examples of version 1 (tests/fixtures/reading-examples-v1.json, kept as it was served) with one value changed, the kinds of r8-a-name-on-two-accounts, text where version 1 gave unknown, and the nine examples of version 3 that read the two lists, over summaries and listing rows cut from the same fictional readings; each gives the values /reading-examples.json gives under the same id. The dataset is fictional except for google/gemini-3.8-flash, cut from providers.dev's answers of 1 December 2026, and openai-codex/gpt-6.2-astra and claude-subscription/claude-opus-5-5, cut from its answers of 2 December 2026. The summaries are cut to the fields the rules read; a real answer has every key, which a reader ignores where it does not read it.",
-  "version": 3,
+  "about": "The worked examples of the reference reader (scripts/lib/reference-reader.ts), which reads the rules R1 to R8 over the summaries and the listings, under step 5 of version 4 of \"Reading the data as a client\" (API 1.28.0): where several entries count, the kinds of input and the reasoning levels are read item by item, and the effort values (the summary's effort, for the request format) are the one they all state. It is not served; a client whose reader reads the summaries (pi-provimux, pi-cache-keeper, Provimux) copies this file from the repository. version is the version of the guide's steps whose rule it follows. It is the examples of version 1 (tests/fixtures/reading-examples-v1.json, kept as it was served) with one value changed, the kinds of r8-a-name-on-two-accounts, text where version 1 gave unknown, the nine examples of version 3 that read the two lists, and the four of version 4 that read the effort, with every summary's effort as the readings of version 4 carry it, over summaries and listing rows cut from the same fictional readings; each gives the values /reading-examples.json gives under the same id. The dataset is fictional except for google/gemini-3.8-flash, cut from providers.dev's answers of 1 December 2026, and openai-codex/gpt-6.2-astra and claude-subscription/claude-opus-5-5, cut from its answers of 2 December 2026. The summaries are cut to the fields the rules read; a real answer has every key, which a reader ignores where it does not read it.",
+  "version": 4,
   "shapes": {
-    "situation": "input_tokens: the request's input, cached tokens included. lifetime: the value of the cache.retention control the client's request carries, null for none. service_tier: the tier the request names, null for none. at: the instant of the request.",
+    "situation": "input_tokens: the request's input, cached tokens included. lifetime: the value of the cache.retention control the client's request carries, null for none. service_tier: the tier the request names, null for none. at: the instant of the request. api: the request format, as the key of an entry's api, null where it is not known (since version 4).",
     "route": "pi_key, pi_login: Pi's provider and model, with an API key or a subscription login. provimux: a gateway's model and its accounts in the order they are tried, each with the entries its answers named, the entry it expects, and what the gateway adds to a request: {} for nothing, null where it cannot say (the lifetime asked is then unknown, R5).",
-    "values": "null = unknown. price: US dollars per million tokens in effect for the situation, from the entry's own price fields; on a subscription entry with billing reference they hold the API list price of price_from, which names it. lifetime_s: seconds to rely on for the lifetime asked. from_listing: the values the provider's listing gave (R7)."
+    "values": "null = unknown. price: US dollars per million tokens in effect for the situation, from the entry's own price fields; on a subscription entry with billing reference they hold the API list price of price_from, which names it. lifetime_s: seconds to rely on for the lifetime asked. from_listing: the values the provider's listing gave (R7). effort_updates, default_effort: the summary's effort for the request format (an item of effort.apis, else its own); several entries: the one they all state (since version 4)."
   },
   "dataset": {
     "meta": {
@@ -246,6 +246,12 @@
             }
           ]
         },
+        "effort": {
+          "updates": null,
+          "default": null,
+          "default_from": null,
+          "apis": []
+        },
         "pi": {
           "ref": "acme/acme-large"
         },
@@ -355,6 +361,12 @@
             }
           ]
         },
+        "effort": {
+          "updates": null,
+          "default": null,
+          "default_from": null,
+          "apis": []
+        },
         "pi": null,
         "api_twin": null,
         "counted_price": null
@@ -439,6 +451,12 @@
               "conditions": []
             }
           ]
+        },
+        "effort": {
+          "updates": null,
+          "default": null,
+          "default_from": null,
+          "apis": []
         },
         "pi": {
           "ref": "acme/mini"
@@ -628,6 +646,12 @@
             }
           ]
         },
+        "effort": {
+          "updates": null,
+          "default": null,
+          "default_from": null,
+          "apis": []
+        },
         "pi": {
           "ref": "acme/acme-fast"
         },
@@ -780,6 +804,12 @@
               "conditions": []
             }
           ]
+        },
+        "effort": {
+          "updates": null,
+          "default": null,
+          "default_from": null,
+          "apis": []
         },
         "pi": null,
         "api_twin": {
@@ -963,6 +993,12 @@
             }
           ]
         },
+        "effort": {
+          "updates": null,
+          "default": null,
+          "default_from": null,
+          "apis": []
+        },
         "pi": null,
         "api_twin": {
           "id": "acme/acme-pro"
@@ -1046,6 +1082,12 @@
               "conditions": []
             }
           ]
+        },
+        "effort": {
+          "updates": null,
+          "default": null,
+          "default_from": null,
+          "apis": []
         },
         "pi": null,
         "api_twin": null,
@@ -1245,6 +1287,16 @@
               "conditions": []
             }
           ]
+        },
+        "effort": {
+          "updates": false,
+          "default": "medium",
+          "default_from": {
+            "source": "models.dev",
+            "date": "2026-12-01",
+            "evidence_url": "https://models.dev"
+          },
+          "apis": []
         },
         "pi": {
           "ref": "google/gemini-3.8-flash"
@@ -1733,6 +1785,12 @@
             }
           ]
         },
+        "effort": {
+          "updates": true,
+          "default": null,
+          "default_from": null,
+          "apis": []
+        },
         "pi": {
           "ref": "openai-codex/gpt-6.2-astra"
         },
@@ -2092,6 +2150,16 @@
             }
           ]
         },
+        "effort": {
+          "updates": null,
+          "default": "medium",
+          "default_from": {
+            "source": "providers.dev",
+            "date": "2026-12-03",
+            "evidence_url": "https://code.claude.com/docs/en/model-config#send-no-effort-level"
+          },
+          "apis": []
+        },
         "pi": null,
         "api_twin": {
           "id": "anthropic/claude-opus-5-5"
@@ -2279,6 +2347,12 @@
               "conditions": []
             }
           ]
+        },
+        "effort": {
+          "updates": true,
+          "default": null,
+          "default_from": null,
+          "apis": []
         },
         "pi": null,
         "api_twin": {
@@ -2564,6 +2638,27 @@
             }
           ]
         },
+        "effort": {
+          "updates": false,
+          "default": "medium",
+          "default_from": {
+            "source": "provider-docs",
+            "date": "2026-12-03",
+            "evidence_url": "https://acme.example/docs/reasoning"
+          },
+          "apis": [
+            {
+              "api": "responses",
+              "updates": true,
+              "default": "medium",
+              "default_from": {
+                "source": "provider-docs",
+                "date": "2026-12-03",
+                "evidence_url": "https://acme.example/docs/reasoning"
+              }
+            }
+          ]
+        },
         "pi": {
           "ref": "acme/acme-vision"
         },
@@ -2672,6 +2767,12 @@
               "conditions": []
             }
           ]
+        },
+        "effort": {
+          "updates": null,
+          "default": null,
+          "default_from": null,
+          "apis": []
         },
         "pi": null,
         "api_twin": null,
@@ -2909,6 +3010,16 @@
               "conditions": []
             }
           ]
+        },
+        "effort": {
+          "updates": true,
+          "default": "high",
+          "default_from": {
+            "source": "models.dev",
+            "date": "2026-12-01",
+            "evidence_url": "https://models.dev"
+          },
+          "apis": []
         },
         "pi": {
           "ref": "acme/acme-sight"
@@ -3149,6 +3260,12 @@
             }
           ]
         },
+        "effort": {
+          "updates": null,
+          "default": null,
+          "default_from": null,
+          "apis": []
+        },
         "pi": null,
         "api_twin": null,
         "counted_price": null
@@ -3299,6 +3416,16 @@
               "conditions": []
             }
           ]
+        },
+        "effort": {
+          "updates": true,
+          "default": "high",
+          "default_from": {
+            "source": "providers.dev",
+            "date": "2026-12-03",
+            "evidence_url": "https://acme.example/plan/docs/effort"
+          },
+          "apis": []
         },
         "pi": null,
         "api_twin": {
@@ -3620,7 +3747,8 @@
         "input_tokens": 0,
         "lifetime": null,
         "service_tier": null,
-        "at": "2027-01-10T06:00:00.000Z"
+        "at": "2027-01-10T06:00:00.000Z",
+        "api": null
       },
       "values": {
         "entries": [
@@ -3650,6 +3778,8 @@
           "text",
           "image"
         ],
+        "effort_updates": null,
+        "default_effort": null,
         "from_listing": []
       }
     },
@@ -3668,7 +3798,8 @@
         "input_tokens": 0,
         "lifetime": null,
         "service_tier": null,
-        "at": "2027-01-10T06:00:00.000Z"
+        "at": "2027-01-10T06:00:00.000Z",
+        "api": null
       },
       "values": {
         "entries": [
@@ -3689,6 +3820,8 @@
         "long_retention": null,
         "reasoning_levels": null,
         "input_kinds": null,
+        "effort_updates": null,
+        "default_effort": null,
         "from_listing": []
       }
     },
@@ -3709,7 +3842,8 @@
         "input_tokens": 0,
         "lifetime": null,
         "service_tier": null,
-        "at": "2027-01-10T06:00:00.000Z"
+        "at": "2027-01-10T06:00:00.000Z",
+        "api": null
       },
       "values": {
         "entries": [
@@ -3732,6 +3866,8 @@
         "input_kinds": [
           "text"
         ],
+        "effort_updates": null,
+        "default_effort": null,
         "from_listing": [
           "window"
         ]
@@ -3752,7 +3888,8 @@
         "input_tokens": 0,
         "lifetime": null,
         "service_tier": null,
-        "at": "2027-01-10T06:00:00.000Z"
+        "at": "2027-01-10T06:00:00.000Z",
+        "api": null
       },
       "values": {
         "entries": [],
@@ -3771,6 +3908,8 @@
         "long_retention": null,
         "reasoning_levels": null,
         "input_kinds": null,
+        "effort_updates": null,
+        "default_effort": null,
         "from_listing": []
       }
     },
@@ -3789,7 +3928,8 @@
         "input_tokens": 0,
         "lifetime": null,
         "service_tier": null,
-        "at": "2027-01-10T06:00:00.000Z"
+        "at": "2027-01-10T06:00:00.000Z",
+        "api": null
       },
       "values": {
         "entries": [],
@@ -3808,6 +3948,8 @@
         "long_retention": null,
         "reasoning_levels": null,
         "input_kinds": null,
+        "effort_updates": null,
+        "default_effort": null,
         "from_listing": []
       }
     },
@@ -3827,7 +3969,8 @@
         "input_tokens": 0,
         "lifetime": null,
         "service_tier": null,
-        "at": "2027-01-10T06:00:00.000Z"
+        "at": "2027-01-10T06:00:00.000Z",
+        "api": null
       },
       "values": {
         "entries": [
@@ -3856,6 +3999,8 @@
           "text",
           "image"
         ],
+        "effort_updates": null,
+        "default_effort": null,
         "from_listing": []
       }
     },
@@ -3876,7 +4021,8 @@
         "input_tokens": 0,
         "lifetime": "1h",
         "service_tier": null,
-        "at": "2027-01-10T06:00:00.000Z"
+        "at": "2027-01-10T06:00:00.000Z",
+        "api": null
       },
       "values": {
         "entries": [
@@ -3905,6 +4051,8 @@
           "text",
           "image"
         ],
+        "effort_updates": null,
+        "default_effort": null,
         "from_listing": []
       }
     },
@@ -3924,7 +4072,8 @@
         "input_tokens": 250000,
         "lifetime": null,
         "service_tier": null,
-        "at": "2027-01-10T06:00:00.000Z"
+        "at": "2027-01-10T06:00:00.000Z",
+        "api": null
       },
       "values": {
         "entries": [
@@ -3954,6 +4103,8 @@
           "text",
           "image"
         ],
+        "effort_updates": null,
+        "default_effort": null,
         "from_listing": []
       }
     },
@@ -3972,7 +4123,8 @@
         "input_tokens": 200000,
         "lifetime": null,
         "service_tier": null,
-        "at": "2027-01-10T06:00:00.000Z"
+        "at": "2027-01-10T06:00:00.000Z",
+        "api": null
       },
       "values": {
         "entries": [
@@ -4002,6 +4154,8 @@
           "text",
           "image"
         ],
+        "effort_updates": null,
+        "default_effort": null,
         "from_listing": []
       }
     },
@@ -4020,7 +4174,8 @@
         "input_tokens": 150000,
         "lifetime": null,
         "service_tier": null,
-        "at": "2027-01-10T06:00:00.000Z"
+        "at": "2027-01-10T06:00:00.000Z",
+        "api": null
       },
       "values": {
         "entries": [
@@ -4041,6 +4196,8 @@
         "long_retention": null,
         "reasoning_levels": null,
         "input_kinds": null,
+        "effort_updates": null,
+        "default_effort": null,
         "from_listing": []
       }
     },
@@ -4059,7 +4216,8 @@
         "input_tokens": 0,
         "lifetime": null,
         "service_tier": null,
-        "at": "2027-02-01T00:00:00.000Z"
+        "at": "2027-02-01T00:00:00.000Z",
+        "api": null
       },
       "values": {
         "entries": [
@@ -4089,6 +4247,8 @@
           "text",
           "image"
         ],
+        "effort_updates": null,
+        "default_effort": null,
         "from_listing": []
       }
     },
@@ -4107,7 +4267,8 @@
         "input_tokens": 0,
         "lifetime": "1h",
         "service_tier": null,
-        "at": "2027-01-10T06:00:00.000Z"
+        "at": "2027-01-10T06:00:00.000Z",
+        "api": null
       },
       "values": {
         "entries": [
@@ -4137,6 +4298,8 @@
           "text",
           "image"
         ],
+        "effort_updates": null,
+        "default_effort": null,
         "from_listing": []
       }
     },
@@ -4155,7 +4318,8 @@
         "input_tokens": 0,
         "lifetime": "24h",
         "service_tier": null,
-        "at": "2027-01-10T06:00:00.000Z"
+        "at": "2027-01-10T06:00:00.000Z",
+        "api": null
       },
       "values": {
         "entries": [
@@ -4185,6 +4349,8 @@
           "text",
           "image"
         ],
+        "effort_updates": null,
+        "default_effort": null,
         "from_listing": []
       }
     },
@@ -4213,7 +4379,8 @@
         "input_tokens": 0,
         "lifetime": null,
         "service_tier": null,
-        "at": "2027-01-10T06:00:00.000Z"
+        "at": "2027-01-10T06:00:00.000Z",
+        "api": null
       },
       "values": {
         "entries": [
@@ -4243,6 +4410,8 @@
           "text",
           "image"
         ],
+        "effort_updates": null,
+        "default_effort": null,
         "from_listing": []
       }
     },
@@ -4269,7 +4438,8 @@
         "input_tokens": 0,
         "lifetime": null,
         "service_tier": null,
-        "at": "2027-01-10T06:00:00.000Z"
+        "at": "2027-01-10T06:00:00.000Z",
+        "api": null
       },
       "values": {
         "entries": [
@@ -4292,6 +4462,8 @@
         "input_kinds": [
           "text"
         ],
+        "effort_updates": null,
+        "default_effort": null,
         "from_listing": [
           "window"
         ]
@@ -4319,7 +4491,8 @@
         "input_tokens": 0,
         "lifetime": null,
         "service_tier": null,
-        "at": "2027-01-10T06:00:00.000Z"
+        "at": "2027-01-10T06:00:00.000Z",
+        "api": null
       },
       "values": {
         "entries": [],
@@ -4338,6 +4511,8 @@
         "long_retention": null,
         "reasoning_levels": null,
         "input_kinds": null,
+        "effort_updates": null,
+        "default_effort": null,
         "from_listing": []
       }
     },
@@ -4365,7 +4540,8 @@
         "input_tokens": 0,
         "lifetime": null,
         "service_tier": null,
-        "at": "2027-01-10T06:00:00.000Z"
+        "at": "2027-01-10T06:00:00.000Z",
+        "api": null
       },
       "values": {
         "entries": [],
@@ -4384,6 +4560,8 @@
         "long_retention": null,
         "reasoning_levels": null,
         "input_kinds": null,
+        "effort_updates": null,
+        "default_effort": null,
         "from_listing": []
       }
     },
@@ -4415,7 +4593,8 @@
         "input_tokens": 0,
         "lifetime": null,
         "service_tier": null,
-        "at": "2027-01-10T06:00:00.000Z"
+        "at": "2027-01-10T06:00:00.000Z",
+        "api": null
       },
       "values": {
         "entries": [
@@ -4445,6 +4624,8 @@
           "text",
           "image"
         ],
+        "effort_updates": null,
+        "default_effort": null,
         "from_listing": []
       }
     },
@@ -4482,7 +4663,8 @@
         "input_tokens": 0,
         "lifetime": null,
         "service_tier": null,
-        "at": "2027-01-10T06:00:00.000Z"
+        "at": "2027-01-10T06:00:00.000Z",
+        "api": null
       },
       "values": {
         "entries": [
@@ -4506,6 +4688,8 @@
         "input_kinds": [
           "text"
         ],
+        "effort_updates": null,
+        "default_effort": null,
         "from_listing": [
           "window"
         ]
@@ -4542,7 +4726,8 @@
         "input_tokens": 0,
         "lifetime": null,
         "service_tier": null,
-        "at": "2027-01-10T06:00:00.000Z"
+        "at": "2027-01-10T06:00:00.000Z",
+        "api": null
       },
       "values": {
         "entries": [
@@ -4563,6 +4748,8 @@
         "long_retention": null,
         "reasoning_levels": null,
         "input_kinds": null,
+        "effort_updates": null,
+        "default_effort": null,
         "from_listing": []
       }
     },
@@ -4599,7 +4786,8 @@
         "input_tokens": 0,
         "lifetime": null,
         "service_tier": null,
-        "at": "2027-01-10T06:00:00.000Z"
+        "at": "2027-01-10T06:00:00.000Z",
+        "api": null
       },
       "values": {
         "entries": [
@@ -4629,6 +4817,8 @@
           "text",
           "image"
         ],
+        "effort_updates": null,
+        "default_effort": null,
         "from_listing": []
       }
     },
@@ -4667,7 +4857,8 @@
         "input_tokens": 0,
         "lifetime": null,
         "service_tier": null,
-        "at": "2027-01-10T06:00:00.000Z"
+        "at": "2027-01-10T06:00:00.000Z",
+        "api": null
       },
       "values": {
         "entries": [
@@ -4697,6 +4888,8 @@
           "text",
           "image"
         ],
+        "effort_updates": null,
+        "default_effort": null,
         "from_listing": []
       }
     },
@@ -4715,7 +4908,8 @@
         "input_tokens": 0,
         "lifetime": null,
         "service_tier": "priority",
-        "at": "2027-01-10T06:00:00.000Z"
+        "at": "2027-01-10T06:00:00.000Z",
+        "api": null
       },
       "values": {
         "entries": [
@@ -4745,6 +4939,8 @@
           "text",
           "image"
         ],
+        "effort_updates": null,
+        "default_effort": null,
         "from_listing": []
       }
     },
@@ -4763,7 +4959,8 @@
         "input_tokens": 0,
         "lifetime": null,
         "service_tier": "priority",
-        "at": "2027-01-10T06:00:00.000Z"
+        "at": "2027-01-10T06:00:00.000Z",
+        "api": null
       },
       "values": {
         "entries": [
@@ -4784,6 +4981,8 @@
         "long_retention": null,
         "reasoning_levels": null,
         "input_kinds": null,
+        "effort_updates": null,
+        "default_effort": null,
         "from_listing": []
       }
     },
@@ -4802,7 +5001,8 @@
         "input_tokens": 0,
         "lifetime": null,
         "service_tier": "flex",
-        "at": "2027-01-10T06:00:00.000Z"
+        "at": "2027-01-10T06:00:00.000Z",
+        "api": null
       },
       "values": {
         "entries": [
@@ -4823,6 +5023,8 @@
         "long_retention": null,
         "reasoning_levels": null,
         "input_kinds": null,
+        "effort_updates": null,
+        "default_effort": null,
         "from_listing": []
       }
     },
@@ -4841,7 +5043,8 @@
         "input_tokens": 0,
         "lifetime": null,
         "service_tier": null,
-        "at": "2027-01-10T06:00:00.000Z"
+        "at": "2027-01-10T06:00:00.000Z",
+        "api": null
       },
       "values": {
         "entries": [
@@ -4862,6 +5065,8 @@
         "long_retention": null,
         "reasoning_levels": null,
         "input_kinds": null,
+        "effort_updates": null,
+        "default_effort": null,
         "from_listing": []
       }
     },
@@ -4880,7 +5085,8 @@
         "input_tokens": 0,
         "lifetime": null,
         "service_tier": "priority",
-        "at": "2027-01-10T06:00:00.000Z"
+        "at": "2027-01-10T06:00:00.000Z",
+        "api": null
       },
       "values": {
         "entries": [
@@ -4901,6 +5107,8 @@
         "long_retention": null,
         "reasoning_levels": null,
         "input_kinds": null,
+        "effort_updates": null,
+        "default_effort": null,
         "from_listing": []
       }
     },
@@ -4920,7 +5128,8 @@
         "input_tokens": 0,
         "lifetime": null,
         "service_tier": null,
-        "at": "2027-01-10T06:00:00.000Z"
+        "at": "2027-01-10T06:00:00.000Z",
+        "api": null
       },
       "values": {
         "entries": [
@@ -4943,6 +5152,8 @@
         "input_kinds": [
           "text"
         ],
+        "effort_updates": null,
+        "default_effort": null,
         "from_listing": [
           "max_output"
         ]
@@ -4964,7 +5175,8 @@
         "input_tokens": 0,
         "lifetime": null,
         "service_tier": null,
-        "at": "2026-12-01T12:00:00.000Z"
+        "at": "2026-12-01T12:00:00.000Z",
+        "api": null
       },
       "values": {
         "entries": [
@@ -4985,6 +5197,8 @@
         "long_retention": null,
         "reasoning_levels": null,
         "input_kinds": null,
+        "effort_updates": false,
+        "default_effort": "medium",
         "from_listing": []
       }
     },
@@ -5005,7 +5219,8 @@
         "input_tokens": 0,
         "lifetime": null,
         "service_tier": null,
-        "at": "2027-01-01T00:00:00.000Z"
+        "at": "2027-01-01T00:00:00.000Z",
+        "api": null
       },
       "values": {
         "entries": [
@@ -5026,6 +5241,8 @@
         "long_retention": null,
         "reasoning_levels": null,
         "input_kinds": null,
+        "effort_updates": false,
+        "default_effort": "medium",
         "from_listing": []
       }
     },
@@ -5044,7 +5261,8 @@
         "input_tokens": 0,
         "lifetime": null,
         "service_tier": "flex",
-        "at": "2026-12-01T12:00:00.000Z"
+        "at": "2026-12-01T12:00:00.000Z",
+        "api": null
       },
       "values": {
         "entries": [
@@ -5065,6 +5283,8 @@
         "long_retention": null,
         "reasoning_levels": null,
         "input_kinds": null,
+        "effort_updates": false,
+        "default_effort": "medium",
         "from_listing": []
       }
     },
@@ -5094,7 +5314,8 @@
         "input_tokens": 50000,
         "lifetime": null,
         "service_tier": null,
-        "at": "2027-01-10T06:00:00.000Z"
+        "at": "2027-01-10T06:00:00.000Z",
+        "api": null
       },
       "values": {
         "entries": [
@@ -5115,6 +5336,8 @@
         "long_retention": null,
         "reasoning_levels": null,
         "input_kinds": null,
+        "effort_updates": true,
+        "default_effort": null,
         "from_listing": []
       }
     },
@@ -5143,7 +5366,8 @@
         "input_tokens": 50000,
         "lifetime": null,
         "service_tier": null,
-        "at": "2027-01-10T06:00:00.000Z"
+        "at": "2027-01-10T06:00:00.000Z",
+        "api": null
       },
       "values": {
         "entries": [
@@ -5164,6 +5388,8 @@
         "long_retention": null,
         "reasoning_levels": null,
         "input_kinds": null,
+        "effort_updates": true,
+        "default_effort": null,
         "from_listing": []
       }
     },
@@ -5192,7 +5418,8 @@
         "input_tokens": 50000,
         "lifetime": "5m",
         "service_tier": null,
-        "at": "2027-01-10T06:00:00.000Z"
+        "at": "2027-01-10T06:00:00.000Z",
+        "api": null
       },
       "values": {
         "entries": [
@@ -5215,6 +5442,8 @@
         },
         "reasoning_levels": null,
         "input_kinds": null,
+        "effort_updates": null,
+        "default_effort": "medium",
         "from_listing": []
       }
     },
@@ -5250,7 +5479,8 @@
         "input_tokens": 50000,
         "lifetime": null,
         "service_tier": null,
-        "at": "2027-01-10T06:00:00.000Z"
+        "at": "2027-01-10T06:00:00.000Z",
+        "api": null
       },
       "values": {
         "entries": [
@@ -5273,6 +5503,8 @@
         },
         "reasoning_levels": null,
         "input_kinds": null,
+        "effort_updates": null,
+        "default_effort": "medium",
         "from_listing": []
       }
     },
@@ -5292,7 +5524,8 @@
         "input_tokens": 0,
         "lifetime": null,
         "service_tier": null,
-        "at": "2027-01-10T06:00:00.000Z"
+        "at": "2027-01-10T06:00:00.000Z",
+        "api": null
       },
       "values": {
         "entries": [
@@ -5323,6 +5556,8 @@
           "text",
           "image"
         ],
+        "effort_updates": null,
+        "default_effort": null,
         "from_listing": []
       }
     },
@@ -5359,7 +5594,8 @@
         "input_tokens": 0,
         "lifetime": null,
         "service_tier": null,
-        "at": "2027-01-10T06:00:00.000Z"
+        "at": "2027-01-10T06:00:00.000Z",
+        "api": null
       },
       "values": {
         "entries": [
@@ -5390,6 +5626,8 @@
           "text",
           "image"
         ],
+        "effort_updates": null,
+        "default_effort": null,
         "from_listing": []
       }
     },
@@ -5426,7 +5664,8 @@
         "input_tokens": 0,
         "lifetime": null,
         "service_tier": null,
-        "at": "2027-01-10T06:00:00.000Z"
+        "at": "2027-01-10T06:00:00.000Z",
+        "api": null
       },
       "values": {
         "entries": [
@@ -5448,6 +5687,8 @@
         "long_retention": null,
         "reasoning_levels": null,
         "input_kinds": null,
+        "effort_updates": null,
+        "default_effort": null,
         "from_listing": []
       }
     },
@@ -5484,7 +5725,8 @@
         "input_tokens": 0,
         "lifetime": null,
         "service_tier": null,
-        "at": "2027-01-10T06:00:00.000Z"
+        "at": "2027-01-10T06:00:00.000Z",
+        "api": null
       },
       "values": {
         "entries": [
@@ -5506,6 +5748,8 @@
         "long_retention": null,
         "reasoning_levels": [],
         "input_kinds": null,
+        "effort_updates": null,
+        "default_effort": null,
         "from_listing": [
           "window"
         ]
@@ -5544,7 +5788,8 @@
         "input_tokens": 0,
         "lifetime": null,
         "service_tier": null,
-        "at": "2027-01-10T06:00:00.000Z"
+        "at": "2027-01-10T06:00:00.000Z",
+        "api": null
       },
       "values": {
         "entries": [
@@ -5573,6 +5818,8 @@
           "text",
           "image"
         ],
+        "effort_updates": null,
+        "default_effort": null,
         "from_listing": []
       }
     },
@@ -5609,7 +5856,8 @@
         "input_tokens": 0,
         "lifetime": null,
         "service_tier": null,
-        "at": "2027-01-10T06:00:00.000Z"
+        "at": "2027-01-10T06:00:00.000Z",
+        "api": null
       },
       "values": {
         "entries": [
@@ -5631,6 +5879,8 @@
         "long_retention": null,
         "reasoning_levels": null,
         "input_kinds": null,
+        "effort_updates": null,
+        "default_effort": null,
         "from_listing": [
           "window"
         ]
@@ -5669,7 +5919,8 @@
         "input_tokens": 0,
         "lifetime": null,
         "service_tier": null,
-        "at": "2027-01-10T06:00:00.000Z"
+        "at": "2027-01-10T06:00:00.000Z",
+        "api": null
       },
       "values": {
         "entries": [
@@ -5697,6 +5948,8 @@
         "input_kinds": [
           "text"
         ],
+        "effort_updates": null,
+        "default_effort": null,
         "from_listing": []
       }
     },
@@ -5726,7 +5979,8 @@
         "input_tokens": 0,
         "lifetime": null,
         "service_tier": null,
-        "at": "2027-01-10T06:00:00.000Z"
+        "at": "2027-01-10T06:00:00.000Z",
+        "api": null
       },
       "values": {
         "entries": [
@@ -5756,6 +6010,8 @@
           "image",
           "text"
         ],
+        "effort_updates": true,
+        "default_effort": "high",
         "from_listing": []
       }
     },
@@ -5775,7 +6031,8 @@
         "input_tokens": 0,
         "lifetime": null,
         "service_tier": null,
-        "at": "2027-01-10T06:00:00.000Z"
+        "at": "2027-01-10T06:00:00.000Z",
+        "api": null
       },
       "values": {
         "entries": [
@@ -5804,8 +6061,258 @@
           "text",
           "image"
         ],
+        "effort_updates": true,
+        "default_effort": "high",
         "from_listing": []
       }
+    },
+    {
+      "id": "effort-the-format-has-its-own",
+      "says": "The effort of a request sent in a format whose item effort_by_api has: that item. On acme/acme-vision the entry does not let the effort change mid-conversation (effort_updates false), its Responses API does (true); both default to medium.",
+      "route": {
+        "kind": "pi_key",
+        "pi_provider": "acme",
+        "pi_model": "acme-vision"
+      },
+      "situation": {
+        "input_tokens": 0,
+        "lifetime": null,
+        "service_tier": null,
+        "at": "2027-01-10T06:00:00.000Z",
+        "api": "responses"
+      },
+      "values": {
+        "entries": [
+          "acme/acme-vision"
+        ],
+        "access": "api",
+        "billing": "per_use",
+        "price_from": null,
+        "price": {
+          "input": 2,
+          "output": 10,
+          "cache_read": 0.2,
+          "cache_write": 2.5
+        },
+        "window": 400000,
+        "max_output": 64000,
+        "lifetime_s": 300,
+        "long_retention": {
+          "value": "1h"
+        },
+        "reasoning_levels": [
+          "none",
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ],
+        "input_kinds": [
+          "text",
+          "image",
+          "pdf"
+        ],
+        "effort_updates": true,
+        "default_effort": "medium",
+        "from_listing": []
+      },
+      "rules": [
+        "R1"
+      ]
+    },
+    {
+      "id": "effort-a-format-with-no-item",
+      "says": "The same reading for a request in a format effort_by_api has no item for (chat-completions), or of a client that does not know its format (api null): the reading's own effort_updates and default_effort.",
+      "route": {
+        "kind": "pi_key",
+        "pi_provider": "acme",
+        "pi_model": "acme-vision"
+      },
+      "situation": {
+        "input_tokens": 0,
+        "lifetime": null,
+        "service_tier": null,
+        "at": "2027-01-10T06:00:00.000Z",
+        "api": "chat-completions"
+      },
+      "values": {
+        "entries": [
+          "acme/acme-vision"
+        ],
+        "access": "api",
+        "billing": "per_use",
+        "price_from": null,
+        "price": {
+          "input": 2,
+          "output": 10,
+          "cache_read": 0.2,
+          "cache_write": 2.5
+        },
+        "window": 400000,
+        "max_output": 64000,
+        "lifetime_s": 300,
+        "long_retention": {
+          "value": "1h"
+        },
+        "reasoning_levels": [
+          "none",
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ],
+        "input_kinds": [
+          "text",
+          "image",
+          "pdf"
+        ],
+        "effort_updates": false,
+        "default_effort": "medium",
+        "from_listing": []
+      },
+      "rules": [
+        "R1"
+      ]
+    },
+    {
+      "id": "r8-effort-the-one-they-all-state",
+      "says": "Two readings behind one name that state the same switch and the same default (true, high): those, though they are from different sources. They are values, not lists.",
+      "route": {
+        "kind": "provimux",
+        "model": "acme-sight",
+        "accounts": [
+          {
+            "access": "login",
+            "answered": [
+              "acme-plan/acme-sight"
+            ],
+            "expected": null,
+            "adds": {}
+          },
+          {
+            "access": "key",
+            "answered": [
+              "acme/acme-sight"
+            ],
+            "expected": null,
+            "adds": {}
+          }
+        ]
+      },
+      "situation": {
+        "input_tokens": 0,
+        "lifetime": null,
+        "service_tier": null,
+        "at": "2027-01-10T06:00:00.000Z",
+        "api": null
+      },
+      "values": {
+        "entries": [
+          "acme-plan/acme-sight",
+          "acme/acme-sight"
+        ],
+        "access": null,
+        "billing": "reference",
+        "price_from": "acme/acme-sight",
+        "price": {
+          "input": 2,
+          "output": 10,
+          "cache_read": 0.2,
+          "cache_write": 2.5
+        },
+        "window": 200000,
+        "max_output": 64000,
+        "lifetime_s": 240,
+        "long_retention": null,
+        "reasoning_levels": [
+          "low",
+          "medium",
+          "high"
+        ],
+        "input_kinds": [
+          "text",
+          "image"
+        ],
+        "effort_updates": true,
+        "default_effort": "high",
+        "from_listing": []
+      },
+      "rules": [
+        "R1",
+        "R8"
+      ]
+    },
+    {
+      "id": "r8-effort-one-states-none",
+      "says": "Two readings behind one name, sent in the Responses format: the switch is true on both (the key's Responses item, the login's own), so true; the key's default is medium and the login states none, so the default effort is unknown.",
+      "route": {
+        "kind": "provimux",
+        "model": "acme-vision",
+        "accounts": [
+          {
+            "access": "login",
+            "answered": [
+              "acme-plan/acme-vision"
+            ],
+            "expected": null,
+            "adds": {}
+          },
+          {
+            "access": "key",
+            "answered": [
+              "acme/acme-vision"
+            ],
+            "expected": null,
+            "adds": {}
+          }
+        ]
+      },
+      "situation": {
+        "input_tokens": 0,
+        "lifetime": null,
+        "service_tier": null,
+        "at": "2027-01-10T06:00:00.000Z",
+        "api": "responses"
+      },
+      "values": {
+        "entries": [
+          "acme-plan/acme-vision",
+          "acme/acme-vision"
+        ],
+        "access": null,
+        "billing": "reference",
+        "price_from": "acme/acme-vision",
+        "price": {
+          "input": 2,
+          "output": 10,
+          "cache_read": 0.2,
+          "cache_write": 2.5
+        },
+        "window": 200000,
+        "max_output": 64000,
+        "lifetime_s": 240,
+        "long_retention": null,
+        "reasoning_levels": [
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ],
+        "input_kinds": [
+          "text",
+          "image"
+        ],
+        "effort_updates": true,
+        "default_effort": null,
+        "from_listing": []
+      },
+      "rules": [
+        "R1",
+        "R8"
+      ]
     }
   ]
 }

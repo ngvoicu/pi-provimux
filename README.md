@@ -44,7 +44,7 @@ see [Credits](#credits).
 | Command | What it does | When you would use it |
 | ------- | ------------ | --------------------- |
 | `/login Provimux` | Connects Pi to your server: asks for its address and key, checks that the server answers its model list with them, and loads its models. | The first time, or when the server's address or key changes. |
-| `/provimux-refresh` | Reloads the model list from your server, with the accounts behind each model and the providers.dev entries their answers named; each model is registered again with providers.dev's values for those entries. | You added or removed a model, an account or a priority on the server, and Pi is still running. |
+| `/provimux-refresh` | Reloads the model list from your server, with the accounts behind each model and the providers.dev entries their answers named; each model is registered again with providers.dev's values for those entries. It then lists the models whose effort switch or default effort providers.dev does not publish. | You added or removed a model, an account or a priority on the server, and Pi is still running. |
 | `/fast` | Turns Fast mode on or off, saved for later starts: asks the server for its priority service tier on Provimux models whose entry lists a service tier, which can cost more. | You want quicker answers and accept that they may cost more. |
 | `/ultrafast` | Turns Ultra Fast mode on or off, saved for later starts: asks the server for its Ultra Fast service tier on Provimux models whose entry lists a service tier. | You want the fastest tier the server offers for the model. |
 | `/pause` | Holds each new model request Pi sends, in every Pi window with pi-provimux that shares your `~/.pi/agent`, until you type `/continue`. | You need Pi to stop sending for a while, for example while you change something on the server. |
@@ -108,6 +108,10 @@ Reloaded 42 Provimux models from http://127.0.0.1:8317/v1/models?client_version=
 
 If the reload fails: `Could not reload the Provimux models: …. Check that the server is running, or type /login Provimux to change its address or key.`
 With no key set up at all (no login, no `apiKey` in `provimux.json`, no `PROVIMUX_API_KEY`): `Provimux has no key set up (no login, no apiKey in provimux.json, no PROVIMUX_API_KEY), so there is no model list to reload. Type /login Provimux (or /login provimux) and enter your server's address and key.`
+
+Where providers.dev publishes no effort switch or no default effort for a model with thinking levels, the message goes
+on with one line per such model: what is unknown, and what Pi does instead (see
+[Where the effort is unknown](#every-value-from-providersdev)). Pi says this nowhere else, not at start.
 
 **What it changes, and for how long.** The model list, in this Pi and in the saved list (`provimux-models.json`) the
 next start begins with. When Provimux has a key, each start also reloads the list by itself: with a saved list for
@@ -570,7 +574,7 @@ removes or changes that first item.
 
 ## Cache-preserving thinking level changes
 
-Models whose providers.dev entry publishes `effort_updates: true` (for the format the model is sent in: `api.responses` or `api.messages`, else the entry's own capabilities) get Pi's cache-preserving mid-session thinking level changes, with placement following the OpenAI documentation: the effort of the first turn becomes the fixed request-level `reasoning.effort`, and each later change is carried by a `configuration_update` input item placed immediately before the user message it applies to, so switching levels mid-session keeps the prompt prefix — and the upstream prompt cache — intact instead of rewriting it. WebSocket `previous_response_id` continuation also survives level changes. Pi's Codex adapter carries these changes itself; the provider only moves the items to the placement above. Pi records the level it sent on each reply, `none` with thinking off.
+Models whose providers.dev summary publishes that the effort may change mid-conversation (`effort.updates: true`, API 1.28.0; for the format the model is sent in, its item of `effort.apis` for `responses` or `messages`, else the entry's own) get Pi's cache-preserving mid-session thinking level changes, with placement following the OpenAI documentation: the effort of the first turn becomes the fixed request-level `reasoning.effort`, and each later change is carried by a `configuration_update` input item placed immediately before the user message it applies to, so switching levels mid-session keeps the prompt prefix — and the upstream prompt cache — intact instead of rewriting it. WebSocket `previous_response_id` continuation also survives level changes. Pi's Codex adapter carries these changes itself; the provider only moves the items to the placement above. Pi records the level it sent on each reply, `none` with thinking off.
 
 providers.dev's answers are kept for a day at `~/.pi/agent/tmp/providers-dev-data.json` (see [Every value from providers.dev](#every-value-from-providersdev)). The copies older versions kept (`providers-dev-prices.json`, `models-dev-cache.json`) are no longer read and can be deleted.
 
@@ -749,8 +753,8 @@ owner, not the account's credential or host.
 | A subscription | its `billing: reference` entry already carries the API list price of `price_from` in its own price fields | `billing: not_applicable`: 0 |
 | Context window | `safe.input_window.value`, else the provider's listing (`max_input`, else `context_window`) | 0, Pi's own mark for a window it does not know (below) |
 | Output limit | `safe.max_output.value`, else the listing's `max_output` | 0, and no output limit is sent; the model is not sent in Claude's format (below) |
-| Effort changed mid-conversation | the entry in full: `api.<format>.capabilities.effort_updates`, else `capabilities.effort_updates` | Pi's own behaviour: no switch |
-| The effort of a request that names none | the entry in full: `capabilities.reasoning.default` (an effort) | Pi's own behaviour: the effort Pi sends |
+| Effort changed mid-conversation | the summary's `effort` (API 1.28.0): the item of `effort.apis` for the format the model is sent in (`responses`, `messages`), else `effort.updates` | Pi's own behaviour: no switch |
+| The effort of a request that names none | the summary's `effort`, the same way: `default`. providers.dev publishes one only where someone states it (on a plan, only that plan's own page), never models.dev's by assumption | Pi's own behaviour: the effort Pi sends, none filled in |
 | Thinking levels | the listing's `reasoning.levels` (`none` is Pi's off); a level Pi has no slot for is not offered | none: thinking off only |
 | Kinds of input | the listing's `input_modalities` (text, image) | text only |
 
@@ -762,15 +766,26 @@ at `message_end`, before the session stores it, so pi-provimux settles each name
 and sums is the answering entry's price. An answer that names no entry keeps Pi's estimate.
 
 pi-provimux asks providers.dev only by provider: for each provider of the entries your server names,
-`/api/v1/providers/{provider}?view=full` (its summaries, and its entries in full, which carry `effort_updates` and
-the default effort) and `/api/v1/listings/{provider}`, with `/api/v1/meta`. No request names a model. Each answer is
+`/api/v1/providers/{provider}?view=full` (its summaries, with each entry's `effort`; no value is read from its
+entries in full) and `/api/v1/listings/{provider}`, with `/api/v1/meta`. No request names a model. Each answer is
 kept for a day at `~/.pi/agent/tmp/providers-dev-data.json` (owner-only, 0600), with the `ETag` it came with and
 the dataset it is of. After a day it asks again with `If-None-Match`, and a 304 keeps what is held; when the
 dataset's version changed, every answer is asked again. Two datasets are never mixed: the values come from answers
 of one dataset, and when a later dataset could be read only in part, the last complete set is used and Pi's log says
 which dataset and date it is. When providers.dev cannot be reached it uses that copy, however old; with none, every
-value is unknown. With Pi offline it uses the copy only. Models whose effort switch or default effort is not
-published are named once in Pi's log.
+value is unknown. With Pi offline it uses the copy only. A copy from before providers.dev's API 1.28.0 has no
+`effort`: the switch and the default effort are then unknown until the next read. Where several entries may answer a
+model, each is the one they all state, unknown where two differ or one states none (R8).
+
+**Where the effort is unknown.** Nothing is said at start: Pi behaves there as it always did, so nothing is wrong.
+[`/provimux-refresh`](#provimux-refresh) lists, after its reload, every model with thinking levels whose effort switch
+or default effort providers.dev does not publish, one line per model, with what Pi does instead:
+
+```text
+Effort: providers.dev publishes no effort switch or no default effort for 2 models (nothing is wrong: Pi behaves there as it always did):
+• glm-5.1: no mid-conversation effort switch and no default effort published. Pi: a change of thinking level is sent as Pi always sends it, not as a mid-conversation switch; each request carries the effort of the level you pick, as Pi builds it, and none is filled in.
+• gpt-6.2-astra: no default effort published. Pi: each request carries the effort of the level you pick, as Pi builds it, and none is filled in.
+```
 
 **An unknown window and output limit, in Pi.** Pi (1.6.0 and 1.7.0) marks a window it does not know as 0: its context
 usage shows none, its check before a prompt compacts by no window, and it fits no output limit to a window of 0. One

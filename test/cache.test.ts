@@ -1345,11 +1345,11 @@ describe("provider startup cache behavior", () => {
 	});
 });
 
-describe("what providers.dev does not publish, said once", () => {
-	it("models whose effort switch or default effort is unknown: Pi's own behaviour, said once in the log, not at every load", async () => {
+describe("what providers.dev does not publish of the effort: in /provimux-refresh's report, never at start", () => {
+	it("models whose effort switch or default effort is unknown: nothing in the log, one line per model in the report", async () => {
 		await withTempAgentDir(async (agentDir) => {
 			writeConfig(agentDir, { baseUrl: "http://127.0.0.1:8317", apiKey: "key" });
-			// acme/acme-large's values, with levels; no entry in full is published, so neither is known.
+			// acme/acme-large's values, with levels; its summary states no effort (null), so neither is known.
 			const data = withEntry(exampleDataset(), "openai/gpt-reasoner");
 			const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
 				const url = String(input);
@@ -1362,20 +1362,62 @@ describe("what providers.dev does not publish, said once", () => {
 				});
 			});
 			const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+			const error = vi.spyOn(console, "error").mockImplementation(() => {});
 			const { pi, commands } = createPiMock();
 			try {
+				// The start's load.
 				await providerExtension(pi);
-				const ctx = { ui: { notify: vi.fn() } } as unknown as ExtensionCommandContext;
+				await vi.waitFor(() => expect(fetchMock).toHaveBeenCalled());
+				const notify = vi.fn();
+				const ctx = { ui: { notify } } as unknown as ExtensionCommandContext;
 				await commands.get("provimux-refresh")!.handler("", ctx);
-				const said = warn.mock.calls
+				const logged = [...warn.mock.calls, ...error.mock.calls]
 					.map((call) => call.map(String).join(" "))
 					.filter((line) => line.includes("effort"));
-				expect(said).toHaveLength(1);
-				expect(said[0]).toContain("gpt-reasoner");
-				expect(said[0]).toContain("Pi's own behaviour");
+				expect(logged).toEqual([]);
+				const [report, level] = notify.mock.calls.at(-1) as [string, string];
+				expect(level).toBe("info");
+				expect(report).toContain("Reloaded 1 Provimux models");
+				expect(report.split("\n").slice(1)).toEqual([
+					"Effort: providers.dev publishes no effort switch or no default effort for 1 model (nothing is wrong: Pi behaves there as it always did):",
+					"• gpt-reasoner: no mid-conversation effort switch and no default effort published. Pi: a change of thinking level is sent as Pi always sends it, not as a mid-conversation switch; each request carries the effort of the level you pick, as Pi builds it, and none is filled in.",
+				]);
 			} finally {
 				fetchMock.mockRestore();
 				warn.mockRestore();
+				error.mockRestore();
+			}
+		});
+	});
+
+	it("both published: the report has no effort paragraph", async () => {
+		await withTempAgentDir(async (agentDir) => {
+			writeConfig(agentDir, { baseUrl: "http://127.0.0.1:8317", apiKey: "key" });
+			const data = withEntry(exampleDataset(), "openai/gpt-reasoner");
+			const summary = data.summaries.find((one) => one.ref === "openai/gpt-reasoner") as Record<string, unknown>;
+			summary.effort = { updates: true, default: "medium", default_from: null, apis: [] };
+			const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+				const url = String(input);
+				const answer = providersDevAnswer(data, url);
+				if (answer) return answer;
+				if (url.includes("client_version")) return Response.json({ models: [createCodexModel("gpt-reasoner")] });
+				return Response.json({
+					contract: 2,
+					data: [{ id: "gpt-reasoner", accounts: named("openai/gpt-reasoner") }],
+				});
+			});
+			const { pi, commands } = createPiMock();
+			try {
+				await providerExtension(pi);
+				const notify = vi.fn();
+				await commands
+					.get("provimux-refresh")!
+					.handler("", { ui: { notify } } as unknown as ExtensionCommandContext);
+				const [report] = notify.mock.calls.at(-1) as [string];
+				expect(report).toContain("Reloaded 1 Provimux models");
+				expect(report).not.toContain("Effort");
+			} finally {
+				fetchMock.mockRestore();
 			}
 		});
 	});

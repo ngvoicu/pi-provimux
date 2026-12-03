@@ -506,7 +506,8 @@ interface Run {
 /**
  * providers.dev's answers for the fixture's entries (`fixture/<slug>`), fresh on disk as the extension keeps them: an
  * online Pi has no reason to ask providers.dev. Each entry: a window of 160,000, an output limit of 2,000, no price, the
- * fixture's levels as its listing's, and its effort switch (`effortUpdates`) as its entry's `effort_updates`.
+ * fixture's levels as its listing's, and its effort switch (`effortUpdates`) as its summary's `effort.updates` (API
+ * 1.28.0), with no default effort published.
  */
 function writeProvidersDev(): void {
 	const summary = (m: FixtureModel) => ({
@@ -527,6 +528,7 @@ function writeProvidersDev(): void {
 		cache_lifetime: { lifetimes: [] },
 		request_controls: { items: [] },
 		pi: null,
+		effort: { updates: m.effortUpdates ? true : null, default: null, default_from: null, apis: [] },
 	});
 	const listing = {
 		provider: "fixture",
@@ -552,17 +554,12 @@ function writeProvidersDev(): void {
 			metas: { fixture: meta },
 			previous: {},
 			answers: {
-				// The provider in full: its summaries, and each entry with effort_updates where the fixture says so
-				// (published), else none (unknown).
+				// The provider in full: its summaries, each with effort.updates true where the fixture says so (published),
+				// else null (unknown), and its entries in full, which carry nothing read.
 				[providerUrl("fixture")]: held({
 					provider: { id: "fixture" },
 					entries: models.map(summary),
-					models: Object.fromEntries(
-						models.map((m) => [
-							m.slug,
-							{ id: m.slug, capabilities: m.effortUpdates ? { effort_updates: true } : {} },
-						]),
-					),
+					models: Object.fromEntries(models.map((m) => [m.slug, { id: m.slug, capabilities: {} }])),
 				}),
 				[listingUrl("fixture")]: held(listing),
 			},

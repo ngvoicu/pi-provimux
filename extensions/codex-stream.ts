@@ -195,7 +195,7 @@ interface WireInputItemLike {
  * Bodies without any configuration_update item are returned unchanged.
  *
  * The request-level effort is the first turn's. Where the first update names none, it is the effort providers.dev
- * publishes as the model's default (`defaultEffort`, its entry's `capabilities.reasoning.default`); where that is not
+ * publishes as the model's default (`defaultEffort`, the summary's `effort` for the model's format, API 1.28.0); where none is
  * published either, Pi's own request is left as Pi built it: no effort is put in.
  */
 export function reshapeConfigurationUpdates<T extends Record<string, unknown>>(body: T, defaultEffort?: string): T {

@@ -36,6 +36,7 @@ import {
 	type ProvimuxCodexStreamSimple,
 	wrapStreamForServiceTier,
 } from "./codex-stream.ts";
+import { effortGapsReport } from "./effort-notes.ts";
 import { FastModeController, type FastPreference } from "./fast.ts";
 import { FastFooterController } from "./fast-footer.ts";
 import { GatewayList, type ListedSources, namedByModel, type SourcesReader } from "./gateway-list.ts";
@@ -46,6 +47,7 @@ import {
 	DEFAULT_BASE_URL,
 	decodeRefreshMeta,
 	describeMissingConnection,
+	type EffortGap,
 	encodeRefreshMeta,
 	fetchModelSources,
 	firstNonEmpty,
@@ -105,6 +107,8 @@ interface RefreshResult {
 	modelCount: number;
 	modelsUrl: string;
 	staleCount?: number;
+	/** Reasoning models whose effort switch or default effort providers.dev does not publish (the report's lines). */
+	effortGaps?: EffortGap[];
 }
 
 export const DEFAULT_AUTO_RECOVERY_DELAY_MS = 60_000;
@@ -780,8 +784,9 @@ export function registerRefreshCommand(options: {
 					result.staleCount && result.staleCount > 0
 						? ` (${result.staleCount} of them missing from the server's list right now, kept from the saved list for a while)`
 						: "";
+				const effort = effortGapsReport(result.effortGaps);
 				ctx.ui.notify(
-					`Reloaded ${result.modelCount} ${providerName} models${staleSuffix} from ${result.modelsUrl}. /model shows the new list.`,
+					`Reloaded ${result.modelCount} ${providerName} models${staleSuffix} from ${result.modelsUrl}. /model shows the new list.${effort ? `\n${effort}` : ""}`,
 					"info",
 				);
 			} catch (error) {
@@ -987,8 +992,6 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 	let listsCredentials = false;
 	/** Said once per run: the gateway names no providers.dev entry, so every model's values are unknown (D3). */
 	let saidNoEntry = false;
-	/** Said once per run: models whose effort switch or default effort providers.dev does not publish. */
-	let saidEffortUnknown = false;
 	/** The dataset last said to be held instead of a later one that could not be read whole. */
 	let saidHeld: string | undefined;
 	/**
@@ -1029,14 +1032,8 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 				`providers.dev: the values are of dataset ${held.dataset} of ${held.generatedAt ?? "an unknown date"}: a later one is published and could not be read whole, so nothing of it is mixed in. It is read again at the next load.`,
 			);
 		}
-		if (loaded.effortUnknown && loaded.effortUnknown.length > 0 && !saidEffortUnknown) {
-			saidEffortUnknown = true;
-			const shown = loaded.effortUnknown.slice(0, 8).join(", ");
-			const more = loaded.effortUnknown.length > 8 ? ` and ${loaded.effortUnknown.length - 8} more` : "";
-			logWarn(
-				`providers.dev publishes no mid-conversation effort switch or no default effort for ${shown}${more}: Pi's own behaviour there (no switch; the effort Pi sends).`,
-			);
-		}
+		// An effort switch or a default effort providers.dev does not publish is not said here: Pi behaves there as it
+		// always did, so it is no fault. /provimux-refresh's report lists them, one line per model (effort-notes.ts).
 		const staleModels = loaded.models.filter((m) => m.stale);
 		latestStaleModelIds = staleModels.map((m) => m.id);
 
@@ -1370,6 +1367,7 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 				modelCount: loaded.models.length,
 				modelsUrl: loaded.modelsUrl,
 				staleCount: loaded.models.filter((m) => m.stale).length,
+				effortGaps: loaded.effortGaps ?? [],
 			};
 		} catch (error) {
 			if (!modelRefreshCoordinator.isCurrent(refresh.generation)) return undefined;

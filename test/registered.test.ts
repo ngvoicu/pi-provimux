@@ -8,6 +8,7 @@ import { FastModeController } from "../extensions/fast.ts";
 import {
 	applyFastMode,
 	loadMappedModels,
+	type MappedModels,
 	type PiProviderModel,
 	piCostOf,
 	requestLifetime,
@@ -64,7 +65,7 @@ interface Loaded {
 	models: Record<string, PiProviderModel>;
 	asked: string[];
 	namesEntries: boolean | undefined;
-	effortUnknown: string[] | undefined;
+	effortGaps: MappedModels["effortGaps"];
 }
 
 async function load(
@@ -116,7 +117,7 @@ async function load(
 		models: Object.fromEntries(loaded.models.map((model) => [model.id, model])),
 		asked,
 		namesEntries: loaded.namesEntries,
-		effortUnknown: loaded.effortUnknown,
+		effortGaps: loaded.effortGaps,
 	};
 }
 
@@ -423,6 +424,27 @@ describe("registeredValues, the function providers.dev's check calls", () => {
 		expect(values.input_kinds).toEqual(["text", "image"]);
 	});
 
+	it("the effort of the format the model is sent in: responses and messages each read their own item, else the entry's", () => {
+		const data = exampleDataset();
+		const summary = data.summaries.find((one) => one.ref === "acme/acme-large") as Record<string, unknown>;
+		summary.effort = {
+			updates: null,
+			default: "high",
+			default_from: null,
+			apis: [{ api: "messages", updates: false, default: "medium", default_from: null }],
+		};
+		const route = gatewayRoute("acme-large", [
+			{ provider: "acme", kind: "apikey", priority: 0, answered: ["acme/acme-large"] },
+		]);
+		const situation = { input_tokens: 0, lifetime: null, service_tier: null, at: "2027-01-10T06:00:00.000Z" };
+		const of = (format: "responses" | "messages") => {
+			const values = registeredValues(data, route, situation, format);
+			return [values.effort_updates, values.default_effort];
+		};
+		expect(of("responses")).toEqual([null, "high"]);
+		expect(of("messages")).toEqual([false, "medium"]);
+	});
+
 	it("the sizes at which a price changes are those the entries publish", () => {
 		expect(priceSizes(exampleDataset(), ["acme/acme-fast", "acme/acme-large"])).toEqual([100_000, 200_000]);
 		expect(priceSizes(exampleDataset(), [])).toEqual([]);
@@ -524,47 +546,115 @@ describe("providers.dev's answers, kept a day, asked again with If-None-Match", 
 	});
 });
 
-describe("the effort switch and the default effort, from the entry in full", () => {
-	/** acme/acme-large in full, as `/api/v1/entries/acme/acme-large` gives it. */
-	const full = (capabilities: Record<string, unknown>, api: Record<string, unknown> = {}) => ({
-		"acme/acme-large": { id: "acme-large", capabilities, api },
+describe("the effort switch and the default effort, as providers.dev publishes them (the summary's effort, API 1.28.0)", () => {
+	type Effort = {
+		updates: boolean | null;
+		default: string | null;
+		apis: Array<{ api: string; updates: boolean | null; default: string | null }>;
+	};
+	/** The dataset with a summary's `effort` set; undefined: removed, as in a copy from before 1.28.0. */
+	const withEffort = (efforts: Record<string, Effort | undefined>, full?: Record<string, unknown>) => {
+		const data = exampleDataset() as WorkedExamples["dataset"] & { full?: Record<string, unknown> };
+		for (const [ref, effort] of Object.entries(efforts)) {
+			const summary = data.summaries.find((one) => one.ref === ref) as Record<string, unknown>;
+			if (effort === undefined) delete summary.effort;
+			else summary.effort = { ...effort, default_from: null };
+		}
+		return full ? { ...data, full } : data;
+	};
+	const effort = (updates: boolean | null, value: string | null, apis: Effort["apis"] = []): Effort => ({
+		updates,
+		default: value,
+		apis,
 	});
 
-	it("effort_updates and reasoning.default of the entry: Pi's switch and the effort of a request that names none", async () => {
-		const data = {
-			...exampleDataset(),
-			full: full({
-				effort_updates: true,
-				reasoning: { supported: true, default: { type: "effort", value: "high" } },
-			}),
-		};
-		const large = (await load({ data })).models["acme-large"]!;
+	it("the entry's effort: Pi's switch and the effort of a request that names none", async () => {
+		const loaded = await load({ data: withEffort({ "acme/acme-large": effort(true, "high") }) });
+		const large = loaded.models["acme-large"]!;
 		expect(large.compat).toEqual({ supportsMidConvoEffort: true });
 		expect(large.reasoningDefault).toBe("high");
+		expect(loaded.effortGaps?.map((gap) => gap.id)).not.toContain("acme-large");
 	});
 
-	it("the format's own capabilities first (api.responses), then the entry's", async () => {
-		const data = {
-			...exampleDataset(),
-			full: full(
-				{ effort_updates: true, reasoning: { default: { type: "effort", value: "high" } } },
-				{ responses: { capabilities: { effort_updates: false, reasoning: { default: { value: "low" } } } } },
-			),
+	it("the item of effort.apis for the model's format (responses) first, then the entry's own", async () => {
+		const own = await load({
+			data: withEffort({
+				"acme/acme-large": effort(true, "high", [{ api: "responses", updates: false, default: "low" }]),
+			}),
+		});
+		expect(own.models["acme-large"]!.compat).toEqual({ supportsMidConvoEffort: false });
+		expect(own.models["acme-large"]!.reasoningDefault).toBe("low");
+		// An item for another format (messages) is not the model's: the entry's own.
+		const other = await load({
+			data: withEffort({
+				"acme/acme-large": effort(true, "high", [{ api: "messages", updates: false, default: "low" }]),
+			}),
+		});
+		expect(other.models["acme-large"]!.compat).toEqual({ supportsMidConvoEffort: true });
+		expect(other.models["acme-large"]!.reasoningDefault).toBe("high");
+	});
+
+	it("a coding plan no plan page speaks for: the full record's models.dev default (max) is not read, nothing is sent for it", async () => {
+		// The plan's entry, with levels; 105.0.15 read capabilities.reasoning.default of the entry in full and
+		// registered max. providers.dev publishes no default for it (effort null): none is registered.
+		const full = {
+			"acme-plan/acme-large": {
+				id: "acme-large",
+				capabilities: {
+					effort_updates: true,
+					reasoning: { supported: true, default: { type: "effort", value: "max" } },
+				},
+				api: {},
+			},
 		};
-		const large = (await load({ data })).models["acme-large"]!;
-		expect(large.compat).toEqual({ supportsMidConvoEffort: false });
-		expect(large.reasoningDefault).toBe("low");
+		const loaded = await load({
+			data: withEffort({ "acme-plan/acme-large": effort(null, null) }, full),
+			accounts: { ...ACCOUNTS, "acme-large": [account("oauth", ["acme-plan/acme-large"])] },
+		});
+		const large = loaded.models["acme-large"]!;
+		expect(large.reasoning).toBe(true);
+		expect(large).not.toHaveProperty("reasoningDefault");
+		expect(large).not.toHaveProperty("compat");
+		expect(loaded.effortGaps).toContainEqual({ id: "acme-large", switchUnknown: true, defaultUnknown: true });
 	});
 
-	it("not published: unknown, Pi's own behaviour (no switch, no default), and the model is named for the log", async () => {
-		const loaded = await load();
+	it("a copy from before 1.28.0 (no effort): unknown, Pi's own behaviour, listed for the report with what is unknown", async () => {
+		const loaded = await load({ data: withEffort({ "acme/acme-large": undefined }) });
 		const large = loaded.models["acme-large"]!;
 		expect(large).not.toHaveProperty("compat");
 		expect(large).not.toHaveProperty("reasoningDefault");
-		expect(loaded.effortUnknown).toContain("acme-large");
-		// A budget, not an effort, is no default effort.
-		const budget = { ...exampleDataset(), full: full({ reasoning: { default: { type: "budget", value: "1024" } } }) };
-		expect((await load({ data: budget })).models["acme-large"]).not.toHaveProperty("reasoningDefault");
+		expect(loaded.effortGaps).toContainEqual({ id: "acme-large", switchUnknown: true, defaultUnknown: true });
+	});
+
+	it("one of the two unknown: the gap says which", async () => {
+		const noDefault = await load({ data: withEffort({ "acme/acme-large": effort(true, null) }) });
+		expect(noDefault.models["acme-large"]!.compat).toEqual({ supportsMidConvoEffort: true });
+		expect(noDefault.models["acme-large"]).not.toHaveProperty("reasoningDefault");
+		expect(noDefault.effortGaps).toContainEqual({ id: "acme-large", switchUnknown: false, defaultUnknown: true });
+		const noSwitch = await load({ data: withEffort({ "acme/acme-large": effort(null, "medium") }) });
+		expect(noSwitch.models["acme-large"]!.reasoningDefault).toBe("medium");
+		expect(noSwitch.effortGaps).toContainEqual({ id: "acme-large", switchUnknown: true, defaultUnknown: false });
+	});
+
+	it("several entries (R8): the one they all state; unknown where two differ or one states none", async () => {
+		// A login on acme-plan/acme-large, its API fallback on acme/acme-large: both list low to high.
+		const pair = async (login: Effort, key: Effort) =>
+			(
+				await load({
+					data: withEffort({ "acme-plan/acme-large": login, "acme/acme-large": key }),
+					accounts: {
+						...ACCOUNTS,
+						"acme-large": [account("oauth", ["acme-plan/acme-large"]), account("apikey", ["acme/acme-large"])],
+					},
+				})
+			).models["acme-large"]!;
+		const same = await pair(effort(true, "high"), effort(true, "high"));
+		const differ = await pair(effort(true, "high"), effort(false, "low"));
+		const silent = await pair(effort(true, "high"), effort(null, null));
+		expect([same.reasoning, differ.reasoning, silent.reasoning]).toEqual([true, true, true]);
+		expect([same.compat?.supportsMidConvoEffort, same.reasoningDefault]).toEqual([true, "high"]);
+		expect([differ.compat?.supportsMidConvoEffort, differ.reasoningDefault]).toEqual([undefined, undefined]);
+		expect([silent.compat?.supportsMidConvoEffort, silent.reasoningDefault]).toEqual([undefined, undefined]);
 	});
 });
 

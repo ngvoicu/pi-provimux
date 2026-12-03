@@ -2,8 +2,9 @@
  * providers.dev's answers this extension reads its values from, and nothing else. For every provider an entry the
  * gateway names is at, two requests, both naming the provider only:
  * - `/api/v1/providers/{provider}?view=full`: the summaries of its entries (`entries`, the same as
- *   `/api/v1/entries?provider=…`, whole, not paged) and its entries in full (`models`, by model id), which carry the
- *   capabilities a summary does not (`effort_updates`, `capabilities.reasoning.default`);
+ *   `/api/v1/entries?provider=…`, whole, not paged, with each entry's `effort` since API 1.28.0) and its entries in full
+ *   (`models`, by model id), kept beside them; no value is read from an entry's full record (its
+ *   `capabilities.reasoning.default` is models.dev's, which providers.dev does not publish as the entry's default);
  * - `/api/v1/listings/{provider}`: what its models accept, and a limit an entry lacks.
  * And `/api/v1/meta` for the dataset's version and date. No request names a model.
  *

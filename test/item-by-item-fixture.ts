@@ -70,8 +70,9 @@ export const NO_CAP_KEY = "anthropic-key/opus-nocap";
  * The dataset of the shapes:
  * - Terra: the login's entry `low` to `max`, text and image, 920,870 / 128,000; the key's `none` and `low` to `max`,
  *   text, image and pdf, 922,000 / 128,000. Both offer Fast (priority) and Ultra Fast at one base price ($2/$10);
- *   the key's Fast is dearer ($6/$30 against $4/$20). Both entries in full state an effort switch and a default
- *   effort, which Pi is given only for a model with levels.
+ *   the key's Fast is dearer ($6/$30 against $4/$20). Both summaries publish an effort switch and a default effort
+ *   (`effort`, API 1.28.0; their entries in full state the same, as 105.0.15 read it), which Pi is given only for a
+ *   model with levels.
  * - Opus: the login's entry (a subscription counted at a reference price) `low` to `max`, text and image, and no
  *   service tier; the key's the same levels, text, image and pdf, at $3/$15, with Fast.
  * - `NO_KINDS_KEY`: Terra's key with no kinds of input stated. `LOW_LOGIN` lists `low`, `HIGH_KEY` `none` and `high`;
@@ -120,6 +121,10 @@ export function itemByItemDataset(): Dataset {
 	listed(data, NO_CAP_KEY, { levels: LEVELS, kinds: ["text", "image", "pdf"], window: 1_000_000, output: null });
 	const capabilities = { effort_updates: true, reasoning: { default: { type: "effort", value: "medium" } } };
 	data.full = { [TERRA_LOGIN]: { capabilities }, [TERRA_KEY]: { capabilities } };
+	for (const ref of [TERRA_LOGIN, TERRA_KEY]) {
+		const summary = data.summaries.find((one) => one.ref === ref)!;
+		summary.effort = { updates: true, default: "medium", default_from: null, apis: [] };
+	}
 	return data;
 }
 

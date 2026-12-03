@@ -6,6 +6,26 @@ or start Pi again. A bare `pi update` updates Pi itself, not this extension.
 
 ## Unreleased
 
+**The default effort is the one providers.dev publishes.** pi-provimux read a model's default effort, and whether its
+effort may change mid-conversation, from the providers.dev entry's full record, whose default is models.dev's. On
+fourteen coding-plan models (MiniMax, Volcengine, Z.AI, Zhipu) that is `max`, which no plan states, and it was
+registered as the model's default. Both now come from what providers.dev publishes for the entry (the summary's
+`effort`, API 1.28.0), for the format the model is sent in: a default only where someone states it, on a plan only
+that plan's own page. Where it states none, none is registered, and the request carries the level you pick, as Pi
+builds it. Where several accounts serve a model, each is the one their entries all state, unknown where two differ or
+one states none. A providers.dev copy from before 1.28.0 has no `effort`: both are unknown until the next read.
+
+- **Coding-plan models with no published default:** `max` is no longer registered. A request used the registered
+  default only where the effort may change mid-conversation and the first change names no effort; those fourteen
+  publish no such switch, so their requests are the same as before.
+- **OpenAI key models with a published `medium`, Claude logins:** as before, requests included.
+- **The saved model list** of 105.0.15 is not used (it holds models.dev's default): the first start after updating
+  reads the list from your server before Pi starts, as a start without a saved list does.
+
+**No effort notice at start.** "providers.dev publishes no mid-conversation effort switch or no default effort for …"
+no longer appears at start: Pi behaves there as it always did, so nothing is wrong. `/provimux-refresh` lists those
+models after its reload, one line per model, with what is unknown and what Pi does instead.
+
 **Whether your server stated `adds`, for pi-cache-keeper.** Each account of `model-upstreams` now carries
 `addsStated`: `true` where the server's row states `adds` (`{}`, an object or `null`), `false` where it states none
 (Provimux before 8.1.8-pmx.4). `adds` is given as before (`{}` where none was stated), for a reader that does not read
