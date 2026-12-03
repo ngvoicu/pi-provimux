@@ -11,7 +11,7 @@ starts, or with `/provimux-refresh`). With Provimux, each model's name also says
 (`Anthropic api, fallback OpenRouter api`), the footer names the service that answered (`answered: OpenRouter api`),
 and pi-cache-keeper is told which [providers.dev](https://providers.dev) entry answered. Every value Pi registers for a model (price, window, output limit, thinking levels, kinds of input) is providers.dev's, for the entry your server names; see [Every value from providers.dev](#every-value-from-providersdev). With CLIProxyAPI, which names no entry, those values are unknown (0), the other Provimux parts stay quiet, and everything else works except `/provimux-route`, which needs Provimux.
 
-It needs Pi 1.6.0 or newer, and a running Provimux or CLIProxyAPI with a client key for Pi. The entries, and so
+It needs Pi 1.8.0 or newer (it is tested on the latest Pi), and a running Provimux or CLIProxyAPI with a client key for Pi. The entries, and so
 every providers.dev value, need **Provimux 8.1.8-pmx.4 or newer**: an older Provimux names no entry in its model list,
 and every value is then unknown (0), as with CLIProxyAPI.
 
@@ -359,7 +359,7 @@ follows the original's releases: once a day old, one that merges cleanly and pas
 and released, with no person in between: this is switched on. [docs/FOLLOWING.md](docs/FOLLOWING.md) says how, and
 what that accepts.
 
-It needs Pi 1.6.0 or newer.
+It needs Pi 1.8.0 or newer, and is tested on the latest Pi.
 
 ## Login-style setup (recommended)
 

@@ -4,8 +4,8 @@
 it, with no person in between: the owner's choice of fully automatic releases (2.8, the risk he accepted in 6.2). A
 dry run is only one asked for by hand with `dry_run=yes` (4.5). When a build shows this file wrong, it is corrected.
 
-**pi 1.6.0 or newer only** (the owner's decision of 2026-11-24). `peerDependencies` say `>=1.6.0`; the lockfile's pi
-is the latest pi (1.8.0, from 2026-12-03), and every check runs on it. The fork carries no code for older pi, and none for its own older versions or
+**pi 1.8.0 or newer only, tested on the latest pi** (the owner's decision of 2026-12-03, replacing 1.6.0 of
+2026-11-24). `peerDependencies` say `>=1.8.0`; the lockfile's pi is the latest pi (1.8.0), and every check runs on it. The fork carries no code for older pi, and none for its own older versions or
 their files (2.3).
 
 - **The original:** `router-for-me/pi-cliproxyapi-provider` (MIT), npm `@router-for-me/pi-cliproxyapi-provider`.
@@ -200,7 +200,7 @@ Every job checks out the run's own commit (`github.sha`, the `main` the run name
 | Job | What it does | What it runs | Permissions |
 |---|---|---|---|
 | `prepare` | Selects the release and binds it to npm's tarball (2.1, 2.2). Decides whether there is anything to do. Runs the guard on git objects (paths and kinds of file) before anything is written, then merges `B` into `main` in a temporary worktree, applies the file rules (2.5), stamps the version and the changelog (3) and runs the whole guard (2.6). Uploads the candidate as a git bundle. | git, `npm view` and npm's tarball (data, never run), `npm pack --dry-run --ignore-scripts` on `B`'s regular files written out (a list, nothing run), `jq`, the run's own scripts. No code of the original or of the candidate. | `contents: read` |
-| `test (candidate)` | Writes the candidate's tree with `git checkout-index` (no `.git`, no export attribute) to a folder of its own, then **in a container** (pinned `node:24` image) that gets that tree, this run's scripts read-only and the network, and none of the runner's variables, tokens or caches: `npm pack` of the clean tree, before anything is installed; `npm ci`; **that archive loaded by pi's own loader** from a consumer folder of its own (`load.mjs`, 4.2); `npm run check`, on the lockfile's pi, 1.6.0 (4.2, "The pi version"). | **The original's and the fork's code, and their dev dependencies**, in the container. | `contents: read`, `actions: read` |
+| `test (candidate)` | Writes the candidate's tree with `git checkout-index` (no `.git`, no export attribute) to a folder of its own, then **in a container** (pinned `node:24` image) that gets that tree, this run's scripts read-only and the network, and none of the runner's variables, tokens or caches: `npm pack` of the clean tree, before anything is installed; `npm ci`; **that archive loaded by pi's own loader** from a consumer folder of its own (`load.mjs`, 4.2); `npm run check`, on the lockfile's pi, the latest, 1.8.0 (4.2, "The pi version"). | **The original's and the fork's code, and their dev dependencies**, in the container. | `contents: read`, `actions: read` |
 | `test (original)` | The same on `B` alone. Information only: it tells the owner whether a failure is the original's own. It never decides. | **The original's code**, in the container. | `contents: read` |
 | `land` | Needs `prepare` and a successful `test (candidate)`. Takes the bundle by the id and digest `prepare` output, checks it is the commit `prepare` named, then **checks it again by content** (`follow.sh recheck`: the whole guard, and npm's tarball against `M`'s second parent), pushes it to `main` without force, then starts `publish.yml`. | git, `gh`, the run's own scripts. | `contents: write`, `actions: write`; environment `main-only` |
 | `report` | Always. Writes the issue (2.7). | The run's own script, `gh`. | `issues: write`; environment `main-only` |
@@ -836,6 +836,7 @@ itself and leaves extensions as they are; `pi update --all` updates both.
 - The numbering `105.0.1` (3.1): the base is in the number and it is a plain version.
 - The trusted publisher may `npm publish` directly (no staging).
 - pi 1.6.0 or newer only, and no code for the extension's own older versions or their files (2026-11-24).
+- pi 1.8.0 or newer only, and every check on the latest pi (2026-12-03).
 
 ## 9. What was checked while building
 
