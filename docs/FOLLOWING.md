@@ -4,8 +4,8 @@
 it, with no person in between: the owner's choice of fully automatic releases (2.8, the risk he accepted in 6.2). A
 dry run is only one asked for by hand with `dry_run=yes` (4.5). When a build shows this file wrong, it is corrected.
 
-**pi 1.6.0 or newer only** (the owner's decision of 2026-11-24). `peerDependencies` say `>=1.6.0`, the lockfile's pi
-is 1.6.0, and every check runs on it. The fork carries no code for older pi, and none for its own older versions or
+**pi 1.6.0 or newer only** (the owner's decision of 2026-11-24). `peerDependencies` say `>=1.6.0`; the lockfile's pi
+is the latest pi (1.8.0, from 2026-12-03), and every check runs on it. The fork carries no code for older pi, and none for its own older versions or
 their files (2.3).
 
 - **The original:** `router-for-me/pi-cliproxyapi-provider` (MIT), npm `@router-for-me/pi-cliproxyapi-provider`.
@@ -533,7 +533,7 @@ file's sha512), and the OIDC exchange and provenance do not depend on the argume
 package the manifest names, and the provenance statement's subject is that name, version and the uploaded bytes'
 sha512. The trusted publisher accepts it: every version since 105.0.2 was published this way.
 
-**The pi version.** `npm ci` gives the lockfile's pi, 1.6.0, the floor `peerDependencies` name; the check step
+**The pi version.** `npm ci` gives the lockfile's pi, the latest (1.8.0); `peerDependencies` name the floor; the check step
 first names it (`npm ls @earendil-works/pi-ai @earendil-works/pi-coding-agent`). `follow`'s `test (candidate)` runs
 the same steps, so that nothing lands that this test would refuse. A change to that pi is a change to a lockfile
 entry the root's peers reach, so the original cannot make it without the owner (2.6).

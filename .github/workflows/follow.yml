@@ -3,7 +3,7 @@
 # Every 3 hours, or by hand: takes the original's newest release (npm's latest, the commit on its main that set that
 # version, and npm's tarball of it, file by file the same) once it has been public for 24 hours, merges it into main,
 # stamps the version and the changelog, runs the guard, then npm ci and npm run check on the merged tree, on the
-# lockfile's pi (1.6.0, the floor). A clean,
+# lockfile's pi (the latest, 1.8.0). A clean,
 # passing candidate is checked again, pushed to main (fast-forward only) and publish.yml is started. Anything else
 # lands nothing and is said in an issue, once per state.
 #
@@ -123,7 +123,7 @@ jobs:
           retention-days: 7
 
   # The merged tree: npm ci, the packed package loaded by pi, and npm run check, in a container, on the lockfile's
-  # pi (1.6.0). Runs the original's
+  # pi (the latest, 1.8.0). Runs the original's
   # and the fork's code and their dev dependencies. The container sees the tree (no .git) and this run's own scripts,
   # read-only; neither the workspace nor anything a later step reads.
   test-candidate:
@@ -186,7 +186,7 @@ jobs:
           -e HOME=/tmp -e CI=true -v "$RUNNER_TEMP/tree:/w:ro" -v "$RUNNER_TEMP/pack:/pack:ro"
           -v "$RUNNER_TEMP/follow:/follow:ro" -w /w "$NODE_IMAGE"
           sh -c 'set -- /pack/*.tgz && [ "$#" -eq 1 ] && [ -f "$1" ] && node /follow/load.mjs "$1" /w/node_modules'
-      # The lockfile's pi (1.6.0, the floor: package.json's peerDependencies), named in the log, then the checks.
+      # The lockfile's pi (the latest, 1.8.0; package.json's peerDependencies name the floor), named in the log, then the checks.
       - name: npm run check, on the lockfile's pi
         run: >-
           docker run --rm --cap-drop ALL --security-opt no-new-privileges --user "$(id -u):$(id -g)"

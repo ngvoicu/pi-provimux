@@ -1920,7 +1920,7 @@ t_workflows() {
 		eq "$(grep -cE 'npm (ci|install)' <<<"$b")" "$(job_containers $j | grep -cE '^npm ci( |$)')" \
 			"deps: $j installs only in the container (npm ci)"
 	done
-	# The checks on the lockfile's pi (1.6.0), before landing and before publishing: the container steps in this order
+	# The checks on the lockfile's pi (the latest, 1.8.0), before landing and before publishing: the container steps in this order
 	# (t_f5_order runs them).
 	for j in "$f test-candidate" "$p test"; do
 		# shellcheck disable=SC2086

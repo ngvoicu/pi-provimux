@@ -19,7 +19,7 @@
 #            the tarball
 #   test     npm ci, the packed package loaded by pi (load.mjs), npm run check, in a container without the runner's
 #            credentials, on a tree written out by git (no .git, nothing a later step uses), on the lockfile's pi
-#            (1.6.0, the floor). The archive it packs, loads and checks
+#            (the latest, 1.8.0). The archive it packs, loads and checks
 #            is recorded (sha512) and uploaded (publish-archive) before any dependency code runs
 #   publish  that very archive (follow.sh archive: by the artifact's id and digest, its sha512 the recorded one,
 #            its files exactly the commit's), then, in one step, main checked to be that commit and npm publish
@@ -162,7 +162,7 @@ jobs:
           -e HOME=/tmp -e CI=true -v "$RUNNER_TEMP/tree:/w:ro" -v "$RUNNER_TEMP/pack:/pack:ro"
           -v "$RUNNER_TEMP/follow:/follow:ro" -w /w "$NODE_IMAGE"
           sh -c 'set -- /pack/*.tgz && [ "$#" -eq 1 ] && [ -f "$1" ] && node /follow/load.mjs "$1" /w/node_modules'
-      # The lockfile's pi (1.6.0, the floor: package.json's peerDependencies), named in the log, then the checks.
+      # The lockfile's pi (the latest, 1.8.0; package.json's peerDependencies name the floor), named in the log, then the checks.
       - name: npm run check, on the lockfile's pi
         run: >-
           docker run --rm --cap-drop ALL --security-opt no-new-privileges --user "$(id -u):$(id -g)"
