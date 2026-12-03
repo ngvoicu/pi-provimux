@@ -4,7 +4,7 @@ To update an installed pi-provimux to any version below: `pi update --extension 
 `pi update --extension git:github.com/ngvoicu/pi-provimux` for a Git install), then `/reload` in each Pi that is open,
 or start Pi again. A bare `pi update` updates Pi itself, not this extension.
 
-## Unreleased
+## 105.0.15
 
 **Images and thinking levels on a model your server serves through several accounts.** A model behind a login with a
 key as its fallback (a ChatGPT login and an OpenAI key; Claude logins and Anthropic keys) got its kinds of input and
@@ -60,6 +60,8 @@ asked, and every interactive session, sends exactly what it did before.
   such level, or Pi set the level from it) and waits for the new list to be saved; run it again, and it sends the level
   and the image. A run without a level is sent with the registration in force when the request is built: the old one
   if the read has not finished, the new one if it has.
+
+**Update** with `pi update --extension npm:pi-provimux`, then `/reload`.
 
 ## 105.0.14
 
