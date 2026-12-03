@@ -4,6 +4,13 @@ To update an installed pi-provimux to any version below: `pi update --extension 
 `pi update --extension git:github.com/ngvoicu/pi-provimux` for a Git install), then `/reload` in each Pi that is open,
 or start Pi again. A bare `pi update` updates Pi itself, not this extension.
 
+## Unreleased
+
+**Whether your server stated `adds`, for pi-cache-keeper.** Each account of `model-upstreams` now carries
+`addsStated`: `true` where the server's row states `adds` (`{}`, an object or `null`), `false` where it states none
+(Provimux before 8.1.8-pmx.4). `adds` is given as before (`{}` where none was stated), for a reader that does not read
+`addsStated`; a reader that does can tell "adds nothing" from "did not say".
+
 ## 105.0.15
 
 **Images and thinking levels on a model your server serves through several accounts.** A model behind a login with a

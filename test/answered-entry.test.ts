@@ -99,6 +99,7 @@ describe("the model list", () => {
 				account: "a.aaaaaaaaaaaaaaaaaaaa",
 				expected: OPENROUTER,
 				adds: { "cache.retention": "1h" },
+				addsStated: true,
 			},
 		]);
 		expect([...entriesNamed(sources)].sort()).toEqual([LOGIN_ENTRY, OPENROUTER]);
@@ -339,8 +340,23 @@ describe("the events", () => {
 					upstreams: [LOGIN],
 					fallbacks: [KEY],
 					accounts: [
-						{ priority: 5, subscription: true, answered: [LOGIN_ENTRY], expected: null, adds: {} },
-						{ priority: 1, subscription: false, answered: [OPENROUTER], expected: null, adds: {} },
+						// These rows carry no adds: {} as before, and not stated.
+						{
+							priority: 5,
+							subscription: true,
+							answered: [LOGIN_ENTRY],
+							expected: null,
+							adds: {},
+							addsStated: false,
+						},
+						{
+							priority: 1,
+							subscription: false,
+							answered: [OPENROUTER],
+							expected: null,
+							adds: {},
+							addsStated: false,
+						},
 					],
 				},
 			},
@@ -431,8 +447,8 @@ describe("the events", () => {
 				.filter(([channel]) => channel === UPSTREAMS_EVENT)
 				.map(([, data]) => (data as { models: Record<string, unknown> }).models["claude-fable-5-2"]);
 		const rows = (loginPriority: number, login: string[], key: string[]) => [
-			{ priority: loginPriority, subscription: true, answered: login, expected: null, adds: {} },
-			{ priority: 1, subscription: false, answered: key, expected: null, adds: {} },
+			{ priority: loginPriority, subscription: true, answered: login, expected: null, adds: {}, addsStated: false },
+			{ priority: 1, subscription: false, answered: key, expected: null, adds: {}, addsStated: false },
 		];
 		expect(told()).toEqual([{ upstreams: [LOGIN], accounts: rows(5, [LOGIN_ENTRY], []) }]);
 		// The API key now first on the gateway, and its entry new.

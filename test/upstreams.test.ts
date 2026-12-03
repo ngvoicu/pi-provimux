@@ -399,10 +399,25 @@ describe("the events", () => {
 					"claude-opus-5-5": {
 						upstreams: [SUB],
 						fallbacks: [API],
-						// Every account listed, as the gateway states it: these rows state no expected entry (null) and add nothing ({}).
+						// Every account listed, as the gateway states it: these rows state no expected entry (null) and no adds
+						// ({} as before, and addsStated false).
 						accounts: [
-							{ priority: -15, subscription: true, answered: [SUB_ENTRY], expected: null, adds: {} },
-							{ priority: -25, subscription: false, answered: [API_ENTRY], expected: null, adds: {} },
+							{
+								priority: -15,
+								subscription: true,
+								answered: [SUB_ENTRY],
+								expected: null,
+								adds: {},
+								addsStated: false,
+							},
+							{
+								priority: -25,
+								subscription: false,
+								answered: [API_ENTRY],
+								expected: null,
+								adds: {},
+								addsStated: false,
+							},
 						],
 					},
 				},
@@ -451,8 +466,9 @@ describe("the events", () => {
 					answered: ["claude-subscription/claude-opus-5-5"],
 					expected: "claude-subscription/claude-opus-5-5",
 					adds: { "cache.retention": "1h" },
+					addsStated: true,
 				},
-				// Devin's login: no entry expected (its variant is chosen per request), nothing added.
+				// Devin's login: no entry expected (its variant is chosen per request), nothing added, as stated ({}).
 				{
 					account: "a.vymubsbmffkad6cmardq",
 					priority: 1,
@@ -460,6 +476,7 @@ describe("the events", () => {
 					answered: [],
 					expected: null,
 					adds: {},
+					addsStated: true,
 				},
 			]);
 		} finally {

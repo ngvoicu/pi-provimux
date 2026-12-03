@@ -894,7 +894,7 @@ each entry up on providers.dev. [pi-cache-keeper](https://github.com/ngvoicu/pi-
   known. A server that lists no accounts (its list is not contract 2: plain CLIProxyAPI, Provimux before 8.1.8-pmx.4)
   gives every model `upstreams: []`.
   `accounts` is every account the server lists for the model, in the order it lists them, as Provimux's contract 2
-  states each (`/v1/models?include=entries`): `{ account?, priority?, subscription, answered, expected, adds }`.
+  states each (`/v1/models?include=entries`): `{ account?, priority?, subscription, answered, expected, adds, addsStated }`.
   `account` is Provimux's marker of the account (absent where the row has none); `priority` is the server's priority
   of the account, an integer, absent where the server gives none (unknown). The server tries the highest priority
   that is free first, and the accounts sharing it take turns (a pool); a lower priority is a fallback, tried when
@@ -904,6 +904,9 @@ each entry up on providers.dev. [pi-cache-keeper](https://github.com/ngvoicu/pi-
   to a request on that account, by providers.dev control id, such as `{ "cache.retention": "1h" }` on a Claude login
   (`{}`: nothing; `null`: unknown, as Provimux says where a payload rule it is configured with can reach the
   request's cache fields: the lifetime a request there gets is unknown, so a reader times and prices no cache on it).
+  `addsStated` says whether the server stated `adds` for the account at all: `true` where its row carries `adds`
+  (`{}`, an object or `null`), `false` where it carries none (Provimux before 8.1.8-pmx.4), so that `adds: {}` there
+  says nothing of what it adds; `adds` itself is given as before, for a reader that does not read `addsStated`.
   A server that lists no accounts gives no `accounts`. They are told as given, with no value worked out
   from them: a reader takes the entries an account names (its `answered`, else its `expected`) and reads them on
   providers.dev, and `adds` gives the cache lifetime a request carries before its first answer.

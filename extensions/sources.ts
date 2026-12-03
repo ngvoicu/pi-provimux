@@ -27,9 +27,15 @@ export interface Account {
 	/**
 	 * What the gateway states it adds to a request on this account, by providers.dev control id: { "cache.retention": "1h" }.
 	 * null: the gateway says what it adds is unknown (a payload rule it is configured with can reach the request's cache
-	 * fields), so the lifetime the request gets is unknown. Absent: it adds nothing.
+	 * fields), so the lifetime the request gets is unknown. Absent: it adds nothing, or the gateway did not say
+	 * (`addsStated`).
 	 */
 	adds?: Record<string, string> | null;
+	/**
+	 * true: the gateway stated `adds` on this account's row, as an object (`{}` included) or null. Absent: it did not
+	 * (no `adds`, as from Provimux before 8.1.8-pmx.4, or one that is neither), so `adds` absent says nothing.
+	 */
+	addsStated?: true;
 }
 
 /** A table's own entry: a name such as `constructor` or `__proto__` finds nothing. */
@@ -75,6 +81,9 @@ export function parseAccounts(value: unknown): Account[] {
 			...(answered.length > 0 ? { answered } : {}),
 			...(typeof account.expected === "string" && account.expected ? { expected: account.expected } : {}),
 			...(adds !== undefined ? { adds } : {}),
+			...(Object.hasOwn(account, "adds") && (account.adds === null || isRecord(account.adds))
+				? { addsStated: true as const }
+				: {}),
 		});
 	}
 	return accounts;

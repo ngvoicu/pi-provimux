@@ -82,6 +82,56 @@ describe("told to other extensions (model-upstreams accounts) and handed to the 
 	});
 });
 
+// Whether the gateway stated `adds` at all: a Provimux before 8.1.8-pmx.4 lists accounts with no `adds`, which the event
+// still gives as {} for an older reader, and now says was not stated, so that pi-cache-keeper never reads it as "adds
+// nothing" (it counts accounts sharing the top priority as one only where every one says stated).
+describe("addsStated, per account, beside adds", () => {
+	const rows = (accounts: unknown[]) => parseAccounts(accounts).map(accountRow);
+	const base = { provider: "claude", kind: "oauth", answered: [{ entry: ENTRY, on: "2026-12-03" }] };
+
+	it("{}, an object and null are stated; adds is what it was", () => {
+		expect(
+			rows([
+				{ ...base, adds: {} },
+				{ ...base, adds: { "cache.retention": "1h" } },
+				{ ...base, adds: null },
+			]).map(({ adds, addsStated }) => ({ adds, addsStated })),
+		).toEqual([
+			{ adds: {}, addsStated: true },
+			{ adds: { "cache.retention": "1h" }, addsStated: true },
+			{ adds: null, addsStated: true },
+		]);
+	});
+
+	it("no adds (Provimux before 8.1.8-pmx.4), or one that is no object: not stated, and adds {} as before", () => {
+		expect(
+			rows([base, { ...base, adds: "1h" }, { ...base, adds: ["1h"] }]).map(({ adds, addsStated }) => ({
+				adds,
+				addsStated,
+			})),
+		).toEqual([
+			{ adds: {}, addsStated: false },
+			{ adds: {}, addsStated: false },
+			{ adds: {}, addsStated: false },
+		]);
+	});
+
+	it("two logins at the top that both state {}: both stated; one of them silent: that one not", () => {
+		const pool = (second: Record<string, unknown>) =>
+			rows([
+				{ ...base, priority: -13, account: "a.one", adds: {} },
+				{ ...base, priority: -13, account: "a.two", ...second },
+			]).map((one) => one.addsStated);
+		expect(pool({ adds: {} })).toEqual([true, true]);
+		expect(pool({})).toEqual([true, false]);
+	});
+
+	it("the account as a list read it is the same with or without the flag for the reader: its route is unchanged", () => {
+		const [stated, silent] = parseAccounts([{ ...base, adds: {} }, base]);
+		expect(gatewayRoute("large", [stated!]).accounts).toEqual(gatewayRoute("large", [silent!]).accounts);
+	});
+});
+
 describe("R5: the lifetime asked for", () => {
 	it("{}: the client's value, else the entry's default; an object: its value over the client's", () => {
 		expect(askedLifetime(summary(), situation(), {})).toMatchObject({

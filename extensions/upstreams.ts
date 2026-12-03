@@ -17,7 +17,8 @@
  *   when those fail. An account that named no entry makes its model's `upstreams` empty: not known. `accounts` is every
  *   account listed, in order, with what contract 2 states for it: `priority` (absent: none given), `answered`,
  *   `expected` (null) and `adds` ({}: it adds nothing; null: what it adds is unknown, and so is the cache lifetime a
- *   request there gets: a reader times and prices no cache on it).
+ *   request there gets: a reader times and prices no cache on it), and `addsStated`: whether the gateway stated `adds`
+ *   for the account (false: its row has none, and `adds` {} then says nothing of what it adds).
  * - `model-upstreams:answered`: `{ provider, model, upstreams }`, once per answer, while the request is out: the entry
  *   the answer named. Over HTTP and SSE only the response headers count; over the Codex WebSocket, which has no headers
  *   per turn, only the fields the gateway puts on response.created. An answer that names no entry, from a gateway that
@@ -96,6 +97,12 @@ export interface AccountRow {
 	 * lifetime a request there gets is unknown.
 	 */
 	adds: Record<string, string> | null;
+	/**
+	 * Whether the gateway stated `adds` for this account (since 105.0.16): true where its row carries `adds` (`{}`, an
+	 * object or null); false where it carries none (Provimux before 8.1.8-pmx.4), so `adds` {} here says nothing of
+	 * what it adds. `adds` itself is as before, for a reader that does not read this.
+	 */
+	addsStated: boolean;
 }
 
 export interface Route {
@@ -123,6 +130,7 @@ export function accountRow(account: Account): AccountRow {
 		answered: [...(account.answered ?? [])],
 		expected: account.expected ?? null,
 		adds: account.adds === null ? null : { ...(account.adds ?? {}) },
+		addsStated: account.addsStated === true,
 	};
 }
 

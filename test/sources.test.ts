@@ -223,8 +223,10 @@ describe("Provimux's contract 2, as it is landed (prices-and-cache.md 5.2)", () 
 				answered: ["claude-subscription/claude-opus-5-5"],
 				expected: "claude-subscription/claude-opus-5-5",
 				adds: { "cache.retention": "1h" },
+				addsStated: true,
 			},
-			{ provider: "devin", kind: "oauth", priority: 1, account: "a.vymubsbmffkad6cmardq" },
+			// adds {}: nothing added, as stated.
+			{ provider: "devin", kind: "oauth", priority: 1, account: "a.vymubsbmffkad6cmardq", addsStated: true },
 		]);
 		// The route the reader gets: the login named and expected, with the hour it adds; Devin's login names nothing
 		// (expected null: its variant is chosen per request), a candidate of which nothing is known (R8).
