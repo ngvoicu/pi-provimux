@@ -264,6 +264,46 @@ describe("one Pi process: the extension called again (a new session, /reload) re
 		expect(loadModelsCache(agentDir, BASE, "sk")?.models.map((m) => m.id)).toEqual(["saved"]);
 	});
 
+	it("the gateway's list late (4.5 s): the saved list stays registered, and the routes it did not know are told once it comes", async () => {
+		const endpoints = resolveEndpoints(BASE);
+		saveModelsCache(
+			agentDir,
+			{
+				models: [model("saved")],
+				fastModelIds: [],
+				inferenceBaseUrl: endpoints.inferenceBaseUrl,
+				modelsUrl: endpoints.modelsUrl,
+				claudeMessages: "off",
+				values: VALUES_SOURCE,
+				formats: MODEL_FORMATS,
+			},
+			Date.now(),
+			"sk",
+		);
+		vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+			const url = String(input);
+			await new Promise((resolve) => setTimeout(resolve, 4_500));
+			if (url.includes("client_version")) return Response.json({ models: [{ slug: "late", display_name: "late" }] });
+			return Response.json({
+				object: "list",
+				contract: 2,
+				data: [
+					{ id: "late", owned_by: "openai", accounts: [{ provider: "codex", kind: "oauth", account: "a.x" }] },
+				],
+			});
+		});
+		const start = piMock();
+		await providerExtension(start.pi);
+		await start.emit("session_start", { reason: "startup" }, { ui: { notify: vi.fn() } });
+		start.ask();
+		await vi.waitFor(() => expect(start.told).toEqual([{ provider: "provimux", models: {} }]));
+		await vi.waitFor(() => expect(start.told).toHaveLength(2), { timeout: 5_000 });
+		expect(Object.keys((start.told[1] as { models: Record<string, unknown> }).models)).toEqual(["late"]);
+		// The models as registered at the start, from the saved list.
+		expect(start.registered().map((models) => models.map((m) => m.id))).toEqual([["saved"]]);
+		expect(startRecord(agentDir)?.sources?.read).toBe(true);
+	}, 15_000);
+
 	it("a start that read the list tells its routes, the same in a later session, with no request", async () => {
 		const reads = serve(() => ["first"]);
 		const start = piMock();

@@ -18,6 +18,7 @@ import {
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import providerExtension from "../extensions/index.ts";
 import type { Dataset } from "../extensions/reading.ts";
+import { resetStartRecords } from "../extensions/start.ts";
 import { providersDevAnswer } from "./providers-dev-fixture.ts";
 
 const ID = "claude-opus-5-5";
@@ -64,10 +65,20 @@ let posts: Array<{ account: string; refresh: boolean; report: string; at: number
 let clockStart = 0;
 let release: (() => void) | undefined;
 let drift = 0;
+/** How long the stand-in takes to answer its model list (a start that waits past it registers the saved list). */
+let listDelayMs = 0;
 const realNow = Date.now.bind(Date);
 const realFetch = globalThis.fetch;
 
-function standIn(input: string | URL | Request, init?: RequestInit): Promise<Response> {
+async function standIn(input: string | URL | Request, init?: RequestInit): Promise<Response> {
+	const url = new URL(input instanceof Request ? input.url : String(input));
+	if (url.origin === GATEWAY && url.pathname === "/v1/models") {
+		if (listDelayMs > 0) await new Promise((resolve) => setTimeout(resolve, listDelayMs));
+	}
+	return answer(input, init);
+}
+
+function answer(input: string | URL | Request, init?: RequestInit): Promise<Response> {
 	const url = new URL(input instanceof Request ? input.url : String(input));
 	if (url.hostname === "providers.dev")
 		return Promise.resolve(
@@ -178,10 +189,12 @@ async function until(what: string, ready: () => unknown) {
 }
 
 /** A Pi session with this extension, against the stand-in gateway. */
-async function startPi(mode: "streaming" | "idle" = "streaming", declared = true) {
+async function startPi(mode: "streaming" | "idle" = "streaming", declared = true, restartOf?: string) {
 	const started = Date.now();
-	const root = mkdtempSync(join(tmpdir(), "pi-provimux-warming-"));
-	dirs.push(root);
+	const root = restartOf ?? mkdtempSync(join(tmpdir(), "pi-provimux-warming-"));
+	if (!restartOf) dirs.push(root);
+	// Another Pi process, as far as the extension knows (start.ts).
+	if (restartOf) resetStartRecords();
 	const agentDir = join(root, "agent");
 	const cwd = join(root, "project");
 	mkdirSync(agentDir, { recursive: true });
@@ -302,6 +315,7 @@ async function startPi(mode: "streaming" | "idle" = "streaming", declared = true
 				continuationProbability: 1,
 			}),
 		started,
+		root,
 		dispose: () => runtime.dispose(),
 	};
 }
@@ -333,8 +347,8 @@ const rowsOf = () => {
 };
 /** Every Pi session a test started: disposed after it. */
 const sessions: Array<Awaited<ReturnType<typeof startPi>>> = [];
-async function open(mode: "streaming" | "idle" = "streaming", declared = true) {
-	const one = await startPi(mode, declared);
+async function open(mode: "streaming" | "idle" = "streaming", declared = true, restartOf?: string) {
+	const one = await startPi(mode, declared, restartOf);
 	sessions.push(one);
 	return one;
 }
@@ -387,6 +401,43 @@ describe("what must keep working, through Pi's runner", () => {
 		});
 		expect(sent).toBe(0);
 	});
+});
+
+describe("a start that took the saved list: the late answer fills what it did not know", () => {
+	it("the gateway answers at 4.5 s: the models stay as registered from the saved list, and refreshes work from then on", async () => {
+		const { l, k } = rowsOf();
+		rows = [l, k];
+		// A first start saves the list.
+		const first = await startPi();
+		await first.dispose();
+		listDelayMs = 4_500;
+		try {
+			const pi = await open("streaming", true, first.root);
+			const registered = structuredClone(pi.model());
+			expect(registered.promptCache).toEqual({ short: 3600, long: 3600 });
+			// Before the late answer the accounts are unknown: the run's refresh is stopped.
+			let before = -1;
+			await pi.turn({ row: l, report: "hour" }, async () => {
+				before = await pi.warmAll(() => ({ row: l, report: "read" }));
+			});
+			expect(before).toBe(0);
+			await pause(4_000);
+			// The model objects are as registered from the saved list.
+			expect(pi.model()).toEqual(registered);
+			let sent = -1;
+			let dueAfter = 0;
+			await pi.turn({ row: l, report: "hour" }, async () => {
+				const run = pi.warmer().run;
+				dueAfter = run.nextWarmAt - run.startedAt;
+				sent = await pi.warmAll(() => ({ row: l, report: "read" }));
+			});
+			expect(Math.abs(dueAfter - 3_240_000)).toBeLessThan(10);
+			expect(sent).toBe(1);
+			expect(pi.model()).toEqual(registered);
+		} finally {
+			listDelayMs = 0;
+		}
+	}, 30_000);
 });
 
 describe("S1: only where the gateway adds a cache lifetime", () => {

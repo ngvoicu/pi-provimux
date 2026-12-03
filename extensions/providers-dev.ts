@@ -279,6 +279,21 @@ export function readHeldAnswers(agentDir: string | undefined): DataFile {
 	return readDataFile(dataCachePath(agentDir));
 }
 
+/**
+ * Held answers with those of `later` that `held` does not have: what was held stays as it was (`undefined` held: all of
+ * `later`).
+ */
+export function withHeldAnswers(held: DataFile | undefined, later: DataFile): DataFile {
+	if (!held) return later;
+	return {
+		...held,
+		...(held.meta || !later.meta ? {} : { meta: later.meta }),
+		answers: { ...later.answers, ...held.answers },
+		previous: { ...later.previous, ...held.previous },
+		metas: { ...later.metas, ...held.metas },
+	};
+}
+
 /** The answers of some held answers for these refs, as `readHeldDataset` reads the file. */
 export function heldDatasetOf(file: DataFile, refs: Iterable<string>): HeldDataset {
 	return datasetOf(file, [...new Set(refs)].sort());

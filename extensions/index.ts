@@ -80,7 +80,7 @@ import {
 import type { PauseController } from "./pause.ts";
 import { pauseController, readPauseSetting, waitForPauseToEnd } from "./pause.ts";
 import { registerPauseFooter } from "./pause-footer.ts";
-import { type DataFile, heldDatasetOf, readHeldAnswers } from "./providers-dev.ts";
+import { type DataFile, heldDatasetOf, readHeldAnswers, withHeldAnswers } from "./providers-dev.ts";
 import { registerTransientNetworkErrorRetry } from "./retry.ts";
 import { registerRouteCommand } from "./route.ts";
 import { answeringAdds, registerAnswerSettlement } from "./settle.ts";
@@ -1110,6 +1110,20 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 			});
 		}
 	};
+	/**
+	 * The start's read came late (the saved list was registered): what the start did not know, and Pi holds no copy of,
+	 * is filled once from it: the gateway's accounts (what each adds, the entries their answers named), so the answers
+	 * are settled, Pi's cache refreshes guarded and the routes told from then on; and providers.dev's answers the start
+	 * did not hold. The models, and everything the start knew, stay as they were.
+	 */
+	const fillUnknown = (sources: ListedSources | undefined): void => {
+		const record = startRecord(agentDir);
+		if (!record || record.sources || !sources?.read) return;
+		record.sources = sources;
+		record.held = withHeldAnswers(record.held, readHeldAnswers(agentDir));
+		held = record.held;
+		gateway.fix(sources);
+	};
 	/** The record of a start that registered these models, read for this connection. */
 	const recordOf = (
 		connection: { baseUrlInput: string; apiKey: string } | undefined,
@@ -1239,6 +1253,7 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 			startRead = fresh.then(
 				(read) => {
 					if (!read) return undefined;
+					fillUnknown(read.sources);
 					const lines = changeLines(listChanges(inUse, read.loaded.models));
 					if (lines.length > 0) {
 						lateNotice = `The ${identity.providerName} server's model list came after the start, so this window uses the list saved before. The list read is saved for the next start; against the models in use here:\n${lines.join("\n")}\n${RESTART_TO_USE}`;

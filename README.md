@@ -544,6 +544,10 @@ start.
   `/ultrafast` switch the tier requests ask for at once, and register nothing (each answer is counted at the tier it
   sent). A new session in the same Pi (`/new`, `/resume`, `/fork`) and `/reload` register the same models and values
   again, with no request.
+- **A start on the saved list loses nothing it can fill**: when the server's list comes after the 3 seconds, what that
+  start did not know and Pi holds no copy of is filled in from it, once: the server's accounts (what each adds, the
+  entries their answers named), the routes told to other extensions, and providers.dev's answers it did not hold. The
+  models stay as registered from the saved list.
 - **What is read with them is the start's too**: the server's accounts for each model (what each adds, the entries
   their answers named), which settle each answer's cost, guard Pi's cache refreshes and are told to other extensions;
   and providers.dev's answers held at the start, which each answer is priced from. An answer that names an entry the
@@ -579,7 +583,7 @@ The cache stores only model metadata and derived endpoint URLs — the model lis
 When Pi starts (once per Pi process: a new session, `/resume`, `/fork` and `/reload` register the start's models again,
 with no request; see [Loaded only at the start](#loaded-only-at-the-start)):
 
-1. The list is read from `{root}/v1/models?client_version=pi`, with providers.dev's values. If a cache exists for the configured `baseUrl`, key and modes, the start waits for that read at most 3 seconds: past them, or if the read fails, the cache's models are registered. A read that comes after the 3 seconds replaces the cache for the next start, and Pi says what it would change; it is never registered in that Pi.
+1. The list is read from `{root}/v1/models?client_version=pi`, with providers.dev's values. If a cache exists for the configured `baseUrl`, key and modes, the start waits for that read at most 3 seconds: past them, or if the read fails, the cache's models are registered. A read that comes after the 3 seconds replaces the cache for the next start, and Pi says what it would change; its models are never registered in that Pi, but its accounts and routes, which the start did not know, are filled in then.
 2. If no matching cache exists, the start waits for the read. On success, the cache is written and the fetched models are registered. If it fails, startup logs a warning and no models are registered, and nothing tries again by itself: once the proxy answers, restart Pi (or `/login Provimux`, which registers the list where Pi has none).
 3. With Pi offline (`pi --offline`, or `PI_OFFLINE` set to `1`, `true` or `yes`), nothing is sent at start or in the background, neither to the server nor to providers.dev: the cache for this address and key is registered as it is, or, with none, no models are registered and a warning says so. providers.dev's values come only from the copy on disk. Commands you type (`/login`, `/provimux-refresh`, `/provimux-route`) and your model requests still reach the server.
 
@@ -887,9 +891,10 @@ for what it adds.
   tenths of its prompt read from the cache. Anything else ends the run's warming and stops refreshes on that account
   for the session, until an answer from it reports a whole 1-hour write.
 - **Each Pi session's guard reads only its own requests.** pi-provimux never sends a refresh Pi would not.
-- **Pi started offline, or on the saved list** (the server did not answer within 3 seconds) keeps the lifetime saved
-  with the model list, and Pi shows it, but that start read no list of the server's accounts, so every refresh is
-  stopped until Pi is started again with the server answering.
+- **Pi started on the saved list** keeps the lifetime saved with the model list, and Pi shows it, but that start read
+  no list of the server's accounts, so every refresh is stopped until it has one: where the server answered after the
+  3 seconds, from its answer on (the accounts are filled in once; the models stay as registered); offline, until Pi is
+  started online.
 
 On a Claude login that adds the hour this is one refresh, 54 minutes after the request, where Pi sent 13 when 300 s was
 declared. It needs [pi-cache-keeper](https://github.com/ngvoicu/pi-cache-keeper) 0.12.1 or later, if you use it: up to
@@ -934,8 +939,9 @@ up on providers.dev itself.
 
 - An account that Provimux reaches over an upstream WebSocket (a Codex or xAI account with `websockets: true`) names no
   entry, so its answers carry no route.
-- When the list could not be read at Pi's start, the models' values are those of the saved list, the accounts are not
-  known, and no route is told to other extensions, until Pi is restarted with the server answering.
+- When the list could not be read at Pi's start, the models' values are those of the saved list, and the accounts are
+  not known, nor any route told to other extensions, until the server's list comes: its accounts and routes are then
+  filled in, once, and the models stay as registered.
 
 ## Where each model comes from (for other extensions)
 
@@ -948,7 +954,8 @@ each entry up on providers.dev. [pi-cache-keeper](https://github.com/ngvoicu/pi-
 - **`model-upstreams:request`**: an extension that wants the routes sends this (any payload). This package answers
   with the routes of the list its start read (`GET /v1/models?include=entries`), with no request: the same in every
   session of a Pi process, for as long as it runs ([Loaded only at the start](#loaded-only-at-the-start)). Where the
-  start read no list (offline, or the saved list served), the answer is `models: {}`: no route is known.
+  start read no list (offline, or the saved list served), the answer is `models: {}`: no route is known; where the
+  server's list comes later, its routes are told then, once.
 - **`model-upstreams`**: `{ provider, models: { [modelId]: { upstreams, fallbacks?, accounts? } } }`, the answer.
   `/provimux-refresh` changes nothing here: its list is for the next start. `upstreams` are the
   entries the accounts the server tries first named (several: it is not known which), `fallbacks` those of the
