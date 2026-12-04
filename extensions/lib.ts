@@ -139,6 +139,7 @@ export interface CodexClientModel {
 	input_modalities?: string[];
 	supported_reasoning_levels?: CodexReasoningLevel[] | string[];
 	supports_reasoning_effort_updates?: boolean;
+	supports_decisions?: boolean;
 	default_service_tier?: string | null;
 	service_tiers?: Array<CodexServiceTier | string>;
 	additional_speed_tiers?: string[];
@@ -184,6 +185,7 @@ export interface PiProviderModel {
 	 * only by OpenAI API keys (Pi's own adapter); unset = the Codex format.
 	 */
 	api?: string;
+	decisions?: true;
 	stale?: boolean;
 	lastSeenAt?: number;
 	staleSince?: number;
@@ -802,7 +804,7 @@ export function codexModelId(model: CodexClientModel): string {
 }
 
 export function supportsFastServiceTier(model: CodexClientModel): boolean {
-	return Array.isArray(model.service_tiers) && model.service_tiers.length > 0;
+	return model.supports_decisions !== true && Array.isArray(model.service_tiers) && model.service_tiers.length > 0;
 }
 
 /** Nothing is known of a model: providers.dev's values for a route that names no entry. */
@@ -838,8 +840,8 @@ export function piPrice(price: RegisteredValues["price"]): Omit<PiProviderCost, 
 }
 
 /**
- * The model as registered in Pi: its id, name and request format from the gateway (what it serves and how), every value
- * from providers.dev (`values`, `cost`), 0 where it gives none, and Pi's own adapter switches for a Claude-format model.
+ * The model as registered in Pi: its id, name and request format from the gateway, and values from providers.dev.
+ * Classifiers can also take their input kinds and window from the gateway.
  */
 export function toPiModel(
 	model: CodexClientModel,
@@ -859,6 +861,23 @@ export function toPiModel(
 	}
 	const baseName = (model.display_name ?? model.name ?? id).trim() || id;
 	const name = source ? `${baseName} · ${source}` : baseName;
+	if (model.supports_decisions === true) {
+		const gatewayWindow = [model.context_window, model.max_context_window].find(
+			(window) => typeof window === "number" && Number.isFinite(window) && window > 0,
+		);
+		const gatewayInput = Array.isArray(model.input_modalities) ? model.input_modalities : [];
+		return {
+			id,
+			name,
+			input: inputKindsOf(values.input_kinds ?? ["text", ...gatewayInput]),
+			cost,
+			contextWindow: values.window ?? gatewayWindow ?? UNKNOWN_WINDOW,
+			maxTokens: UNKNOWN_OUTPUT,
+			reasoning: false,
+			decisions: true,
+			entries: [...values.entries],
+		};
+	}
 	if (String(model.visibility ?? "").toLowerCase() === "hide") {
 		return null;
 	}
@@ -1189,8 +1208,8 @@ export function piCostOf(data: Dataset, route: Route, situation: Situation): PiP
 
 /**
  * The gateway's models, each with providers.dev's values for the entries the gateway names for it (registered.ts).
- * The gateway says which models it serves, their ids, names and request formats, and which entries answered; every
- * value comes from providers.dev, read by its rules, and is 0 in Pi where providers.dev gives none.
+ * The gateway says which models it serves, their ids, names and request formats, and which entries answered.
+ * providers.dev supplies model values. Classifiers can also take their input kinds and window from the gateway.
  */
 export async function loadMappedModels(
 	baseUrlInput: string,
@@ -1242,19 +1261,22 @@ export async function loadMappedModels(
 				service_tier,
 				at,
 			});
+			const decisions = model.supports_decisions === true;
 			const responses = registeredValues(data, route, plain(undefined, null), "responses");
 			// The Messages format always sends an output limit: only for a model providers.dev gives one for.
 			const messagesFormat =
-				claudeWanted && claudeCatalog && responses.max_output !== null
+				!decisions && claudeWanted && claudeCatalog && responses.max_output !== null
 					? claudeFormatFor(id, sources.owners, claudeCatalog)
 					: undefined;
 			// Served only by OpenAI API keys, and in Pi's OpenAI catalog: Pi's own adapter, as Pi sends it to OpenAI.
-			const claudeFormat = messagesFormat ?? openaiFormatFor(id, sources.accounts.get(id), openaiCatalog);
+			const claudeFormat = decisions
+				? undefined
+				: (messagesFormat ?? openaiFormatFor(id, sources.accounts.get(id), openaiCatalog));
 			const api = claudeFormat ? (claudeFormat.api ?? ANTHROPIC_MESSAGES_API) : undefined;
 			const values = messagesFormat ? registeredValues(data, route, plain(api, null), "messages") : responses;
 			// A tier only where one is sent (Claude-format models go to /v1/messages without one, and Pi's own OpenAI
 			// adapter is not given one), and only one the entry's service_tier control offers.
-			const serviceTiers = claudeFormat ? [] : sentTiersOf(values);
+			const serviceTiers = decisions || claudeFormat ? [] : sentTiersOf(values);
 			const priced = pricesAt(data, route, api, serviceTiers, at);
 			const source = sourceLabel(sources.accounts.get(id) ?? []);
 			// What Pi schedules its refreshes on, before any answer: the accounts the gateway tries first (D3).
@@ -1278,7 +1300,7 @@ export async function loadMappedModels(
 			const kept: PiProviderModel = {
 				...mapped,
 				route,
-				...(!claudeFormat && values.entries.length > 0 && values.service_tiers === null
+				...(!decisions && !claudeFormat && values.entries.length > 0 && values.service_tiers === null
 					? { serviceTiersUnknown: true as const }
 					: {}),
 			};

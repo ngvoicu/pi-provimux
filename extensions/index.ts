@@ -18,7 +18,13 @@
  */
 
 import type { OAuthCredentials, OAuthLoginCallbacks, SimpleStreamOptions, StreamFunction } from "@earendil-works/pi-ai";
-import { type ExtensionAPI, type ExtensionContext, getAgentDir } from "@earendil-works/pi-coding-agent";
+import { builtinProviders } from "@earendil-works/pi-ai/providers/all";
+import {
+	type ExtensionAPI,
+	type ExtensionContext,
+	getAgentDir,
+	type ProviderModelConfig,
+} from "@earendil-works/pi-coding-agent";
 import { registerAnsweredFooter } from "./answered-footer.ts";
 import { ProactiveCompactionController } from "./auto-compact.ts";
 import {
@@ -356,6 +362,36 @@ function registerProvider(
 	if (models) registeredModels = new Map(models.map((model) => [model.id, model]));
 	const oauth = createOAuthHandlers({ agentDir, defaultBaseUrl, load });
 	const requestKey = () => startRecord(agentDir)?.connection?.apiKey;
+	const classify = models?.some((model) => model.decisions === true)
+		? builtinProviders().find((provider) => provider.id === "openai")?.classify
+		: undefined;
+	const modelsForPi = models?.flatMap<ProviderModelConfig>((model) => {
+		if (model.decisions === true) {
+			if (!classify) return [];
+			return [
+				{
+					type: "classifier",
+					api: "openai-decisions",
+					id: model.id,
+					name: model.name,
+					baseUrl: new URL(".", endpoints.modelsUrl).href,
+					input: model.input,
+					cost: model.cost,
+					contextWindow: model.contextWindow,
+				},
+			];
+		}
+		// An extension's chat model is taken as given (extensionModelFromDefinition): unknown limits stay 0.
+		if (model.api === ANTHROPIC_MESSAGES_API) {
+			return [
+				withNativeRequestKey({ ...withSessionAffinity(model), baseUrl: endpoints.messagesBaseUrl }, requestKey),
+			];
+		}
+		if (model.api === OPENAI_RESPONSES_API) {
+			return [withNativeRequestKey({ ...model, baseUrl: endpoints.responsesBaseUrl }, requestKey)];
+		}
+		return [model];
+	});
 
 	// Replace any previous registration so an earlier ambient apiKey does not linger
 	// via registerProvider merge semantics and reintroduce the auth-type selector.
@@ -369,22 +405,8 @@ function registerProvider(
 		// The account login handles both the gateway URL and the key.
 		oauth,
 		...(apiKey ? { apiKey } : {}),
-		...(models && models.length > 0
-			? {
-					// An extension's model is taken as given (extensionModelFromDefinition): an unknown window and output
-					// limit stay 0 (UNKNOWN_WINDOW, UNKNOWN_OUTPUT), never Pi's 128K and 16K defaults for models.json.
-					models: models.map((model) =>
-						model.api === ANTHROPIC_MESSAGES_API
-							? withNativeRequestKey(
-									{ ...withSessionAffinity(model), baseUrl: endpoints.messagesBaseUrl },
-									requestKey,
-								)
-							: model.api === OPENAI_RESPONSES_API
-								? withNativeRequestKey({ ...model, baseUrl: endpoints.responsesBaseUrl }, requestKey)
-								: model,
-					),
-				}
-			: {}),
+		...(models?.length ? { models: modelsForPi } : {}),
+		...(classify ? { classifiers: { "openai-decisions": { classify } } } : {}),
 	});
 }
 

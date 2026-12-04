@@ -22,7 +22,7 @@ import {
 	saveModelsCache,
 	VALUES_SOURCE,
 } from "../extensions/lib.ts";
-import { exampleDataset, providersDevAnswer, withEntry } from "./providers-dev-fixture.ts";
+import { exampleDataset, providersDevAnswer, withEntry, withServiceTiers } from "./providers-dev-fixture.ts";
 
 const PROVIMUX_ENV_NAMES = [
 	"PROVIMUX_API_KEY",
@@ -557,6 +557,60 @@ describe("provider startup cache behavior", () => {
 				const diskCache = loadModelsCache(agentDir, "http://127.0.0.1:8317");
 				expect(diskCache?.models[0].id).toBe("startup-remote");
 			} finally {
+				fetchMock.mockRestore();
+			}
+		});
+	});
+
+	it("registers Decisions aliases under provimux as classifiers and caches the capability", async () => {
+		await withTempAgentDir(async (agentDir) => {
+			const baseUrl = "http://gateway.invalid/proxy";
+			writeConfig(agentDir, { baseUrl, apiKey: "key" });
+			const models = [
+				{
+					...createCodexModel("ticket-router", true),
+					supports_decisions: true,
+					context_window: 872_000,
+					input_modalities: ["text", "image"],
+					visibility: "hide",
+				},
+				{ ...createCodexModel("chat-decisions", true), cpa_capabilities: { decisions: true } },
+				{ ...createCodexModel("hidden-chat"), visibility: "hide" },
+			];
+			const entry = "acme/acme-small";
+			const dataset = withServiceTiers(exampleDataset(), entry);
+			dataset.summaries.find((one) => one.ref === entry)!.safe.input_window.value = null;
+			const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+				const url = String(input);
+				const answer = providersDevAnswer(dataset, url);
+				if (answer) return answer;
+				if (url.includes("client_version")) return Response.json({ models });
+				return Response.json({
+					contract: 2,
+					data: models.map(({ slug: id }) => ({ id, accounts: named(entry) })),
+				});
+			});
+			const { pi, emit } = createPiMock();
+			try {
+				await providerExtension(pi);
+				const [provider, config] = vi.mocked(pi.registerProvider).mock.calls.at(-1)!;
+				expect(provider).toBe("provimux");
+				expect(config.models?.map(({ id, type }) => [id, type])).toEqual([
+					["ticket-router", "classifier"],
+					["chat-decisions", undefined],
+				]);
+				expect(config.models?.[0]).toMatchObject({
+					api: "openai-decisions",
+					baseUrl: `${baseUrl}/v1/`,
+					contextWindow: 872_000,
+					input: ["text", "image"],
+				});
+				expect(config.classifiers?.["openai-decisions"]?.classify).toBeTypeOf("function");
+				const diskCache = loadModelsCache(agentDir, baseUrl, "key");
+				expect(diskCache?.models[0].decisions).toBe(true);
+				expect(diskCache?.fastModelIds).toEqual(["chat-decisions"]);
+			} finally {
+				await emit("session_shutdown");
 				fetchMock.mockRestore();
 			}
 		});
