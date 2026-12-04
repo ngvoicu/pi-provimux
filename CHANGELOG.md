@@ -4,6 +4,19 @@ To update an installed pi-provimux to any version below: `pi update --extension 
 `pi update --extension git:github.com/ngvoicu/pi-provimux` for a Git install), then restart each Pi that is open (quit
 it and start it again; `/reload` is not enough). A bare `pi update` updates Pi itself, not this extension.
 
+## 105.0.18
+
+**The model list loads at startup.** Pi keeps the models it registered at startup, their values, and the gateway
+address and key for the life of the process. `/new`, `/resume`, `/fork`, and `/reload` reuse that registration.
+
+- If a matching saved list exists and the gateway takes more than three seconds or fails, Pi starts with the saved
+  list. A late answer saves the latest list for the next start and can fill in missing account or provider data in
+  the current process.
+- `/provimux-refresh` reports changes and saves the list for the next start. `/login` can register models immediately
+  when the running Pi has no Provimux models yet. `/fast` and `/ultrafast` still switch the request tier immediately.
+
+**Update** with `pi update npm:pi-provimux`, then restart Pi.
+
 ## 105.0.17
 
 **Changing the thinking level on a Codex model keeps the cache, on Pi 1.7.0 and later.** On Pi 1.7.0 and later,
