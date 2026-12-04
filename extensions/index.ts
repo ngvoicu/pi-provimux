@@ -818,6 +818,9 @@ async function loadStart(
 	return record;
 }
 
+const RENAME_NOTICE =
+	"The provider rename option was removed. Models now register under provimux. If your gateway login is saved under the old name, run /login Provimux and remove the old entry from auth.json yourself if needed.";
+
 export default async function (pi: ExtensionAPI): Promise<void> {
 	const agentDir = getAgentDir();
 	// provimux.json can hold the client key: owner-only, also when an older version wrote it 0644.
@@ -826,11 +829,10 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 	 * This process's start (start.ts), shared by every copy of the extension it loads: an earlier session's, the copy
 	 * before `/reload`, another SDK session's.
 	 */
-	const startState = processStart(agentDir, () => {
+	const startState = processStart(agentDir, (start) => {
 		if (hasLegacyProviderRename(agentDir)) {
-			logWarn(
-				"The provider rename option was removed. Models now register under provimux. If your gateway login is saved under the old name, run /login Provimux and remove the old entry from auth.json yourself if needed.",
-			);
+			logWarn(RENAME_NOTICE);
+			start.renameNoticePending = true;
 		}
 	});
 	// An address Pi cannot read (PROVIMUX_BASE_URL, provimux.json) must not stop the extension: /login still works.
@@ -1163,6 +1165,10 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 	};
 
 	pi.on("session_start", async (_event, ctx) => {
+		if (ctx.hasUI && startState.renameNoticePending) {
+			ctx.ui.notify(RENAME_NOTICE, "warning");
+			startState.renameNoticePending = false;
+		}
 		const connection = startState.record?.connection;
 		const registry = ctx.modelRegistry;
 		if (connection && registry?.getProviderAuthStatus) {

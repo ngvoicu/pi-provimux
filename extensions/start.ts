@@ -39,6 +39,8 @@ export interface StartRecord {
 /** One Pi process's start, for an agent folder: shared by every copy of the extension it loads. */
 export interface ProcessStart {
 	record?: StartRecord;
+	/** The startup warning still needs to be shown in the UI. */
+	renameNoticePending?: boolean;
 	/** The start, while it runs: a copy called meanwhile (another SDK session) waits for it, and registers its record. */
 	starting?: Promise<StartRecord>;
 	/** Pi's startup request-key override, resolved once after Pi installs its runtime credential. */
@@ -62,12 +64,12 @@ function starts(): Map<string, ProcessStart> {
 }
 
 /** This process's start for an agent folder (made empty the first time). */
-export function processStart(agentDir: string, onFirstStart: () => void): ProcessStart {
+export function processStart(agentDir: string, onFirstStart: (start: ProcessStart) => void): ProcessStart {
 	let start = starts().get(agentDir);
 	if (!start) {
 		start = { listeners: new Set(), saves: 0 };
 		starts().set(agentDir, start);
-		onFirstStart();
+		onFirstStart(start);
 	}
 	return start;
 }

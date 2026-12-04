@@ -255,30 +255,44 @@ describe("one Pi process: the extension called again (a new session, /reload) re
 		expect(second.registered()).toEqual(first.registered());
 	});
 
-	it("a legacy rename warns once across reload and always registers Provimux", async () => {
+	it.each([
+		{ label: "a legacy rename", providerId: "team-proxy", providerName: "Team", expectNotice: true },
+		{ label: "the original defaults", providerId: "provimux", providerName: "Provimux", expectNotice: false },
+	])("$label: startup delivers at most one warning per channel and registers Provimux", async (testCase) => {
+		const { providerId, providerName, expectNotice } = testCase;
 		const reads = serve(() => ["first"]);
 		const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+		const notify = vi.fn();
+		const notice =
+			"The provider rename option was removed. Models now register under provimux. If your gateway login is saved under the old name, run /login Provimux and remove the old entry from auth.json yourself if needed.";
 		writeFileSync(
 			join(agentDir, CONFIG_FILE_NAME),
 			JSON.stringify({
 				baseUrl: BASE,
 				apiKey: "sk",
 				apiKeyFor: BASE,
-				providerId: "team-proxy",
-				providerName: "Team",
+				providerId,
+				providerName,
 			}),
 		);
 		const first = piMock();
 		await providerExtension(first.pi);
+		await first.emit("session_start", { reason: "startup" }, { hasUI: false, ui: { notify } });
+		expect(notify).not.toHaveBeenCalled();
+		const tui = { hasUI: true, ui: { notify } };
+		await first.emit("session_start", { reason: "startup" }, tui);
+		expect(notify.mock.calls).toEqual(expectNotice ? [[notice, "warning"]] : []);
 		await first.emit("session_shutdown", { reason: "reload" });
 		const reloaded = piMock();
 		await providerExtension(reloaded.pi);
+		await reloaded.emit("session_start", { reason: "reload" }, tui);
+		expect(notify.mock.calls).toEqual(expectNotice ? [[notice, "warning"]] : []);
 		expect(reloaded.pi.registerProvider).toHaveBeenLastCalledWith(
 			"provimux",
 			expect.objectContaining({ name: "Provimux" }),
 		);
-		expect(warn.mock.calls.filter(([text]) => text.includes("The provider rename option was removed"))).toHaveLength(
-			1,
+		expect(warn.mock.calls.filter(([text]) => text.includes("The provider rename option was removed"))).toEqual(
+			expectNotice ? [[`[pi-provimux] ${notice}`]] : [],
 		);
 		expect(reloaded.registered()).toEqual(first.registered());
 		expect(reads).toHaveLength(2);
