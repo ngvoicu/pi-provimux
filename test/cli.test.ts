@@ -44,7 +44,9 @@ const CODEX = "provimux/gpt-catalog-fixture";
 
 /** What another extension does (pi-cache-keeper's part: it asks for the routes, when the case says so), and what the test
  * needs to steer a run. */
-const OBSERVER = `import { appendFileSync, existsSync } from "node:fs";
+const OBSERVER = `import { appendFileSync, existsSync, readFileSync, statSync } from "node:fs";
+import { join } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 export default function observe(pi: any) {
 	const note = (event: string, payload: unknown) =>
 		appendFileSync(process.env.OBSERVED!, JSON.stringify({ event, payload }) + "\\n");
@@ -80,6 +82,25 @@ export default function observe(pi: any) {
 		}
 		await ctx.modelRegistry.runtime.refresh({ signal: AbortSignal.timeout(20_000) });
 		note("picker", ctx.modelRegistry.getAvailable().map((m: any) => m.provider + "/" + m.id));
+	} });
+	pi.registerCommand("observe-decisions", { description: "classify", handler: async (id: string, ctx: any) => {
+		const path = join(process.env.PI_CODING_AGENT_DIR!, "auth.json");
+		const snapshot = () => {
+			const { ino, mtimeNs, ctimeNs, mode } = statSync(path, { bigint: true });
+			return { ino, mtimeNs, ctimeNs, mode, bytes: readFileSync(path) };
+		};
+		const before = snapshot();
+		const registry = ctx.modelRegistry;
+		const model = registry.getModelOfType("classifier", "provimux", id);
+		if (!model) throw new Error("Missing fixture classifier: " + id);
+		const result = await registry.classify(model, {
+			state: { ticket: "fixture" },
+			questions: { route: { type: "bool", instructions: "Route the fixture", criteria: {} } },
+		});
+		note("decisions", {
+			stopReason: result.stopReason, answers: result.answers, error: result.errorMessage,
+			authUnchanged: isDeepStrictEqual(snapshot(), before),
+		});
 	} });
 	pi.on("session_start", (event: any, ctx: any) => {
 		note("start", { reason: event.reason, model: ctx.model?.id, level: pi.getThinkingLevel() });
@@ -130,6 +151,7 @@ interface FixtureModel {
 	provider?: string;
 	host?: string;
 	effortUpdates?: boolean;
+	decisions?: boolean;
 }
 
 const MODELS: FixtureModel[] = [
@@ -205,6 +227,7 @@ function modelsBody(url: URL) {
 				context_window: 160_000,
 				max_tokens: 2000,
 				...(m.effortUpdates ? { supports_reasoning_effort_updates: true } : {}),
+				...(m.decisions ? { supports_decisions: true, visibility: "hide" } : {}),
 				supported_reasoning_levels: m.levels.map((effort) => ({ effort })),
 			})),
 		};
@@ -361,7 +384,8 @@ async function serve(req: IncomingMessage, res: ServerResponse) {
 		res.end(JSON.stringify({ error: { message: "the other provider's fixture" } }));
 		return;
 	}
-	if (!claude && !url.pathname.endsWith("/responses")) {
+	const decisions = req.method === "POST" && url.pathname === "/v1/decisions";
+	if (!decisions && !claude && !url.pathname.endsWith("/responses")) {
 		res.writeHead(404);
 		res.end("{}");
 		return;
@@ -379,6 +403,21 @@ async function serve(req: IncomingMessage, res: ServerResponse) {
 		max_output_tokens?: unknown;
 		max_tokens?: unknown;
 	};
+	if (decisions) {
+		const bearer = req.headers.authorization?.match(/^Bearer (.+)$/);
+		const status = bearer ? 200 : 401;
+		requests.push({
+			path: url.pathname,
+			port: req.socket.localPort,
+			model: body.model,
+			key: bearer?.[1],
+			updates: [],
+			status,
+		});
+		res.writeHead(status, { "content-type": "application/json" });
+		res.end(JSON.stringify({ answers: [{ name: "route", type: "predicate", probability: 0.875 }] }));
+		return;
+	}
 	const limitField = ["max_output_tokens", "max_tokens"].find((field) => field in body) as
 		| "max_output_tokens"
 		| "max_tokens"
@@ -1020,6 +1059,81 @@ describe("unknown limits, in pi's CLI", { timeout: 120_000 }, () => {
 		expect(named.requests.map((r) => [r.path, r.limit])).toEqual([
 			[expect.stringMatching(/\/messages$/), { field: "max_tokens", value: 2000 }],
 		]);
+	});
+});
+
+describe("Decisions request keys in Pi's CLI", () => {
+	const classifier = "ticket-router";
+	const classify = `/observe-decisions ${classifier}`;
+	const authPath = () => join(agentDir, "auth.json");
+	const configPath = () => join(agentDir, "provimux.json");
+
+	beforeEach(() => {
+		models.push({ slug: classifier, owner: "openai", levels: [], decisions: true });
+	});
+
+	function expectDecisions(result: Run, expected: Array<{ url: string; key: string }>) {
+		expect(result.code, said(result)).toBe(0);
+		expect(
+			result.requests.map(({ path, port, model, key, status }) => [path, port, model, key, status]),
+			said(result),
+		).toEqual(expected.map(({ url, key }) => ["/v1/decisions", Number(new URL(url).port), classifier, key, 200]));
+		expect(result.events.filter(({ event }) => event === "decisions").map(({ payload }) => payload)).toEqual(
+			expected.map(() => ({
+				stopReason: "stop",
+				answers: { route: { type: "bool", probability: 0.875 } },
+				authUnchanged: true,
+			})),
+		);
+	}
+
+	it.each([
+		{ name: "configured key with stale stored API key", stored: "fixture-previous", cli: [] },
+		{ name: "configured key only", stored: undefined, cli: [] },
+		{ name: "explicit --api-key", stored: "fixture-previous", cli: ["--api-key", "fixture-cli"] },
+	])("uses the $name for POST /v1/decisions", async ({ stored, cli }) => {
+		const path = authPath();
+		const bytes = `${JSON.stringify(stored ? { provimux: { type: "api_key", key: stored } } : {})}\n`;
+		writeFileSync(path, bytes, { mode: 0o600 });
+		const state = () => {
+			const { ino, mtimeNs, ctimeNs, mode } = statSync(path, { bigint: true });
+			return { ino, mtimeNs, ctimeNs, mode, bytes: readFileSync(path, "utf8") };
+		};
+		const before = state();
+
+		const result = await pi(["--no-session", "--model", CODEX, ...cli, "-p", classify]);
+		expectDecisions(result, [{ url: origin, key: cli[1] ?? "fixture-only" }]);
+		expect(state()).toEqual(before);
+	});
+
+	it("uses the startup account login key before and after a new /login", async () => {
+		const startupKey = "fixture-startup-login";
+		const nextKey = "fixture-next-login";
+		rmSync(configPath());
+		const loggedIn = await pi(["--no-session", "-p", "/observe-login provimux"], {
+			env: { LOGIN_URL: origin, LOGIN_KEY: startupKey },
+		});
+		expect(loggedIn.code, said(loggedIn)).toBe(0);
+		expect(loggedIn.events.filter(({ event }) => event === "login").map(({ payload }) => payload)).toEqual(["oauth"]);
+		expect(JSON.parse(readFileSync(authPath(), "utf8")).provimux).toMatchObject({
+			type: "oauth",
+			access: startupKey,
+		});
+
+		const result = await pi(["--no-session", "--model", CODEX, "-p", classify, "/observe-login provimux", classify], {
+			env: { LOGIN_URL: originB, LOGIN_KEY: nextKey },
+		});
+		expectDecisions(result, [
+			{ url: origin, key: startupKey },
+			{ url: origin, key: startupKey },
+		]);
+		expect(result.events.filter(({ event }) => event === "login").map(({ payload }) => payload)).toEqual(["oauth"]);
+		expect(JSON.parse(readFileSync(authPath(), "utf8")).provimux).toMatchObject({ type: "oauth", access: nextKey });
+		expect(JSON.parse(readFileSync(configPath(), "utf8"))).toMatchObject({
+			baseUrl: originB,
+			apiKey: nextKey,
+			apiKeyFor: originB,
+		});
 	});
 });
 

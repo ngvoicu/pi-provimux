@@ -362,9 +362,16 @@ function registerProvider(
 	if (models) registeredModels = new Map(models.map((model) => [model.id, model]));
 	const oauth = createOAuthHandlers({ agentDir, defaultBaseUrl, load });
 	const requestKey = () => startRecord(agentDir)?.connection?.apiKey;
-	const classify = models?.some((model) => model.decisions === true)
+	const builtinClassify = models?.some((model) => model.decisions === true)
 		? builtinProviders().find((provider) => provider.id === "openai")?.classify
 		: undefined;
+	const classify: typeof builtinClassify =
+		builtinClassify &&
+		((model, context, options) => {
+			// Use the chat adapters' startup key, including any --api-key Pi applied after registration.
+			const key = requestKey();
+			return builtinClassify(model, context, key === undefined ? options : { ...options, apiKey: key });
+		});
 	const modelsForPi = models?.flatMap<ProviderModelConfig>((model) => {
 		if (model.decisions === true) {
 			if (!classify) return [];

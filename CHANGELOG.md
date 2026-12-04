@@ -8,7 +8,10 @@ it and start it again; `/reload` is not enough). A bare `pi update` updates Pi i
 
 Pi now registers gateway models marked `supports_decisions: true` as Codemode classifiers under `provimux`.
 These models use Pi's `openai-decisions` handler and keep their classifier capability in the saved model list.
-Fast and Ultra Fast tiers apply to chat models.
+Fast and Ultra Fast tiers apply to chat models. Decisions requests use the gateway key selected at startup.
+This follows upstream pi-cliproxyapi-provider 1.5.1 ([#60](https://github.com/router-for-me/pi-cliproxyapi-provider/pull/60)).
+
+**Update** with `pi update npm:pi-provimux`, then restart Pi.
 
 ## 105.0.19
 
