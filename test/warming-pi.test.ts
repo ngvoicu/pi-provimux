@@ -200,13 +200,7 @@ async function startPi(mode: "streaming" | "idle" = "streaming", declared = true
 	mkdirSync(agentDir, { recursive: true });
 	mkdirSync(cwd, { recursive: true });
 	process.env.PI_CODING_AGENT_DIR = agentDir;
-	for (const name of [
-		"PROVIMUX_API_KEY",
-		"PROVIMUX_BASE_URL",
-		"PROVIMUX_PROVIDER_ID",
-		"PI_OFFLINE",
-		"PI_CACHE_RETENTION",
-	])
+	for (const name of ["PROVIMUX_API_KEY", "PROVIMUX_BASE_URL", "PI_OFFLINE", "PI_CACHE_RETENTION"])
 		delete process.env[name];
 	writeFileSync(
 		join(agentDir, "provimux.json"),
@@ -413,6 +407,7 @@ describe("a start that took the saved list: the late answer fills what it did no
 		listDelayMs = 4_500;
 		try {
 			const pi = await open("streaming", true, first.root);
+			const selected = pi.session.model;
 			const registered = structuredClone(pi.model());
 			expect(registered.promptCache).toEqual({ short: 3600, long: 3600 });
 			// Before the late answer the accounts are unknown: the run's refresh is stopped.
@@ -422,8 +417,9 @@ describe("a start that took the saved list: the late answer fills what it did no
 			});
 			expect(before).toBe(0);
 			await pause(4_000);
-			// The model objects are as registered from the saved list.
-			expect(pi.model()).toEqual(registered);
+			// Pi keeps the selected model and the declarations from the saved list.
+			expect(pi.session.model).toBe(selected);
+			expect(structuredClone(pi.model())).toEqual(registered);
 			let sent = -1;
 			let dueAfter = 0;
 			await pi.turn({ row: l, report: "hour" }, async () => {
@@ -433,7 +429,7 @@ describe("a start that took the saved list: the late answer fills what it did no
 			});
 			expect(Math.abs(dueAfter - 3_240_000)).toBeLessThan(10);
 			expect(sent).toBe(0);
-			expect(pi.model()).toEqual(registered);
+			expect(structuredClone(pi.model())).toEqual(registered);
 		} finally {
 			listDelayMs = 0;
 		}

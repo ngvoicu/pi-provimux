@@ -5,7 +5,6 @@
 import { createHash, randomBytes } from "node:crypto";
 import { chmodSync, mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { readStoredCredential } from "@earendil-works/pi-coding-agent";
 import type { FastPreference, FastServiceTier } from "./fast.ts";
 import type { SourcesReader } from "./gateway-list.ts";
 import { type DeclaredLifetimes, declaredLifetimes, forecastRoute, orNone } from "./lifetimes.ts";
@@ -69,12 +68,11 @@ export function withSessionAffinity<T extends { compat?: PiProviderModelCompat }
 	return { ...model, compat: { ...model.compat, sendSessionAffinityHeaders: true } };
 }
 
-export const DEFAULT_PROVIDER_ID = "provimux";
-export const DEFAULT_PROVIDER_NAME = "Provimux";
+export const PROVIDER_ID = "provimux";
+export const PROVIDER_NAME = "Provimux";
 export const DEFAULT_BASE_URL = "http://127.0.0.1:8317";
 export const CONFIG_FILE_NAME = "provimux.json";
 export const MODELS_CACHE_FILE_NAME = "provimux-models.json";
-export const AUTH_FILE_NAME = "auth.json";
 export const CLIENT_VERSION = "pi";
 export const MODELS_REQUEST_TIMEOUT_MS = 60_000;
 
@@ -87,10 +85,8 @@ export const ZERO_COST = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } as
 export interface ProvimuxConfigFile {
 	baseUrl?: string;
 	apiKey?: string;
-	/** The address `apiKey` was saved for (by /login): the key is sent nowhere else. Absent: `baseUrl`'s. */
+	/** The address `apiKey` was saved for by /login. The key is used only when this matches the gateway address. */
 	apiKeyFor?: string;
-	providerId?: string;
-	providerName?: string;
 	fast?: FastPreference;
 	pause?: boolean;
 	tps?: boolean;
@@ -109,11 +105,6 @@ export type ClaudeMessagesMode = "auto" | "on" | "off";
 /** Reads a stored Claude Messages mode; anything else is "off". */
 export function claudeMessagesMode(value: unknown): ClaudeMessagesMode {
 	return value === "on" || value === "auto" ? value : "off";
-}
-
-export interface ResolvedIdentity {
-	providerId: string;
-	providerName: string;
 }
 
 export interface ResolvedConnection {
@@ -451,21 +442,6 @@ export function encodeRefreshMeta(baseUrl: string): string {
 	return JSON.stringify(meta);
 }
 
-export function decodeRefreshMeta(refresh: string | undefined): OAuthRefreshMeta | null {
-	if (!refresh?.trim()) {
-		return null;
-	}
-	try {
-		const parsed = JSON.parse(refresh) as OAuthRefreshMeta;
-		if (parsed && typeof parsed.baseUrl === "string" && parsed.baseUrl.trim()) {
-			return { baseUrl: parsed.baseUrl.trim() };
-		}
-	} catch {
-		// A refresh value that is not this extension's JSON is ignored.
-	}
-	return null;
-}
-
 export function loadConfigFile(agentDir: string): ProvimuxConfigFile {
 	const configPath = join(agentDir, CONFIG_FILE_NAME);
 	try {
@@ -581,34 +557,25 @@ export function saveModelsCache(agentDir: string, loaded: MappedModels, fetchedA
 	writePrivateFile(cachePath, `${JSON.stringify({ ...loaded, fetchedAt, ...keyId }, null, 2)}\n`);
 }
 
-export function loadAuthConnection(agentDir: string, providerId: string): { baseUrl?: string; apiKey?: string } | null {
-	const entry = readStoredCredential(providerId, join(agentDir, AUTH_FILE_NAME));
-	if (entry?.type === "oauth" && typeof entry.access === "string" && entry.access.trim()) {
-		const meta = decodeRefreshMeta(typeof entry.refresh === "string" ? entry.refresh : undefined);
-		return {
-			apiKey: entry.access.trim(),
-			baseUrl: meta?.baseUrl,
-		};
-	}
-
-	if (entry?.type === "api_key" && typeof entry.key === "string" && entry.key.trim()) {
-		return { apiKey: entry.key.trim() };
-	}
-	return null;
-}
-
-export function resolveIdentity(agentDir: string): ResolvedIdentity {
-	let file: ProvimuxConfigFile = {};
+/** The removed settings are checked only for the startup warning. */
+export function hasLegacyProviderRename(agentDir: string): boolean {
+	let file: { providerId?: string; providerName?: string } = {};
 	try {
-		file = loadConfigFile(agentDir);
+		file = loadConfigFile(agentDir) as typeof file;
 	} catch {
-		file = {};
+		// An unreadable config does not hide a legacy environment variable.
 	}
 
-	return {
-		providerId: firstNonEmpty(process.env.PROVIMUX_PROVIDER_ID, file.providerId, DEFAULT_PROVIDER_ID)!,
-		providerName: firstNonEmpty(process.env.PROVIMUX_PROVIDER_NAME, file.providerName, DEFAULT_PROVIDER_NAME)!,
+	const isCustom = (value: string | undefined, fixed: string): boolean => {
+		const setting = firstNonEmpty(value);
+		return setting !== undefined && setting !== fixed;
 	};
+	return (
+		isCustom(process.env.PROVIMUX_PROVIDER_ID, PROVIDER_ID) ||
+		isCustom(process.env.PROVIMUX_PROVIDER_NAME, PROVIDER_NAME) ||
+		isCustom(file.providerId, PROVIDER_ID) ||
+		isCustom(file.providerName, PROVIDER_NAME)
+	);
 }
 
 export function parseBooleanSetting(value: string): boolean | undefined {
@@ -719,12 +686,12 @@ export interface ConnectionStatus {
 }
 
 /**
- * Resolve connection settings. The address: env > provimux.json > auth.json (/login) > the default. The key:
+ * Resolve connection settings. The address: env > provimux.json > the default. The key:
  * PROVIMUX_API_KEY (given for this run, with whatever address it has); else provimux.json's `apiKey`, only when its
  * `apiKeyFor` (written by /login) names the address in use. No address is inferred for a saved key: one without
  * `apiKeyFor` is `unboundKey`, one for another address `keyHeldFor`; neither is sent anywhere.
  */
-export function resolveConnectionStatus(agentDir: string, providerId: string): ConnectionStatus {
+export function resolveConnectionStatus(agentDir: string): ConnectionStatus {
 	let file: ProvimuxConfigFile = {};
 	try {
 		file = loadConfigFile(agentDir);
@@ -732,14 +699,7 @@ export function resolveConnectionStatus(agentDir: string, providerId: string): C
 		file = {};
 	}
 
-	let auth: { baseUrl?: string; apiKey?: string } | null = null;
-	try {
-		auth = loadAuthConnection(agentDir, providerId);
-	} catch {
-		auth = null;
-	}
-
-	const baseUrlInput = firstNonEmpty(process.env.PROVIMUX_BASE_URL, file.baseUrl, auth?.baseUrl, DEFAULT_BASE_URL)!;
+	const baseUrlInput = firstNonEmpty(process.env.PROVIMUX_BASE_URL, file.baseUrl, DEFAULT_BASE_URL)!;
 	let endpoints: ReturnType<typeof resolveEndpoints>;
 	try {
 		endpoints = resolveEndpoints(baseUrlInput);
@@ -758,7 +718,7 @@ export function resolveConnectionStatus(agentDir: string, providerId: string): C
 		(savedKey && boundTo && sameServer(boundTo, baseUrlInput) ? savedKey : undefined);
 	if (!apiKey) {
 		if (savedKey && boundTo) return { connection: null, baseUrlInput, keyHeldFor: boundTo };
-		const unbound = savedKey !== undefined || firstNonEmpty(auth?.apiKey) !== undefined;
+		const unbound = savedKey !== undefined;
 		return { connection: null, baseUrlInput, ...(unbound ? { unboundKey: true } : {}) };
 	}
 
@@ -773,24 +733,19 @@ export function resolveConnectionStatus(agentDir: string, providerId: string): C
 	};
 }
 
-/** The connection to use, or null with no key for the address in use (see `resolveConnectionStatus`). */
-export function resolveConnection(agentDir: string, providerId: string): ResolvedConnection | null {
-	return resolveConnectionStatus(agentDir, providerId).connection;
-}
-
 /** Why there is no connection, in a sentence that ends with what to do. */
-export function describeMissingConnection(status: ConnectionStatus, providerName: string, providerId: string): string {
-	const login = `/login ${providerName} (or /login ${providerId})`;
+export function describeMissingConnection(status: ConnectionStatus): string {
+	const login = `/login ${PROVIDER_NAME} (or /login ${PROVIDER_ID})`;
 	if (status.invalidAddress) {
-		return `The ${providerName} address "${status.baseUrlInput}" is not one Pi can use (${status.invalidAddress}). Fix PROVIMUX_BASE_URL or ${CONFIG_FILE_NAME}, or type ${login} and enter the address as host:port.`;
+		return `The ${PROVIDER_NAME} address "${status.baseUrlInput}" is not one Pi can use (${status.invalidAddress}). Fix PROVIMUX_BASE_URL or ${CONFIG_FILE_NAME}, or type ${login} and enter the address as host:port.`;
 	}
 	if (status.unboundKey) {
 		return `Your saved key is not bound to a gateway: run /login once to bind it (type ${login}). Until then the saved key is sent nowhere, and no models are loaded.`;
 	}
 	if (status.keyHeldFor) {
-		return `The ${providerName} address is now ${status.baseUrlInput}, and the saved key was given for ${status.keyHeldFor}, so Pi sends it nowhere else. Type ${login} and enter this server's key, or set PROVIMUX_API_KEY.`;
+		return `The ${PROVIDER_NAME} address is now ${status.baseUrlInput}, and the saved key was given for ${status.keyHeldFor}, so Pi sends it nowhere else. Type ${login} and enter this server's key, or set PROVIMUX_API_KEY.`;
 	}
-	return `${providerName} has no key set up (no login, no apiKey in ${CONFIG_FILE_NAME}, no PROVIMUX_API_KEY). Type ${login} and enter your server's address and key.`;
+	return `${PROVIDER_NAME} has no key set up (no apiKey in ${CONFIG_FILE_NAME}, no PROVIMUX_API_KEY). Type ${login} and enter your server's address and key.`;
 }
 
 /**

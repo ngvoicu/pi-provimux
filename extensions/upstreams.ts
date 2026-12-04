@@ -486,6 +486,13 @@ export function answeredStream<M, C, O extends AnswerCallbacks<never> | undefine
 	};
 }
 
+const NATIVE_REQUEST_KEY = Symbol.for("pi-provimux.native-request-key");
+
+/** Bind a registered model to its agent folder's gateway key, including copies Pi makes of the model. */
+export function withNativeRequestKey<M>(model: M, getKey: () => string | undefined): M {
+	return { ...model, [NATIVE_REQUEST_KEY]: getKey };
+}
+
 /** pi-ai's implementation of an API, as `getApiProvider` gives it. */
 interface ApiImplementation {
 	stream: (model: { provider: string }, context: unknown, options?: AnswerCallbacks<never>) => unknown;
@@ -677,7 +684,9 @@ export function answeredClaudeMessages(
 			(original: ApiImplementation[Method]): ApiImplementation[Method] =>
 			(model, context, options) => {
 				if (!scope.providers.has(model.provider)) return original(model, context, options);
-				const kept = keptOptions(options);
+				const getKey = (model as { [NATIVE_REQUEST_KEY]?: () => string | undefined })[NATIVE_REQUEST_KEY];
+				const key = getKey?.();
+				const kept = keptOptions(key === undefined ? options : { ...options, apiKey: key });
 				// The request's own record, around what keptOptions does: it decides by the options as given.
 				const own = recorded(model as SentRequest["model"], kept.options);
 				const sent = (options as { sessionId?: unknown } | undefined)?.sessionId;

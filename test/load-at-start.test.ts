@@ -255,11 +255,9 @@ describe("one Pi process: the extension called again (a new session, /reload) re
 		expect(second.registered()).toEqual(first.registered());
 	});
 
-	it("reload registers the resolved provider identity after provimux.json changes", async () => {
+	it("a legacy rename warns once across reload and always registers Provimux", async () => {
 		const reads = serve(() => ["first"]);
-		const first = piMock();
-		await providerExtension(first.pi);
-		await first.emit("session_shutdown", { reason: "reload" });
+		const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
 		writeFileSync(
 			join(agentDir, CONFIG_FILE_NAME),
 			JSON.stringify({
@@ -270,11 +268,17 @@ describe("one Pi process: the extension called again (a new session, /reload) re
 				providerName: "Team",
 			}),
 		);
+		const first = piMock();
+		await providerExtension(first.pi);
+		await first.emit("session_shutdown", { reason: "reload" });
 		const reloaded = piMock();
 		await providerExtension(reloaded.pi);
 		expect(reloaded.pi.registerProvider).toHaveBeenLastCalledWith(
 			"provimux",
 			expect.objectContaining({ name: "Provimux" }),
+		);
+		expect(warn.mock.calls.filter(([text]) => text.includes("The provider rename option was removed"))).toHaveLength(
+			1,
 		);
 		expect(reloaded.registered()).toEqual(first.registered());
 		expect(reads).toHaveLength(2);

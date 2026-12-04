@@ -4,6 +4,12 @@ To update an installed pi-provimux to any version below: `pi update --extension 
 `pi update --extension git:github.com/ngvoicu/pi-provimux` for a Git install), then restart each Pi that is open (quit
 it and start it again; `/reload` is not enough). A bare `pi update` updates Pi itself, not this extension.
 
+## Unreleased
+
+Provimux models always register under `provimux` (shown as `Provimux`). If you set a custom provider name or ID, Pi
+shows a warning at startup. Run `/login Provimux` if your gateway login is saved under the old name. You can remove
+the old entry from `auth.json` yourself if needed.
+
 ## 105.0.18
 
 **The model list loads at startup.** Pi keeps the models it registered at startup, their values, and the gateway

@@ -17,19 +17,11 @@ import { PROACTIVE_COMPACTION_ERROR_PREFIX } from "../extensions/auto-compact.ts
 import type { ProvimuxCodexStreamSimple } from "../extensions/codex-stream.ts";
 import * as codexStream from "../extensions/codex-stream.ts";
 import providerExtension, { COMPAT_SOURCE_ID, resetCompatCoordinator } from "../extensions/index.ts";
-import { AUTH_FILE_NAME } from "../extensions/lib.ts";
 import { resetStartRecords } from "../extensions/start.ts";
 import { exampleDataset, providersDevAnswer, withServiceTiers } from "./providers-dev-fixture.ts";
 import { served } from "./provimux-fixture.ts";
 
-const PROVIMUX_ENV_NAMES = [
-	"PROVIMUX_API_KEY",
-	"PROVIMUX_BASE_URL",
-	"PROVIMUX_FAST",
-	"PROVIMUX_PROVIDER_ID",
-	"PROVIMUX_PROVIDER_NAME",
-	"PROVIMUX_TRANSPORT",
-] as const;
+const PROVIMUX_ENV_NAMES = ["PROVIMUX_API_KEY", "PROVIMUX_BASE_URL", "PROVIMUX_FAST", "PROVIMUX_TRANSPORT"] as const;
 
 async function withTempAgentDir(run: (agentDir: string) => Promise<void>): Promise<void> {
 	const agentDir = mkdtempSync(join(tmpdir(), "pi-provimux-extension-test-"));
@@ -275,18 +267,6 @@ describe("pi 0.82.0 compatibility", () => {
 	it("loads configured models", async () => {
 		await withTempAgentDir(async (agentDir) => {
 			writeFileSync(
-				join(agentDir, AUTH_FILE_NAME),
-				JSON.stringify({
-					provimux: {
-						type: "oauth",
-						access: "stored-key",
-						refresh: JSON.stringify({ baseUrl: "http://127.0.0.1:8317" }),
-						expires: Date.now() + 60_000,
-					},
-				}),
-				"utf8",
-			);
-			writeFileSync(
 				join(agentDir, "provimux.json"),
 				JSON.stringify({
 					baseUrl: "http://127.0.0.1:8317",
@@ -526,54 +506,11 @@ describe("pi 0.82.0 compatibility", () => {
 		});
 	});
 
-	it("manages compat registration across different provider IDs", async () => {
+	it("the compat dispatcher accepts only provimux", async () => {
 		await withTempAgentDir(async () => {
-			const commands1 = new Map<string, Parameters<ExtensionAPI["registerCommand"]>[1]>();
-			const mock1 = createPiMock(commands1);
-			await providerExtension(mock1.pi);
-
-			const commands2 = new Map<string, Parameters<ExtensionAPI["registerCommand"]>[1]>();
-			const mock2 = createPiMock(commands2);
-			// A second agent directory has its own start and can use a different provider ID.
-			await withTempAgentDir(async () => {
-				process.env.PROVIMUX_PROVIDER_ID = "acme-custom";
-				await providerExtension(mock2.pi);
-			});
-
-			expect(getApiProvider("provimux-codex-responses" as Api)).toBeDefined();
-
-			const modelCustom = {
-				id: "gpt-5.6-terra",
-				provider: "acme-custom",
-				api: "provimux-codex-responses" as Api,
-				baseUrl: "http://127.0.0.1:8317",
-				cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-			} as Model<Api>;
-
-			const modelDefault = {
-				id: "gpt-5.6-terra",
-				provider: "provimux",
-				api: "provimux-codex-responses" as Api,
-				baseUrl: "http://127.0.0.1:8317",
-				cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-			} as Model<Api>;
-
-			expect(() => streamSimple(modelCustom, { messages: [] }, { apiKey: "stored-key" })).not.toThrow();
-			expect(() => streamSimple(modelDefault, { messages: [] }, { apiKey: "stored-key" })).not.toThrow();
-
-			// Shut down custom provider instance
-			for (const handler of mock2.handlers.get("session_shutdown") ?? []) {
-				handler({}, {} as ExtensionContext);
-			}
-
-			// Custom provider calls now fail with provider-specific error
-			expect(() => streamSimple(modelCustom, { messages: [] }, { apiKey: "stored-key" })).toThrow(
-				/No active provider streamSimple handler registered for provider: acme-custom/,
-			);
-
-			// Default provider still active
-			expect(getApiProvider("provimux-codex-responses" as Api)).toBeDefined();
-			expect(() => streamSimple(modelDefault, { messages: [] }, { apiKey: "stored-key" })).not.toThrow();
+			const commands = new Map<string, Parameters<ExtensionAPI["registerCommand"]>[1]>();
+			const { pi, handlers } = createPiMock(commands);
+			await providerExtension(pi);
 
 			// Unknown provider throws immediately
 			const modelUnknown = {
@@ -588,7 +525,7 @@ describe("pi 0.82.0 compatibility", () => {
 			);
 
 			// Shut down default provider instance
-			for (const handler of mock1.handlers.get("session_shutdown") ?? []) {
+			for (const handler of handlers.get("session_shutdown") ?? []) {
 				handler({}, {} as ExtensionContext);
 			}
 

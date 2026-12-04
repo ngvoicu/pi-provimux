@@ -28,8 +28,6 @@ const PROVIMUX_ENV_NAMES = [
 	"PROVIMUX_API_KEY",
 	"PROVIMUX_BASE_URL",
 	"PROVIMUX_FAST",
-	"PROVIMUX_PROVIDER_ID",
-	"PROVIMUX_PROVIDER_NAME",
 	"PROVIMUX_CLAUDE_MESSAGES",
 ] as const;
 
@@ -1351,7 +1349,7 @@ describe("/provimux-refresh command", () => {
 
 			await commands.get("provimux-refresh")!.handler("", ctx);
 			expect(notify).toHaveBeenCalledWith(
-				"Provimux has no key set up (no login, no apiKey in provimux.json, no PROVIMUX_API_KEY), so there is no model list to read. Type /login Provimux (or /login provimux) and enter your server's address and key.",
+				"Provimux has no key set up (no apiKey in provimux.json, no PROVIMUX_API_KEY), so there is no model list to read. Type /login Provimux (or /login provimux) and enter your server's address and key.",
 				"error",
 			);
 		});

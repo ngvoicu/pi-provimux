@@ -155,18 +155,18 @@ lines stops in a conflict, and the resolution keeps the fork's side:
 
   | The original | The fork |
   |---|---|
-  | provider id `cliproxyapi`, name `CLIProxyAPI` (`DEFAULT_PROVIDER_ID`/`_NAME`, `lib.ts`) | `provimux`, `Provimux` |
+  | provider id `cliproxyapi`, name `CLIProxyAPI` (`PROVIDER_ID`/`_NAME` in the fork's `lib.ts`) | `provimux`, `Provimux` |
   | settings `cliproxyapi.json`, models cache `cliproxyapi-models.json` | `provimux.json`, `provimux-models.json` |
   | `CLIPROXYAPI_*` environment variables | `PROVIMUX_*` |
   | API id `cliproxyapi-codex-responses`, `CLIPROXYAPI_CODEX_API` | `provimux-codex-responses`, `PROVIMUX_CODEX_API` |
   | `CliproxyCodexStream*`, `CliproxyConfigFile`, `loadCliproxyCodexStreams` | `ProvimuxCodexStream*`, `ProvimuxConfigFile`, `loadProvimuxCodexStreams` |
   | global keys and temp names `pi-cliproxyapi-provider…`, status key `cliproxyapi-fast-refresh` | `pi-provimux…`, `provimux-fast-refresh` |
-  | `cliproxyapi.example.json` | `provimux.example.json`, without `providerId`/`providerName` |
+  | `cliproxyapi.example.json` | `provimux.example.json` |
 
-  `extensions/index.ts`: the original passes `[identity.providerId, "cliproxyapi"]` to the Codex stream loader; the
-  fork passes `[identity.providerId]`. `resolveIdentity` is the original's: a value in the settings file or the
-  environment is used as written. A release of the original that brings a new `cliproxyapi` name (an identifier, a
-  variable, a file name, a provider id) is renamed in the resolution; a clean merge can still bring one in, and no
+  `extensions/index.ts`: the fork passes `[PROVIDER_ID]` to the Codex stream loader. It registers `provimux` with
+  the display name `Provimux` and warns at startup about old custom names. A release of the original that brings
+  a new `cliproxyapi` name (an identifier, a variable, a file name, a provider id) is renamed in the resolution;
+  a clean merge can still bring one in, and no
   guard looks for it: after a merge, `grep -rnE 'cliproxyapi|CLIPROXYAPI|Cliproxy' extensions test` should show nothing.
   `.github/follow/paths.txt` keeps the original's `cliproxyapi.example.json`: it lists the original's paths, and a
   change the original makes there conflicts with the rename.

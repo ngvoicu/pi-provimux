@@ -88,14 +88,12 @@ are saved in `~/.pi/agent/provimux.json` (readable by you only, mode 0600) and i
 is saved for the next start. The list this login read replaces the saved one: nothing of another key's or another
 address's list is kept. The key is saved for this address only: if the address alone changes later
 (`PROVIMUX_BASE_URL`, or `baseUrl` edited in `provimux.json`), Pi sends the key nowhere, loads no models, and asks you
-to log in again. Where `PROVIMUX_API_KEY` is set, the model list is loaded with it instead; requests to the models
-still use the address and the key of this login.
+to log in again. At startup, `PROVIMUX_API_KEY` takes precedence over the saved key. A process that already has
+Provimux models keeps its startup address and key until you restart it.
 
 **What it does not do.** It does not choose a model: pick one in `/model`. If Pi first asks how to sign in, choose
-**Sign in with an account**: the API-key way saves only the key, in `auth.json`, and after a restart Pi does not use
-it for Provimux, so it says `Provider is not configured: provimux` (see
-[Login-style setup](#login-style-setup-recommended)). Pi's `/logout` removes the login from `auth.json` only, not
-`provimux.json`.
+**Sign in with an account**. That flow saves the address and binds the key to it. Pi's `/logout` only removes the
+login in `auth.json`. [Login-style setup](#login-style-setup-recommended) covers both login methods.
 
 ### /provimux-refresh
 
@@ -381,9 +379,11 @@ It needs Pi 1.8.0 or newer, and is tested on the latest Pi.
 
 This plugin needs both **baseUrl** and **apiKey**. Pi's built-in `/login` only supports multi-field prompts on the account/OAuth path, so Provimux appears under **Sign in with an account**.
 
-When `provimux.json` or `PROVIMUX_API_KEY` already holds a key and no account login is stored, Pi also offers **Sign in with an API key**. Do not use it: it stores only the key, in `auth.json`, and after a restart Pi does not use that key for Provimux (with a login stored, the extension sets Provimux up for account logins only). The next start says `Provider is not configured: provimux`, and a saved default or a resumed session moves to another provider if you have one. Use **Sign in with an account**, or put `apiKey` and `baseUrl` in `provimux.json`. If you already used it, remove the `provimux` entry from `auth.json` (`/logout`) and log in with an account.
+Choose **Sign in with an account** if Pi offers several methods. **Sign in with an API key** only saves a key in Pi's `auth.json`. To set up the gateway, use the account login or configure its address and key as shown below.
 
-**Which key wins.** The extension reads the address from the `PROVIMUX_*` variables first, then `provimux.json`, then the login in `auth.json` (see [Resolution order](#environment-overrides)). The key is bound to the address it was given for: `PROVIMUX_API_KEY` is used with whatever address is in use; a saved key only when `apiKeyFor` in `provimux.json` (written by `/login`) names the address in use. No address is guessed for a saved key: one without `apiKeyFor` (written by hand) is sent nowhere, and Pi says `Your saved key is not bound to a gateway: run /login once to bind it`. A key saved for another address is never sent either: Pi loads no models and asks you to log in. The account login writes its address and key into `provimux.json` as well, so after it the two agree. Change the key or the proxy with an account `/login`. The key and address resolved at startup are used together for every model request in that Pi process.
+Models appear under `provimux` in `/model` and `Provimux` in `/login`. Custom provider names have been removed. If your gateway login is saved under a custom name, run `/login Provimux`. You can remove the old entry from `auth.json` yourself if needed.
+
+**Which key wins.** The extension reads the address from `PROVIMUX_BASE_URL`, then `provimux.json`, then the default address. `/login Provimux` saves the gateway address and key in `provimux.json`. `PROVIMUX_API_KEY` overrides the saved key and applies to the address in use. A key saved in `provimux.json` is used only when `apiKeyFor` matches that address. If the address changes or `apiKeyFor` is missing, run `/login Provimux` to bind the key. Pi uses the address and key selected at startup for the life of that process.
 
 ### Preferred: /login shortcuts
 
@@ -440,6 +440,7 @@ You can still configure without `/login`.
 {
   "baseUrl": "http://127.0.0.1:8317",
   "apiKey": "12345",
+  "apiKeyFor": "http://127.0.0.1:8317",
   "fast": false,
   "pause": false
 }
@@ -452,8 +453,6 @@ Optional fields:
 | `baseUrl` | `http://127.0.0.1:8317` | Provimux or CLIProxyAPI address |
 | `apiKey` | _(required unless set via /login or env)_ | Bearer token / CPA API key |
 | `apiKeyFor` | _(none: the key is sent nowhere)_ | The address `apiKey` is for (written by `/login`); with another address in use, or without it, the key is not sent |
-| `providerId` | `provimux` | Provider id shown in `/model` (written here by `/login`) |
-| `providerName` | `Provimux` | Display name in `/login` and UI (written here by `/login`) |
 | `fast` | `false` | Persisted speed preference: `false` (off), `true` (Fast), or `"ultrafast"` (Ultra Fast) |
 | `pause` | `false` | Persisted request-pause preference; provider requests wait until it is cleared |
 | `tps` | `true` | Show the elapsed time footer and TPS summary in the TUI; see [Elapsed time and TPS](#elapsed-time-and-tps-tui) |
@@ -466,8 +465,6 @@ Optional fields:
 | ---------- | ----------- |
 | `PROVIMUX_BASE_URL` | `baseUrl` |
 | `PROVIMUX_API_KEY` | `apiKey` |
-| `PROVIMUX_PROVIDER_ID` | `providerId` |
-| `PROVIMUX_PROVIDER_NAME` | `providerName` |
 | `PROVIMUX_FAST` | `fast` (`true` / `false`, also accepts `1`, `0`, `yes`, `no`, `on`, `off`) |
 | `PROVIMUX_CLAUDE_MESSAGES` | `claudeMessages` (`auto`, or the same values as `PROVIMUX_FAST`) |
 
@@ -475,8 +472,7 @@ Resolution order for connection settings:
 
 1. Environment variables
 2. `provimux.json`
-3. `/login` credentials in `auth.json`
-4. Default baseUrl `http://127.0.0.1:8317`
+3. Default baseUrl `http://127.0.0.1:8317`
 
 A saved key is used only with the address it was saved for (see **Which key wins** under [Login-style setup](#login-style-setup-recommended)).
 

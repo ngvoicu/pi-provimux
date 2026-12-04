@@ -538,7 +538,7 @@ async function startPi(options: StartOptions = {}): Promise<Harness> {
 	setEnv("PI_CODING_AGENT_DIR", agentDir);
 	// Online: the extension loads its list from the fixture (setup.ts refuses any other address).
 	setEnv("PI_OFFLINE", undefined);
-	for (const name of ["PROVIMUX_API_KEY", "PROVIMUX_BASE_URL", "PROVIMUX_PROVIDER_ID"]) setEnv(name, undefined);
+	for (const name of ["PROVIMUX_API_KEY", "PROVIMUX_BASE_URL"]) setEnv(name, undefined);
 	writeFileSync(
 		join(agentDir, "provimux.json"),
 		JSON.stringify({

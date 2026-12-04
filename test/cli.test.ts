@@ -13,7 +13,7 @@
  * is refused at the socket, and recorded. Pi runs online unless a case starts it offline.
  */
 import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -1023,11 +1023,6 @@ describe("unknown limits, in pi's CLI", { timeout: 120_000 }, () => {
 	});
 });
 
-/**
- * The provider id `provimux`, with pi's own CLI: one provider, under the id the extension resolves. The owner's setup
- * holds `providerId: "provimux"` (written by /login), its key and its URL in provimux.json, and nothing in
- * auth.json.
- */
 describe("the provider id, in pi's CLI", { timeout: 300_000 }, () => {
 	const OPUS = "claude-opus-5-5";
 	const GPT = "gpt-catalog-fixture";
@@ -1035,7 +1030,7 @@ describe("the provider id, in pi's CLI", { timeout: 300_000 }, () => {
 	const LOGIN_KEY = "fixture-login-key";
 	const CONFIG = () => join(agentDir, "provimux.json");
 	const AUTH = () => join(agentDir, "auth.json");
-	const all = (provider: string) => MODELS.map((m) => `${provider}/${m.slug}`).sort();
+	const all = () => MODELS.map((m) => `provimux/${m.slug}`).sort();
 	const listed = (result: Run, command = "c0") =>
 		((result.responses[command]?.data?.models ?? []) as Array<{ provider: string; id: string }>).map(
 			(model) => `${model.provider}/${model.id}`,
@@ -1048,35 +1043,33 @@ describe("the provider id, in pi's CLI", { timeout: 300_000 }, () => {
 	function ownerShaped() {
 		writeFileSync(
 			CONFIG(),
-			`${JSON.stringify({ baseUrl: origin, apiKey: FILE_KEY, apiKeyFor: origin, providerId: "provimux", claudeMessages: "auto" }, null, 2)}\n`,
+			`${JSON.stringify({ baseUrl: origin, apiKey: FILE_KEY, apiKeyFor: origin, claudeMessages: "auto" }, null, 2)}\n`,
 		);
 	}
 
 	/** The three views of the model list: the picker's, `--list-models`, rpc `get_available_models` (cold, then warm). */
-	async function expectOnly(provider: string, env: Record<string, string> = {}) {
-		const shown = await pi(["--no-session", "-p", "/observe-picker"], { env });
+	async function expectOnly() {
+		const shown = await pi(["--no-session", "-p", "/observe-picker"]);
 		expect(shown.code, said(shown)).toBe(0);
-		expect(picker(shown), said(shown)).toEqual([all(provider)]);
+		expect(picker(shown), said(shown)).toEqual([all()]);
 
-		const list = await pi(["--list-models"], { env });
+		const list = await pi(["--list-models"]);
 		expect(list.code, said(list)).toBe(0);
 		const rows = listRows(list);
 		expect(rows, said(list)).toHaveLength(MODELS.length);
-		expect(rows.map((row) => row.split(/\s+/).slice(0, 2).join("/")).sort()).toEqual(all(provider));
-		for (const other of ["provimux", "acme"].filter((id) => id !== provider))
-			expect(list.stdout).not.toMatch(new RegExp(`^${other}\\s`, "m"));
+		expect(rows.map((row) => row.split(/\s+/).slice(0, 2).join("/")).sort()).toEqual(all());
 
 		for (const start of ["cold", "warm"]) {
-			const rpc = await pi(["--mode", "rpc", "--no-session"], { env, rpc: [{ type: "get_available_models" }] });
-			expect(listed(rpc).sort(), `${start}\n${said(rpc)}`).toEqual(all(provider));
+			const rpc = await pi(["--mode", "rpc", "--no-session"], { rpc: [{ type: "get_available_models" }] });
+			expect(listed(rpc).sort(), `${start}\n${said(rpc)}`).toEqual(all());
 		}
 		return { shown, list };
 	}
 
-	it("the owner's setup (providerId provimux in the file, no auth.json): only provimux, each model once; a prompt reaches the proxy with the file's key", async () => {
+	it("a configured gateway with no login registers each model once and uses the file's key", async () => {
 		ownerShaped();
 		const before = readFileSync(CONFIG());
-		const { shown, list } = await expectOnly("provimux");
+		const { shown, list } = await expectOnly();
 		captures.push({ name: "owner: picker rows", text: JSON.stringify(picker(shown)[0], null, 1) });
 		captures.push({ name: "owner: --list-models", text: list.stdout });
 
@@ -1100,14 +1093,57 @@ describe("the provider id, in pi's CLI", { timeout: 300_000 }, () => {
 		expect(existsSync(AUTH()) ? Object.keys(JSON.parse(readFileSync(AUTH(), "utf8"))) : []).toEqual([]);
 	});
 
-	it("PROVIMUX_PROVIDER_ID=acme wins over the file: only acme, and acme/<id> answers", async () => {
+	const renameWarning =
+		"[pi-provimux] The provider rename option was removed. Models now register under provimux. If your gateway login is saved under the old name, run /login Provimux and remove the old entry from auth.json yourself if needed.";
+	it.each<{ label: string; file: Record<string, string>; env: Record<string, string> }>([
+		{ label: "file ID", file: { providerId: "acme" }, env: { PROVIMUX_PROVIDER_ID: "provimux" } },
+		{ label: "file name", file: { providerName: "Acme" }, env: {} },
+		{ label: "environment ID", file: {}, env: { PROVIMUX_PROVIDER_ID: "acme" } },
+		{ label: "environment name", file: {}, env: { PROVIMUX_PROVIDER_NAME: "Acme" } },
+		{
+			label: "file and environment",
+			file: { providerId: "acme", providerName: "Acme" },
+			env: { PROVIMUX_PROVIDER_ID: "other", PROVIMUX_PROVIDER_NAME: "Other" },
+		},
+		{
+			label: "original defaults",
+			file: { providerId: "provimux", providerName: "Provimux" },
+			env: { PROVIMUX_PROVIDER_ID: "provimux", PROVIMUX_PROVIDER_NAME: "Provimux" },
+		},
+	])("$label: fixed registration and a startup warning only for custom values", async ({ label, file, env }) => {
 		ownerShaped();
-		const env = { PROVIMUX_PROVIDER_ID: "acme" };
-		const { list } = await expectOnly("acme", env);
-		captures.push({ name: "PROVIMUX_PROVIDER_ID=acme: --list-models", text: list.stdout });
-		const sent = await pi(["--no-session", "--model", `acme/${GPT}`, "-p", "say hi"], { env });
-		expect(sent.code, said(sent)).toBe(0);
-		expect(sent.requests.map((r) => [r.model, r.key])).toEqual([[GPT, FILE_KEY]]);
+		const config = { ...JSON.parse(readFileSync(CONFIG(), "utf8")), ...file };
+		writeFileSync(CONFIG(), `${JSON.stringify(config, null, 2)}\n`, { mode: 0o600 });
+		const settings = join(agentDir, "settings.json");
+		writeFileSync(settings, '{"defaultProvider":"acme","defaultModel":"gpt-catalog-fixture"}\n');
+		writeFileSync(
+			AUTH(),
+			'{\n  "acme": {"type":"api_key", "key":"old-gateway-key"},\n  "other": {"type":"api_key", "key":"unrelated-key"}\n}\n',
+			{ mode: 0o600 },
+		);
+		const paths = [AUTH(), CONFIG(), settings];
+		const before = paths.map((path) => readFileSync(path));
+		const authStat = () => {
+			const { ino, mtimeNs, ctimeNs, mode } = statSync(AUTH(), { bigint: true });
+			return { ino, mtimeNs, ctimeNs, mode };
+		};
+		const beforeAuth = authStat();
+
+		const list = await pi(["--list-models"], { env });
+		expect(list.code, said(list)).toBe(0);
+		expect(
+			listRows(list)
+				.map((row) => row.split(/\s+/).slice(0, 2).join("/"))
+				.sort(),
+		).toEqual(all());
+		expect(list.stderr.split("\n").filter((line) => line.includes("The provider rename option was removed"))).toEqual(
+			label === "original defaults" ? [] : [renameWarning],
+		);
+		expect(atA.filter((r) => r.path === "/v1/models").map((r) => r.key)).toContain(FILE_KEY);
+		expect(atA.every((r) => r.key === FILE_KEY)).toBe(true);
+		expect(list.requests).toEqual([]);
+		expect(paths.map((path) => readFileSync(path))).toEqual(before);
+		expect(authStat()).toEqual(beforeAuth);
 	});
 
 	it("a fresh /login with no provimux.json: saved under provimux, and only provimux is shown", async () => {
@@ -1121,22 +1157,17 @@ describe("the provider id, in pi's CLI", { timeout: 300_000 }, () => {
 		expect(login.code, said(login)).toBe(0);
 		expect(login.events.filter((e) => e.event === "login").map((e) => e.payload)).toEqual(["oauth"]);
 		// The running Pi had no Provimux model: the login's list is registered at once (start.ts).
-		expect(picker(login), said(login)).toEqual([all("provimux")]);
+		expect(picker(login), said(login)).toEqual([all()]);
 
 		const config = JSON.parse(readFileSync(CONFIG(), "utf8"));
-		expect(config).toMatchObject({
-			baseUrl: origin,
-			apiKey: LOGIN_KEY,
-			providerId: "provimux",
-			providerName: "Provimux",
-		});
+		expect(config).toEqual({ baseUrl: origin, apiKey: LOGIN_KEY, apiKeyFor: origin });
 		expect(Object.keys(JSON.parse(readFileSync(AUTH(), "utf8")))).toEqual(["provimux"]);
 		captures.push({
 			name: "fresh /login: provimux.json",
 			text: JSON.stringify({ ...config, baseUrl: "<fixture>" }, null, 2),
 		});
 
-		await expectOnly("provimux");
+		await expectOnly();
 		const sent = await pi(["--no-session", "--model", `provimux/${OPUS}`, "-p", "say hi"]);
 		expect(sent.code, said(sent)).toBe(0);
 		expect(sent.requests.map((r) => [r.model, r.key])).toEqual([[OPUS, LOGIN_KEY]]);
@@ -1226,7 +1257,7 @@ describe("the provider id, in pi's CLI", { timeout: 300_000 }, () => {
 		});
 	}
 
-	it('an API-key login (pi\'s "Sign in with an API key") does not survive a restart, as in 105.0.4', async () => {
+	it('Pi\'s "Sign in with an API key" alone does not configure the gateway', async () => {
 		writeFileSync(CONFIG(), JSON.stringify({ baseUrl: origin, apiKey: FILE_KEY, apiKeyFor: origin }));
 		const login = await pi(["--no-session", "--model", `provimux/${GPT}`, "-p", "/observe-login provimux api_key"], {
 			env: { LOGIN_KEY },
@@ -1235,13 +1266,12 @@ describe("the provider id, in pi's CLI", { timeout: 300_000 }, () => {
 			login.events.filter((e) => e.event === "login").map((e) => e.payload),
 			said(login),
 		).toEqual(["api_key"]);
-		const restarted = await pi(["--no-session", "--model", `provimux/${GPT}`, "-p", "say hi"]);
-		expect(restarted.code, said(restarted)).toBe(1);
-		// pi words this failure in one of two ways (macOS and Linux differ): either says provimux has no usable key.
-		expect(restarted.stderr, said(restarted)).toMatch(
-			/Provider is not configured: provimux\b|No API key found for "?provimux\b/,
-		);
-		expect(restarted.requests).toEqual([]);
+		rmSync(CONFIG());
+		atA = [];
+		const restarted = await pi(["--list-models"]);
+		expect(restarted.code, said(restarted)).toBe(0);
+		expect(listRows(restarted)).toEqual([]);
+		expect(atA).toEqual([]);
 	});
 
 	it("an API-key login at proxy A, then proxy B's URL and key in the environment or the file: B never gets A's key", async () => {
@@ -1264,17 +1294,19 @@ describe("the provider id, in pi's CLI", { timeout: 300_000 }, () => {
 				writeFileSync(CONFIG(), JSON.stringify({ baseUrl: originB, apiKey: B_KEY, apiKeyFor: originB }));
 			else writeFileSync(CONFIG(), config);
 			atB = [];
-			const sent = await pi(["--no-session", "--model", `provimux/${GPT}`, "-p", "say hi"], { env });
-			// B was asked (its model list, with its own key), and never with A's key.
-			expect(atB.length, `${how}\n${said(sent)}`).toBeGreaterThan(0);
+			for (const model of [GPT, OPUS]) {
+				const sent = await pi(["--no-session", "--model", `provimux/${model}`, "-p", "say hi"], { env });
+				expect(sent.code, said(sent)).toBe(0);
+				expect(sent.requests.map((r) => r.key)).toEqual([B_KEY]);
+			}
 			expect(
 				atB.filter((r) => r.path === "/v1/models").map((r) => r.key),
 				how,
 			).toContain(B_KEY);
 			expect(
-				atB.filter((r) => r.key === LOGIN_KEY),
-				`${how}: requests at B with A's key\n${said(sent)}`,
-			).toEqual([]);
+				atB.every((r) => r.key === B_KEY),
+				how,
+			).toBe(true);
 		}
 	});
 

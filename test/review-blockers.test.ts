@@ -10,7 +10,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import providerExtension from "../extensions/index.ts";
 import {
 	CONFIG_FILE_NAME,
-	encodeRefreshMeta,
 	fetchCodexModels,
 	loadModelsCache,
 	MODEL_FORMATS,
@@ -35,8 +34,6 @@ const ENV_NAMES = [
 	"PROVIMUX_API_KEY",
 	"PROVIMUX_BASE_URL",
 	"PROVIMUX_FAST",
-	"PROVIMUX_PROVIDER_ID",
-	"PROVIMUX_PROVIDER_NAME",
 	"PROVIMUX_CLAUDE_MESSAGES",
 ] as const;
 
@@ -190,38 +187,25 @@ describe("2. a key is sent only to the address it was given for", () => {
 	it("the address changes alone (PROVIMUX_BASE_URL): no key, and where the saved one belongs", () => {
 		saveConfigFile(agentDir, { baseUrl: A, apiKey: "sk-a", apiKeyFor: A });
 		process.env.PROVIMUX_BASE_URL = B;
-		const status = resolveConnectionStatus(agentDir, "provimux");
+		const status = resolveConnectionStatus(agentDir);
 		expect(status.connection).toBeNull();
 		expect(status.keyHeldFor).toBe(A);
 	});
 
 	it("the address changes alone (provimux.json's baseUrl edited, the key left): no key", () => {
 		saveConfigFile(agentDir, { baseUrl: B, apiKey: "sk-a", apiKeyFor: A });
-		expect(resolveConnectionStatus(agentDir, "provimux").connection).toBeNull();
+		expect(resolveConnectionStatus(agentDir).connection).toBeNull();
 	});
 
-	/** A key in provimux.json and auth.json, both naming A, with no apiKeyFor. */
-	function unboundLogin(): void {
-		writeFileSync(config(), JSON.stringify({ baseUrl: A, apiKey: "sk-old", providerId: "provimux" }));
-		writeFileSync(
-			join(agentDir, "auth.json"),
-			JSON.stringify({
-				provimux: { type: "oauth", access: "sk-old", refresh: encodeRefreshMeta(A), expires: Date.now() + 1e9 },
-			}),
-		);
-	}
-
-	it("a saved key with no apiKeyFor is unbound, its address inferred from neither baseUrl nor auth.json", () => {
-		unboundLogin();
-		expect(resolveConnectionStatus(agentDir, "provimux")).toMatchObject({ connection: null, unboundKey: true });
-		rmSync(config());
-		expect(resolveConnectionStatus(agentDir, "provimux")).toMatchObject({ connection: null, unboundKey: true });
+	it("a saved key with no apiKeyFor is unbound", () => {
+		saveConfigFile(agentDir, { baseUrl: A, apiKey: "sk-old" });
+		expect(resolveConnectionStatus(agentDir)).toMatchObject({ connection: null, unboundKey: true });
 	});
 
 	it("a key with no apiKeyFor, then only baseUrl edited to B: no key is sent, to B or A, and the warning says to /login once", async () => {
-		unboundLogin();
+		saveConfigFile(agentDir, { baseUrl: A, apiKey: "sk-old" });
 		for (const edited of [false, true]) {
-			if (edited) writeFileSync(config(), JSON.stringify({ baseUrl: B, apiKey: "sk-old", providerId: "provimux" }));
+			if (edited) writeFileSync(config(), JSON.stringify({ baseUrl: B, apiKey: "sk-old" }));
 			const { sent, spy } = recordFetch(() => new Response(JSON.stringify({ models: [codexModel("m1")] })));
 			const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
 			// Each pass is a new start of Pi.
@@ -242,10 +226,10 @@ describe("2. a key is sent only to the address it was given for", () => {
 	it("the same address in another form still gets its key; a key given with the address is used", () => {
 		saveConfigFile(agentDir, { baseUrl: A, apiKey: "sk-a", apiKeyFor: A });
 		process.env.PROVIMUX_BASE_URL = `${A}/v1`;
-		expect(resolveConnectionStatus(agentDir, "provimux").connection?.apiKey).toBe("sk-a");
+		expect(resolveConnectionStatus(agentDir).connection?.apiKey).toBe("sk-a");
 		process.env.PROVIMUX_BASE_URL = B;
 		process.env.PROVIMUX_API_KEY = "sk-b";
-		expect(resolveConnectionStatus(agentDir, "provimux").connection?.apiKey).toBe("sk-b");
+		expect(resolveConnectionStatus(agentDir).connection?.apiKey).toBe("sk-b");
 	});
 
 	it("at start, the address changed alone: nothing is sent with a key, and the log asks for a login", async () => {

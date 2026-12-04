@@ -2,15 +2,13 @@
  * Provimux dynamic model provider for pi (works with a Provimux or a plain CLIProxyAPI server).
  *
  * Supports login-style setup via `/login`:
- * 1. Provider is registered as OAuth-only so `/login Provimux` / `/login provimux`
- *    skip the API-key vs account selector and go straight to multi-field prompts
- *    (pi only supports multi-field prompts on the account/OAuth path). pi matches the
- *    reference against the id and the display name ignoring case.
+ * 1. The account login handles the gateway URL and key together. Pi matches the
+ *    provider ID and display name without regard to case.
  * 2. Preferred shortcuts: `/login Provimux` or `/login provimux`.
  * 3. Setup prompts for baseUrl + apiKey.
  * 4. Final login step validates credentials via /v1/models?client_version=pi
  *    (HTTP 200 = success even if the catalog is empty; otherwise re-prompt).
- * 5. On success, models/credentials are saved and registered immediately.
+ * 5. On success, the settings and list are saved. Models register immediately if none were registered at startup.
  * 6. `/fast` and `/ultrafast` globally control catalog-driven service tier injection.
  *
  * Uses a patched openai-codex-responses implementation that does not require
@@ -19,14 +17,7 @@
  * Non-interactive setup still works via env vars or ~/.pi/agent/provimux.json.
  */
 
-import type {
-	Api,
-	Model,
-	OAuthCredentials,
-	OAuthLoginCallbacks,
-	SimpleStreamOptions,
-	StreamFunction,
-} from "@earendil-works/pi-ai";
+import type { OAuthCredentials, OAuthLoginCallbacks, SimpleStreamOptions, StreamFunction } from "@earendil-works/pi-ai";
 import { type ExtensionAPI, type ExtensionContext, getAgentDir } from "@earendil-works/pi-coding-agent";
 import { registerAnsweredFooter } from "./answered-footer.ts";
 import { ProactiveCompactionController } from "./auto-compact.ts";
@@ -42,34 +33,33 @@ import { FastFooterController } from "./fast-footer.ts";
 import { GatewayList, type ListedSources } from "./gateway-list.ts";
 import {
 	ANTHROPIC_MESSAGES_API,
-	baseUrlFor,
 	type ClaudeMessagesMode,
 	CONFIG_FILE_NAME,
 	CREDENTIAL_TTL_MS,
 	DEFAULT_BASE_URL,
-	decodeRefreshMeta,
 	describeMissingConnection,
 	type EffortGap,
 	encodeRefreshMeta,
 	fetchModelSources,
 	firstNonEmpty,
+	hasLegacyProviderRename,
 	isModelReferencedAsDefault,
 	isPiOffline,
 	isUnauthorizedModelsError,
-	loadAuthConnection,
 	loadConfigFile,
 	loadConfiguredDefaultSettings,
 	type MappedModels,
 	OfflineNoCacheError,
 	OPENAI_RESPONSES_API,
 	type PiProviderModel,
+	PROVIDER_ID,
+	PROVIDER_NAME,
+	type ResolvedConnection,
 	resolveAnsweredDefault,
 	resolveClaudeMessagesDefault,
-	type resolveConnection,
 	resolveConnectionStatus,
 	resolveEndpoints,
 	resolveFastDefault,
-	resolveIdentity,
 	resolveMappedModels,
 	resolvePauseDefault,
 	resolveSavedModels,
@@ -100,7 +90,13 @@ import {
 } from "./start.ts";
 import { type ListRead, registerThinkingLevelGuard } from "./thinking-levels.ts";
 import registerTpsStatus from "./tps.ts";
-import { answeredClaudeMessages, answeredStream, routesOfSources, UpstreamsAnnouncer } from "./upstreams.ts";
+import {
+	answeredClaudeMessages,
+	answeredStream,
+	routesOfSources,
+	UpstreamsAnnouncer,
+	withNativeRequestKey,
+} from "./upstreams.ts";
 import { CacheLifetimes, registerWarmGuard } from "./warm-guard.ts";
 
 class ConfigPersistenceError extends Error {
@@ -169,7 +165,6 @@ export const COMPAT_SOURCE_ID = "pi-provimux-global";
 
 interface CompatRegistrationEntry {
 	instanceId: string;
-	providerId: string;
 	rawStream: ProvimuxCodexStreamSimple;
 	rawStreamSimple: ProvimuxCodexStreamSimple;
 }
@@ -191,26 +186,6 @@ export function resetCompatCoordinator(): void {
 	coordinator.stack = [];
 }
 
-function findActiveCompatEntry(
-	stack: CompatRegistrationEntry[],
-	providerId: string,
-): CompatRegistrationEntry | undefined {
-	for (let i = stack.length - 1; i >= 0; i--) {
-		if (stack[i].providerId === providerId) {
-			return stack[i];
-		}
-	}
-	return undefined;
-}
-
-function hasLoginCredential(agentDir: string, providerId: string): boolean {
-	try {
-		return Boolean(loadAuthConnection(agentDir, providerId)?.apiKey);
-	} catch {
-		return false;
-	}
-}
-
 function buildOAuthCredentials(baseUrlInput: string, apiKey: string): OAuthCredentials {
 	return {
 		refresh: encodeRefreshMeta(baseUrlInput),
@@ -219,7 +194,7 @@ function buildOAuthCredentials(baseUrlInput: string, apiKey: string): OAuthCrede
 	};
 }
 
-function resolveDefaultBaseUrl(agentDir: string, providerId: string): string {
+function resolveDefaultBaseUrl(agentDir: string): string {
 	let fileBaseUrl: string | undefined;
 	try {
 		fileBaseUrl = loadConfigFile(agentDir).baseUrl;
@@ -230,31 +205,23 @@ function resolveDefaultBaseUrl(agentDir: string, providerId: string): string {
 		}
 	}
 
-	let authBaseUrl: string | undefined;
-	try {
-		authBaseUrl = loadAuthConnection(agentDir, providerId)?.baseUrl;
-	} catch (error) {
-		const err = error as Error;
-		logWarn(`failed to read auth.json: ${err.message}`);
-	}
-
-	return firstNonEmpty(process.env.PROVIMUX_BASE_URL, fileBaseUrl, authBaseUrl, DEFAULT_BASE_URL)!;
+	return firstNonEmpty(process.env.PROVIMUX_BASE_URL, fileBaseUrl, DEFAULT_BASE_URL)!;
 }
 
 async function promptConnection(
 	callbacks: OAuthLoginCallbacks,
-	defaults: { baseUrl: string; providerName: string },
+	defaultBaseUrl: string,
 ): Promise<{ baseUrlInput: string; apiKey: string }> {
 	callbacks.onProgress?.(
-		`Set up ${defaults.providerName}: enter the address of your Provimux or CLIProxyAPI server, then its client key. Give the address as host:port, for example http://127.0.0.1:8317.`,
+		`Set up ${PROVIDER_NAME}: enter the address of your Provimux or CLIProxyAPI server, then its client key. Give the address as host:port, for example http://127.0.0.1:8317.`,
 	);
 
 	// An address Pi cannot read is asked again, before the key: as for a server that does not answer.
-	let promptDefault = defaults.baseUrl;
+	let promptDefault = defaultBaseUrl;
 	let baseUrlInput: string;
 	while (true) {
 		const baseUrlRaw = await callbacks.onPrompt({
-			message: `${defaults.providerName} server URL (Enter keeps ${promptDefault}):`,
+			message: `${PROVIDER_NAME} server URL (Enter keeps ${promptDefault}):`,
 			placeholder: promptDefault,
 			allowEmpty: true,
 		});
@@ -275,7 +242,7 @@ async function promptConnection(
 
 	const apiKey = (
 		await callbacks.onPrompt({
-			message: `${defaults.providerName} client key (the API key your server accepts from Pi):`,
+			message: `${PROVIDER_NAME} client key (the API key your server accepts from Pi):`,
 			placeholder: "sk-...",
 			allowEmpty: false,
 		})
@@ -297,28 +264,19 @@ type ConnectionLoader = (
 	options: { login?: boolean },
 ) => Promise<RefreshResult | undefined>;
 
-function createOAuthHandlers(options: {
-	agentDir: string;
-	providerId: string;
-	providerName: string;
-	defaultBaseUrl: string;
-	load: ConnectionLoader;
-}) {
-	const { agentDir, providerId, providerName, defaultBaseUrl, load } = options;
+function createOAuthHandlers(options: { agentDir: string; defaultBaseUrl: string; load: ConnectionLoader }) {
+	const { agentDir, defaultBaseUrl, load } = options;
 
 	return {
-		name: providerName,
+		name: PROVIDER_NAME,
 
 		async login(callbacks: OAuthLoginCallbacks): Promise<OAuthCredentials> {
-			let promptDefaultBaseUrl = resolveDefaultBaseUrl(agentDir, providerId) || defaultBaseUrl;
+			let promptDefaultBaseUrl = resolveDefaultBaseUrl(agentDir) || defaultBaseUrl;
 
 			// Final login step: validate by calling /v1/models.
 			// HTTP 200 (even with an empty catalog) means success; otherwise re-prompt.
 			while (true) {
-				const { baseUrlInput, apiKey } = await promptConnection(callbacks, {
-					baseUrl: promptDefaultBaseUrl,
-					providerName,
-				});
+				const { baseUrlInput, apiKey } = await promptConnection(callbacks, promptDefaultBaseUrl);
 
 				callbacks.onProgress?.("Checking the address and the key: asking the server for its model list...");
 				try {
@@ -333,8 +291,8 @@ function createOAuthHandlers(options: {
 					);
 					callbacks.onProgress?.(
 						result.registered
-							? `Logged in: ${result.modelCount} ${providerName} models read from ${result.modelsUrl}, saved with the address and the key, and in /model now.`
-							: `Logged in: ${result.modelCount} ${providerName} models read from ${result.modelsUrl} and saved, with the address and the key. ${RESTART_TO_USE}`,
+							? `Logged in: ${result.modelCount} ${PROVIDER_NAME} models read from ${result.modelsUrl}, saved with the address and the key, and in /model now.`
+							: `Logged in: ${result.modelCount} ${PROVIDER_NAME} models read from ${result.modelsUrl} and saved, with the address and the key. ${RESTART_TO_USE}`,
 					);
 					return buildOAuthCredentials(baseUrlInput, apiKey);
 				} catch (error) {
@@ -353,36 +311,12 @@ function createOAuthHandlers(options: {
 			}
 		},
 
-		async refreshToken(credentials: OAuthCredentials): Promise<OAuthCredentials> {
-			// API keys do not expire; keep the stored payload as-is.
-			return {
-				...credentials,
-				expires: Date.now() + CREDENTIAL_TTL_MS,
-			};
+		async refreshToken(): Promise<OAuthCredentials> {
+			throw new Error(`This ${PROVIDER_NAME} login expired. Run /login ${PROVIDER_NAME} to sign in again.`);
 		},
 
-		getApiKey(credentials: OAuthCredentials): string {
-			const record = startRecord(agentDir);
-			const connection = record?.identity.providerId === providerId ? record.connection : undefined;
-			return connection?.apiKey ?? credentials.access;
-		},
-
-		modifyModels(models: Model<Api>[], credentials: OAuthCredentials): Model<Api>[] {
-			// The address and key used by this agent folder wait for a restart after a later login.
-			const record = startRecord(agentDir);
-			const connection = record?.identity.providerId === providerId ? record.connection : undefined;
-			const baseUrl = connection?.baseUrlInput ?? decodeRefreshMeta(credentials.refresh)?.baseUrl;
-			if (!baseUrl) {
-				return models;
-			}
-			try {
-				const endpoints = resolveEndpoints(baseUrl);
-				return models.map((model) =>
-					model.provider === providerId ? { ...model, baseUrl: baseUrlFor(model.api, endpoints) } : model,
-				);
-			} catch {
-				return models;
-			}
+		getApiKey(): string {
+			return startRecord(agentDir)?.connection?.apiKey ?? "";
 		},
 	};
 }
@@ -401,14 +335,12 @@ function startConnectionStream(
 	};
 }
 
-/** The models last registered, by provider id: an answer's settlement reads its model's format from here. */
-const registeredModels = new Map<string, Map<string, PiProviderModel>>();
+/** The models last registered: an answer's settlement reads its model's format from here. */
+let registeredModels = new Map<string, PiProviderModel>();
 
 function registerProvider(
 	pi: ExtensionAPI,
 	options: {
-		providerId: string;
-		providerName: string;
 		baseUrlInput: string;
 		apiKey?: string;
 		models?: PiProviderModel[];
@@ -418,25 +350,23 @@ function registerProvider(
 		load: ConnectionLoader;
 	},
 ): void {
-	const { providerId, providerName, baseUrlInput, apiKey, models, defaultBaseUrl, agentDir, streamSimple, load } =
-		options;
+	const { baseUrlInput, apiKey, models, defaultBaseUrl, agentDir, streamSimple, load } = options;
 
 	const endpoints = resolveEndpoints(baseUrlInput);
-	if (models) registeredModels.set(providerId, new Map(models.map((model) => [model.id, model])));
-	const oauth = createOAuthHandlers({ agentDir, providerId, providerName, defaultBaseUrl, load });
+	if (models) registeredModels = new Map(models.map((model) => [model.id, model]));
+	const oauth = createOAuthHandlers({ agentDir, defaultBaseUrl, load });
+	const requestKey = () => startRecord(agentDir)?.connection?.apiKey;
 
 	// Replace any previous registration so an earlier ambient apiKey does not linger
 	// via registerProvider merge semantics and reintroduce the auth-type selector.
-	pi.unregisterProvider(providerId);
+	pi.unregisterProvider(PROVIDER_ID);
 
-	pi.registerProvider(providerId, {
-		name: providerName,
+	pi.registerProvider(PROVIDER_ID, {
+		name: PROVIDER_NAME,
 		baseUrl: endpoints.inferenceBaseUrl,
 		api: PROVIMUX_CODEX_API,
 		streamSimple,
-		// OAuth-only keeps `/login <provider>` on the multi-field account path.
-		// Pass apiKey only for ambient request auth when no /login credential exists
-		// (config file / env). Never pass both for /login flows.
+		// The account login handles both the gateway URL and the key.
 		oauth,
 		...(apiKey ? { apiKey } : {}),
 		...(models && models.length > 0
@@ -445,9 +375,12 @@ function registerProvider(
 					// limit stay 0 (UNKNOWN_WINDOW, UNKNOWN_OUTPUT), never Pi's 128K and 16K defaults for models.json.
 					models: models.map((model) =>
 						model.api === ANTHROPIC_MESSAGES_API
-							? { ...withSessionAffinity(model), baseUrl: endpoints.messagesBaseUrl }
+							? withNativeRequestKey(
+									{ ...withSessionAffinity(model), baseUrl: endpoints.messagesBaseUrl },
+									requestKey,
+								)
 							: model.api === OPENAI_RESPONSES_API
-								? { ...model, baseUrl: endpoints.responsesBaseUrl }
+								? withNativeRequestKey({ ...model, baseUrl: endpoints.responsesBaseUrl }, requestKey)
 								: model,
 					),
 				}
@@ -646,12 +579,10 @@ export const RESTART_TO_USE = "Restart Pi to use them: this window keeps the mod
 export function registerRefreshCommand(options: {
 	pi: ExtensionAPI;
 	agentDir: string;
-	providerId: string;
-	providerName: string;
 	/** Reads the list for the connection and saves it, registering nothing; undefined when a newer read superseded it. */
-	onRefresh: (connection: NonNullable<ReturnType<typeof resolveConnection>>) => Promise<RefreshResult | undefined>;
+	onRefresh: (connection: ResolvedConnection) => Promise<RefreshResult | undefined>;
 }): void {
-	const { pi, agentDir, providerId, providerName, onRefresh } = options;
+	const { pi, agentDir, onRefresh } = options;
 
 	const refreshHandler =
 		(name: string) =>
@@ -661,12 +592,12 @@ export function registerRefreshCommand(options: {
 				return;
 			}
 
-			const status = resolveConnectionStatus(agentDir, providerId);
+			const status = resolveConnectionStatus(agentDir);
 			if (!status.connection) {
 				ctx.ui.notify(
 					status.invalidAddress || status.keyHeldFor || status.unboundKey
-						? `${describeMissingConnection(status, providerName, providerId)} Until then there is no model list to read.`
-						: `${providerName} has no key set up (no login, no apiKey in ${CONFIG_FILE_NAME}, no PROVIMUX_API_KEY), so there is no model list to read. Type /login ${providerName} (or /login ${providerId}) and enter your server's address and key.`,
+						? `${describeMissingConnection(status)} Until then there is no model list to read.`
+						: `${PROVIDER_NAME} has no key set up (no apiKey in ${CONFIG_FILE_NAME}, no PROVIMUX_API_KEY), so there is no model list to read. Type /login ${PROVIDER_NAME} (or /login ${PROVIDER_ID}) and enter your server's address and key.`,
 					"error",
 				);
 				return;
@@ -678,7 +609,7 @@ export function registerRefreshCommand(options: {
 
 				const effort = effortGapsReport(result.effortGaps);
 				const lines = result.changes ? changeLines(result.changes) : [];
-				const read = `Read ${result.modelCount} ${providerName} models from ${result.modelsUrl} and saved them for the next start.`;
+				const read = `Read ${result.modelCount} ${PROVIDER_NAME} models from ${result.modelsUrl} and saved them for the next start.`;
 				const text =
 					lines.length === 0
 						? `${read} They are the models in use here, with the same values.${effort ? `\n${effort}` : ""}`
@@ -687,7 +618,7 @@ export function registerRefreshCommand(options: {
 			} catch (error) {
 				const message = error instanceof Error ? error.message : String(error);
 				ctx.ui.notify(
-					`Could not read the ${providerName} models: ${message}. Nothing was saved, and the models in use are unchanged. Check that the server is running, or type /login ${providerName} to change its address or key.`,
+					`Could not read the ${PROVIDER_NAME} models: ${message}. Nothing was saved, and the models in use are unchanged. Check that the server is running, or type /login ${PROVIDER_NAME} to change its address or key.`,
 					"error",
 				);
 			}
@@ -704,10 +635,10 @@ export { PROVIMUX_CODEX_API } from "./codex-stream.ts";
 export { baseUrlFor, resolveEndpoints, toPiModel } from "./lib.ts";
 
 /** What the start says of the list it registered: once, in the log, before the session's screen. */
-function sayLoaded(loaded: MappedModels, providerName: string): void {
+function sayLoaded(loaded: MappedModels): void {
 	if (loaded.namesEntries === false && loaded.models.length > 0) {
 		logWarn(
-			`the ${providerName} server names no providers.dev entry for its models (it does not serve Provimux's contract 2: Provimux before pmx.4, or plain CLIProxyAPI; or no answer recorded yet): their prices, windows and output limits are unknown (0) until a restart after an answer names its entry.`,
+			`the ${PROVIDER_NAME} server names no providers.dev entry for its models (it does not serve Provimux's contract 2: Provimux before pmx.4, or plain CLIProxyAPI; or no answer recorded yet): their prices, windows and output limits are unknown (0) until a restart after an answer names its entry.`,
 		);
 	}
 	const providersDev = loaded.providersDev;
@@ -759,19 +690,12 @@ async function readCatalog(
 	return { loaded, sources, held };
 }
 
-function recordOf(
-	identity: StartRecord["identity"],
-	{ loaded, sources, held }: CatalogRead,
-	connection: StartConnection,
-	hasStoredLogin: boolean,
-): StartRecord {
+function recordOf({ loaded, sources, held }: CatalogRead, connection: StartConnection): StartRecord {
 	return {
-		identity,
 		models: loaded.models,
 		sources,
 		held,
 		connection,
-		hasStoredLogin,
 		listsCredentials: loaded.listsCredentials,
 	};
 }
@@ -789,7 +713,7 @@ function finishLateRead(state: ProcessStart, record: StartRecord, late: CatalogR
 
 	const lines = changeLines(listChanges(models, late.loaded.models));
 	if (lines.length > 0) {
-		state.notice = `The ${record.identity.providerName} server's model list came after the start, so this window uses the list saved before. The list read is saved for the next start; against the models in use here:\n${lines.join("\n")}\n${RESTART_TO_USE}`;
+		state.notice = `The ${PROVIDER_NAME} server's model list came after the start, so this window uses the list saved before. The list read is saved for the next start; against the models in use here:\n${lines.join("\n")}\n${RESTART_TO_USE}`;
 	}
 	for (const listener of state.listeners) listener();
 }
@@ -800,18 +724,17 @@ async function loadStart(
 	fastMode: FastPreference,
 	offline: boolean,
 ): Promise<StartRecord> {
-	const identity = state.identity;
 	const snapshot = readHeldAnswers(agentDir);
-	let record: StartRecord = { identity, held: snapshot };
+	let record: StartRecord = { held: snapshot };
 	try {
-		const status = resolveConnectionStatus(agentDir, identity.providerId);
+		const status = resolveConnectionStatus(agentDir);
 		if (!status.connection) {
 			if (status.invalidAddress || status.keyHeldFor || status.unboundKey) {
-				logWarn(describeMissingConnection(status, identity.providerName, identity.providerId));
+				logWarn(describeMissingConnection(status));
 			} else {
 				logInfo(
-					`not configured yet. Use /login ${identity.providerName} or /login ${identity.providerId}. ` +
-						`Menu path: /login → Sign in with an account → ${identity.providerName}. ` +
+					`not configured yet. Use /login ${PROVIDER_NAME} or /login ${PROVIDER_ID}. ` +
+						`Menu path: /login → Sign in with an account → ${PROVIDER_NAME}. ` +
 						`Or set ${CONFIG_FILE_NAME} / PROVIMUX_API_KEY.`,
 				);
 			}
@@ -819,7 +742,6 @@ async function loadStart(
 		}
 
 		const connection = status.connection;
-		const hasStoredLogin = hasLoginCredential(agentDir, identity.providerId);
 		const claudeMessages = resolveClaudeMessagesDefault(agentDir);
 		const saved = resolveSavedModels(agentDir, connection.baseUrlInput, connection.apiKey, {
 			fastMode,
@@ -828,8 +750,8 @@ async function loadStart(
 			snapshot,
 		});
 		const keep = (read: CatalogRead) => {
-			sayLoaded(read.loaded, identity.providerName);
-			return recordOf(identity, read, connection, hasStoredLogin);
+			sayLoaded(read.loaded);
+			return recordOf(read, connection);
 		};
 		if (offline) {
 			if (!saved) throw new OfflineNoCacheError(connection.baseUrlInput);
@@ -881,13 +803,13 @@ async function loadStart(
 		const message = error instanceof Error ? error.message : String(error);
 		if (error instanceof OfflineNoCacheError) {
 			logWarn(
-				`${message}: no ${identity.providerName} models are registered, and nothing was sent. Start Pi without --offline, or type /provimux-refresh to save the server's list, then restart Pi.`,
+				`${message}: no ${PROVIDER_NAME} models are registered, and nothing was sent. Start Pi without --offline, or type /provimux-refresh to save the server's list, then restart Pi.`,
 			);
 		} else if (isUnauthorizedModelsError(error)) {
-			logWarn(`models request unauthorized (${message}). Use /login ${identity.providerName} to reconfigure.`);
+			logWarn(`models request unauthorized (${message}). Use /login ${PROVIDER_NAME} to reconfigure.`);
 		} else {
 			logWarn(
-				`failed to load models (${message}). When the server answers, restart Pi; or use /login ${identity.providerName}, or check ${CONFIG_FILE_NAME} / PROVIMUX_* env vars.`,
+				`failed to load models (${message}). When the server answers, restart Pi; or use /login ${PROVIDER_NAME}, or check ${CONFIG_FILE_NAME} / PROVIMUX_* env vars.`,
 			);
 		}
 	} finally {
@@ -902,18 +824,23 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 	tightenSavedFiles(agentDir);
 	/**
 	 * This process's start (start.ts), shared by every copy of the extension it loads: an earlier session's, the copy
-	 * before `/reload`, another SDK session's. The provider id and name are the start's, whatever provimux.json says since.
+	 * before `/reload`, another SDK session's.
 	 */
-	const startState = processStart(agentDir, () => resolveIdentity(agentDir));
-	const identity = startState.identity;
+	const startState = processStart(agentDir, () => {
+		if (hasLegacyProviderRename(agentDir)) {
+			logWarn(
+				"The provider rename option was removed. Models now register under provimux. If your gateway login is saved under the old name, run /login Provimux and remove the old entry from auth.json yourself if needed.",
+			);
+		}
+	});
 	// An address Pi cannot read (PROVIMUX_BASE_URL, provimux.json) must not stop the extension: /login still works.
-	let defaultBaseUrl = resolveDefaultBaseUrl(agentDir, identity.providerId);
+	let defaultBaseUrl = resolveDefaultBaseUrl(agentDir);
 	try {
 		resolveEndpoints(defaultBaseUrl);
 	} catch (error) {
 		const message = error instanceof Error ? error.message : String(error);
 		logWarn(
-			`the address "${defaultBaseUrl}" is not one Pi can use (${message}); registering with ${DEFAULT_BASE_URL} until /login ${identity.providerName} sets one.`,
+			`the address "${defaultBaseUrl}" is not one Pi can use (${message}); registering with ${DEFAULT_BASE_URL} until /login ${PROVIDER_NAME} sets one.`,
 		);
 		defaultBaseUrl = DEFAULT_BASE_URL;
 	}
@@ -943,7 +870,7 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 	registerPauseCommands({ pi, agentDir, pauseMode: pauseController });
 	registerPauseGuard({ pi, agentDir, pauseMode: pauseController });
 
-	const proactiveCompaction = new ProactiveCompactionController(agentDir, identity.providerId);
+	const proactiveCompaction = new ProactiveCompactionController(agentDir, PROVIDER_ID);
 	proactiveCompaction.register(pi);
 
 	// The tier each request asks for: the saved choice, switched at once by /fast and /ultrafast. The prices registered
@@ -967,14 +894,14 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 	let streamSimple: ProvimuxCodexStreamSimple = () => {
 		const suffix = streamLoadError ? `: ${streamLoadError}` : "";
 		throw new Error(
-			`Codex protocol stream is unavailable for provider: ${identity.providerId} (api: ${PROVIMUX_CODEX_API})${suffix}`,
+			`Codex protocol stream is unavailable for provider: ${PROVIDER_ID} (api: ${PROVIMUX_CODEX_API})${suffix}`,
 		);
 	};
 	try {
 		// pi checks this list against the model being called, and only this provider's models use this stream.
-		const streams = await loadProvimuxCodexStreams([identity.providerId], {
+		const streams = await loadProvimuxCodexStreams([PROVIDER_ID], {
 			resolveServiceTier: (model) =>
-				model.provider === identity.providerId ? fastMode.getServiceTierFor(model.id) : undefined,
+				model.provider === PROVIDER_ID ? fastMode.getServiceTierFor(model.id) : undefined,
 		});
 		proactiveCompaction.setCloseWebSocketSessions(streams.closeOpenAICodexWebSocketSessions);
 		closeCodexWebSockets = streams.closeOpenAICodexWebSocketSessions;
@@ -997,11 +924,10 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 			const { registerApiProvider, unregisterApiProviders } = await import("@earendil-works/pi-ai/compat");
 
 			const coordinator = getCompatCoordinator();
-			const instanceId = `${identity.providerId}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+			const instanceId = `${PROVIDER_ID}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 
 			const entry: CompatRegistrationEntry = {
 				instanceId,
-				providerId: identity.providerId,
 				rawStream: answeredStream(streams.rawStream),
 				rawStreamSimple: answeredStream(streams.rawStreamSimple),
 			};
@@ -1012,7 +938,7 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 			const createCompatDispatch = (method: "stream" | "streamSimple") =>
 				wrapStreamForServiceTier(
 					(model, context, options) => {
-						const active = findActiveCompatEntry(coordinator.stack, model.provider);
+						const active = model.provider === PROVIDER_ID ? coordinator.stack.at(-1) : undefined;
 						if (!active) {
 							throw new Error(
 								`No active provider ${method} handler registered for provider: ${model.provider} (api: ${PROVIMUX_CODEX_API})`,
@@ -1060,13 +986,13 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 		logWarn(`failed to load patched codex protocol: ${message}`);
 	}
 
-	const fastFooter = new FastFooterController(identity.providerId, fastMode, () =>
+	const fastFooter = new FastFooterController(PROVIDER_ID, fastMode, () =>
 		proactiveCompaction.getCompactionSettings(),
 	);
 	registerFastCommands({
 		pi,
 		agentDir,
-		providerId: identity.providerId,
+		providerId: PROVIDER_ID,
 		fastMode,
 		onStatusChange: (ctx) => fastFooter.refresh(ctx),
 	});
@@ -1085,7 +1011,7 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 		if (!read) return undefined;
 		const registerNow = !startState.record?.models?.length;
 		if (registerNow) {
-			const record = recordOf(startState.identity, read, connection, true);
+			const record = recordOf(read, connection);
 			setStartRecord(startState, record);
 			registerStart(record);
 		}
@@ -1097,8 +1023,6 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 		};
 	};
 	const providerOptions = {
-		providerId: identity.providerId,
-		providerName: identity.providerName,
 		defaultBaseUrl,
 		agentDir,
 		streamSimple,
@@ -1110,7 +1034,7 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 		...providerOptions,
 		baseUrlInput: startState.record?.connection?.baseUrlInput ?? defaultBaseUrl,
 	});
-	registerTransientNetworkErrorRetry(pi, identity.providerId);
+	registerTransientNetworkErrorRetry(pi, PROVIDER_ID);
 	/** Waits for the start's read, a few seconds at most: whether its list was saved (read, and not superseded). */
 	const settleStartRead = async (): Promise<ListRead> => {
 		const startRead = startState.pending?.promise;
@@ -1128,12 +1052,12 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 	// `pi -p --thinking low` on a model without low is refused, not moved silently; nor is the first prompt sent at
 	// another level because Pi set it against the list saved before. A refused run lets the start's list read finish
 	// and be saved first, a few seconds at most, so the next run starts from it.
-	registerThinkingLevelGuard(pi, identity.providerId, undefined, undefined, undefined, () => settleStartRead());
+	registerThinkingLevelGuard(pi, PROVIDER_ID, undefined, undefined, undefined, () => settleStartRead());
 	// A model whose window is unknown is compacted by no window, as Pi means it to be.
-	registerUnknownWindowGuard(pi, identity.providerId);
+	registerUnknownWindowGuard(pi, PROVIDER_ID);
 	// Each answer that names its entry is counted at that entry's price, its cache writes at the lifetime written.
 	registerAnswerSettlement(pi, {
-		providerId: identity.providerId,
+		providerId: PROVIDER_ID,
 		// Only what was held at the start: an answer never waits on providers.dev, nor reads what came since.
 		dataset: (entry) => heldDataset([entry]),
 		// null where the start's list does not know what the gateway adds there, or has no row for the account that
@@ -1152,13 +1076,13 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 	});
 	// Before the routes' announcer: its handler takes each answer's statement off the stream event once read.
 	registerWarmGuard(pi, {
-		providerId: identity.providerId,
+		providerId: PROVIDER_ID,
 		lifetimes,
-		registered: (modelId) => registeredModels.get(identity.providerId)?.get(modelId),
+		registered: (modelId) => registeredModels.get(modelId),
 	});
 	const upstreams = new UpstreamsAnnouncer(
 		pi,
-		identity.providerId,
+		PROVIDER_ID,
 		// Offline: the routes are not told to other extensions.
 		() => (offline ? null : (startState.record?.connection ?? null)),
 		// The routes of the start's list, with no request. Where the start read no list (the saved one served), no model
@@ -1180,14 +1104,13 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 		const message = error instanceof Error ? error.message : String(error);
 		logWarn(`invalid answered configuration (${message}); using answered=true`);
 	}
-	if (answeredEnabled)
-		registerAnsweredFooter(pi, identity.providerId, () => listsCredentials || upstreams.namesAnswers());
+	if (answeredEnabled) registerAnsweredFooter(pi, PROVIDER_ID, () => listsCredentials || upstreams.namesAnswers());
 	// The Claude Messages and OpenAI Responses models are sent by pi-ai's own implementations: their requests get their
 	// own callbacks there, one wrap for each API.
 	try {
 		const { getApiProvider } = await import("@earendil-works/pi-ai/compat");
 		for (const api of [ANTHROPIC_MESSAGES_API, OPENAI_RESPONSES_API]) {
-			const release = answeredClaudeMessages(identity.providerId, getApiProvider, api);
+			const release = answeredClaudeMessages(PROVIDER_ID, getApiProvider, api);
 			pi.on("session_shutdown", () => release());
 		}
 	} catch (error) {
@@ -1205,15 +1128,15 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 			const configured = loadConfiguredDefaultSettings(agentDir);
 			const affectedStaleId = latestStaleModelIds.find(
 				(staleId) =>
-					(currentModel && currentModel.provider === identity.providerId && currentModel.id === staleId) ||
-					isModelReferencedAsDefault(configured, staleId, identity.providerId),
+					(currentModel && currentModel.provider === PROVIDER_ID && currentModel.id === staleId) ||
+					isModelReferencedAsDefault(configured, staleId, PROVIDER_ID),
 			);
 
 			if (affectedStaleId) {
 				if (notifiedStaleModelId !== affectedStaleId) {
 					notifiedStaleModelId = affectedStaleId;
 					ctx.ui.notify(
-						`Model '${affectedStaleId}' was missing from the ${identity.providerName} server's list when its list was last read; Pi keeps it from the saved list for a while.`,
+						`Model '${affectedStaleId}' was missing from the ${PROVIDER_NAME} server's list when its list was last read; Pi keeps it from the saved list for a while.`,
 						"warning",
 					);
 				}
@@ -1246,9 +1169,9 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 			// Pi applies --api-key after loading extensions. Capture the selected provider's runtime key before its
 			// first turn, and keep it through reloads and later logins.
 			startState.requestKeyReady ??= (async () => {
-				const status = registry.getProviderAuthStatus(identity.providerId);
+				const status = registry.getProviderAuthStatus(PROVIDER_ID);
 				const model = ctx.model;
-				if (status.source !== "runtime" || model?.provider !== identity.providerId) return;
+				if (status.source !== "runtime" || model?.provider !== PROVIDER_ID) return;
 				const auth = await registry.getApiKeyAndHeaders(model);
 				if (auth.ok && auth.apiKey) connection.apiKey = auth.apiKey;
 			})();
@@ -1300,8 +1223,6 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 					apiKey: connection.apiKey,
 					// The key is for this address only: a later change of the address alone does not send it elsewhere.
 					apiKeyFor: connection.baseUrlInput,
-					providerId: identity.providerId,
-					providerName: identity.providerName,
 				});
 			} catch (error) {
 				throw new ConfigPersistenceError(error);
@@ -1321,7 +1242,7 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 			registerProvider(pi, {
 				...providerOptions,
 				baseUrlInput: record.connection?.baseUrlInput ?? defaultBaseUrl,
-				apiKey: record.hasStoredLogin ? undefined : record.connection?.apiKey,
+				apiKey: record.connection?.apiKey,
 				models: record.models,
 			});
 		}
@@ -1330,8 +1251,6 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 	registerRefreshCommand({
 		pi,
 		agentDir,
-		providerId: identity.providerId,
-		providerName: identity.providerName,
 		onRefresh: async (currentConnection) => {
 			const read = await readList(currentConnection);
 			if (!read) return undefined;
@@ -1347,8 +1266,8 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 	// Where this conversation is bound on the server, and moving it back to its first route (Provimux only).
 	registerRouteCommand({
 		pi,
-		providerId: identity.providerId,
-		providerName: identity.providerName,
+		providerId: PROVIDER_ID,
+		providerName: PROVIDER_NAME,
 		startConnection: () => startState.record?.connection,
 		closeWebSocketSessions: (sessionId) => closeCodexWebSockets?.(sessionId),
 		priceNote: (modelId) => {

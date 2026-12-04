@@ -21,18 +21,13 @@ import type { ListedSources } from "./gateway-list.ts";
 import { baseUrlFor, type PiProviderModel, resolveEndpoints } from "./lib.ts";
 import type { DataFile } from "./providers-dev.ts";
 
-type ProviderIdentity = { providerId: string; providerName: string };
 export type StartConnection = { baseUrlInput: string; apiKey: string };
 
 export interface StartRecord {
-	/** The provider id and name the models are registered under, as the start resolved them. */
-	identity: ProviderIdentity;
 	/** The models registered, as loaded (each model's declaration is the forecast); none: no model was registered. */
 	models?: PiProviderModel[];
 	/** The address and key used together for this agent folder's requests. */
 	connection?: StartConnection;
-	/** Where Pi already holds a login, register the provider as OAuth-only. */
-	hasStoredLogin?: boolean;
 	/** The gateway's list the models were read from; none: the saved list was used, or none was read. */
 	sources?: ListedSources;
 	/** providers.dev's answers held at the start. */
@@ -43,7 +38,6 @@ export interface StartRecord {
 
 /** One Pi process's start, for an agent folder: shared by every copy of the extension it loads. */
 export interface ProcessStart {
-	identity: ProviderIdentity;
 	record?: StartRecord;
 	/** The start, while it runs: a copy called meanwhile (another SDK session) waits for it, and registers its record. */
 	starting?: Promise<StartRecord>;
@@ -68,11 +62,12 @@ function starts(): Map<string, ProcessStart> {
 }
 
 /** This process's start for an agent folder (made empty the first time). */
-export function processStart(agentDir: string, resolveIdentity: () => ProviderIdentity): ProcessStart {
+export function processStart(agentDir: string, onFirstStart: () => void): ProcessStart {
 	let start = starts().get(agentDir);
 	if (!start) {
-		start = { identity: resolveIdentity(), listeners: new Set(), saves: 0 };
+		start = { listeners: new Set(), saves: 0 };
 		starts().set(agentDir, start);
+		onFirstStart();
 	}
 	return start;
 }
