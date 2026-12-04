@@ -668,7 +668,21 @@ async function pi(
 const STALE = "is stale after session replacement or reload";
 const said = (result: Run) => `exit ${result.code}\n--- stdout\n${result.stdout}\n--- stderr\n${result.stderr}`;
 
-it("keeps two live Pi SDK sessions on their own gateways and keys, including Codex compat calls", async () => {
+it.each([
+	"distinct gateways",
+	"copied session",
+	"shared gateway",
+] as const)("keeps two live Pi SDK sessions on their own connections (%s), including Codex compat calls", async (scenario) => {
+	let savedSession: string | undefined;
+	if (scenario === "copied session") {
+		const source = join(root, "original-session.jsonl");
+		const seed = await pi(["--session", source, "--model", CLAUDE, "-p", "Saved Claude turn"]);
+		expect(seed.code, said(seed)).toBe(0);
+		savedSession = readFileSync(source, "utf8");
+		expect(savedSession).toContain("Saved Claude turn");
+		requests = [];
+	}
+
 	const start = async (dir: string, scratchHome: string, baseUrl: string, apiKey: string) => {
 		mkdirSync(scratchHome, { recursive: true });
 		writeProvidersDev(dir);
@@ -678,6 +692,12 @@ it("keeps two live Pi SDK sessions on their own gateways and keys, including Cod
 		);
 		vi.stubEnv("HOME", scratchHome);
 		vi.stubEnv("PI_CODING_AGENT_DIR", dir);
+		let sessionManager = SessionManager.inMemory(project);
+		if (savedSession) {
+			const copy = join(dir, "copied-session.jsonl");
+			writeFileSync(copy, savedSession);
+			sessionManager = SessionManager.open(copy);
+		}
 		const settingsManager = SettingsManager.create(project, dir);
 		settingsManager.setRetryEnabled(false);
 		return createAgentSessionRuntime(
@@ -701,7 +721,7 @@ it("keeps two live Pi SDK sessions on their own gateways and keys, including Cod
 					diagnostics: services.diagnostics,
 				};
 			},
-			{ cwd: project, agentDir: dir, sessionManager: SessionManager.inMemory(project) },
+			{ cwd: project, agentDir: dir, sessionManager },
 		);
 	};
 	const live: Array<Awaited<ReturnType<typeof start>>> = [];
@@ -722,13 +742,15 @@ it("keeps two live Pi SDK sessions on their own gateways and keys, including Cod
 	const route = (path: string) =>
 		requests.filter((request) => request.path === path).map(({ port, key }) => [port, key]);
 	const one = [Number(new URL(origin).port), "fixture-key-a"];
-	const two = [Number(new URL(originB).port), "fixture-key-b"];
+	const gatewayB = scenario === "shared gateway" ? origin : originB;
+	const two = [Number(new URL(gatewayB).port), "fixture-key-b"];
 	try {
 		vi.stubEnv("PROVIMUX_TRANSPORT", "sse");
 		const a = await open(agentDir, home, origin, "fixture-key-a");
 		await select(a, "claude-opus-5-5");
 		await a.prompt("Claude A before B starts");
-		const b = await open(join(root, "agent-b"), join(root, "home-b"), originB, "fixture-key-b");
+		const b = await open(join(root, "agent-b"), join(root, "home-b"), gatewayB, "fixture-key-b");
+		if (savedSession) expect(b.sessionId).toBe(a.sessionId);
 		await select(b, "claude-opus-5-5");
 		await b.prompt("Claude B");
 		vi.stubEnv("HOME", home);
@@ -751,8 +773,19 @@ it("keeps two live Pi SDK sessions on their own gateways and keys, including Cod
 		});
 		for (const method of ["stream", "streamSimple"] as const) {
 			const before = route(codexPath).length;
-			for (const model of [codexA, codexB, codexA]) {
-				const result = await compat![method](model, context).result();
+			for (const [session, model] of [
+				[a, codexA],
+				[b, codexB],
+				[a, codexA],
+			] as const) {
+				const auth = await session.modelRuntime.getAuth(model);
+				expect(auth?.auth.apiKey).toBeDefined();
+				const result = await compat!
+					[method](model, context, {
+						apiKey: auth?.auth.apiKey,
+						sessionId: session.sessionId,
+					})
+					.result();
 				expect(result.errorMessage).toBeUndefined();
 			}
 			expect(route(codexPath).slice(before), method).toEqual([one, two, one]);

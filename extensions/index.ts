@@ -88,13 +88,11 @@ import { registerRouteCommand } from "./route.ts";
 import { answeringAdds, registerAnswerSettlement } from "./settle.ts";
 import {
 	changeLines,
-	findStartConnectionEntry,
 	type ListChanges,
 	listChanges,
 	type ProcessStart,
 	processStart,
 	type StartConnection,
-	type StartConnectionEntry,
 	type StartRecord,
 	setStartRecord,
 	startRecord,
@@ -169,8 +167,9 @@ function logInfo(message: string): void {
 const COMPAT_COORDINATOR_KEY = Symbol.for("pi-provimux.compat-coordinator");
 export const COMPAT_SOURCE_ID = "pi-provimux-global";
 
-interface CompatRegistrationEntry extends StartConnectionEntry {
+interface CompatRegistrationEntry {
 	instanceId: string;
+	providerId: string;
 	rawStream: ProvimuxCodexStreamSimple;
 	rawStreamSimple: ProvimuxCodexStreamSimple;
 }
@@ -190,6 +189,18 @@ function getCompatCoordinator(): CompatCoordinator {
 export function resetCompatCoordinator(): void {
 	const coordinator = getCompatCoordinator();
 	coordinator.stack = [];
+}
+
+function findActiveCompatEntry(
+	stack: CompatRegistrationEntry[],
+	providerId: string,
+): CompatRegistrationEntry | undefined {
+	for (let i = stack.length - 1; i >= 0; i--) {
+		if (stack[i].providerId === providerId) {
+			return stack[i];
+		}
+	}
+	return undefined;
 }
 
 function hasLoginCredential(agentDir: string, providerId: string): boolean {
@@ -351,11 +362,13 @@ function createOAuthHandlers(options: {
 		},
 
 		getApiKey(credentials: OAuthCredentials): string {
-			return credentials.access;
+			const record = startRecord(agentDir);
+			const connection = record?.identity.providerId === providerId ? record.connection : undefined;
+			return connection?.apiKey ?? credentials.access;
 		},
 
 		modifyModels(models: Model<Api>[], credentials: OAuthCredentials): Model<Api>[] {
-			// The process's requests go to the start's address (start.ts): a later login's address waits for a restart.
+			// The address and key used by this agent folder wait for a restart after a later login.
 			const record = startRecord(agentDir);
 			const connection = record?.identity.providerId === providerId ? record.connection : undefined;
 			const baseUrl = connection?.baseUrlInput ?? decodeRefreshMeta(credentials.refresh)?.baseUrl;
@@ -893,7 +906,6 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 	 */
 	const startState = processStart(agentDir, () => resolveIdentity(agentDir));
 	const identity = startState.identity;
-	const getConnection = () => startState.record?.connection;
 	// An address Pi cannot read (PROVIMUX_BASE_URL, provimux.json) must not stop the extension: /login still works.
 	let defaultBaseUrl = resolveDefaultBaseUrl(agentDir, identity.providerId);
 	try {
@@ -969,7 +981,7 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 		// Each request keeps what its answer says (which credential answered) to itself: requests overlap.
 		streamSimple = startConnectionStream(
 			answeredStream(proactiveCompaction.wrapStreamSimple(streams.streamSimple)),
-			getConnection,
+			() => startState.record?.connection,
 		);
 
 		pi.on("session_shutdown", () => {
@@ -990,9 +1002,8 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 			const entry: CompatRegistrationEntry = {
 				instanceId,
 				providerId: identity.providerId,
-				getConnection,
-				rawStream: startConnectionStream(answeredStream(streams.rawStream), getConnection),
-				rawStreamSimple: startConnectionStream(answeredStream(streams.rawStreamSimple), getConnection),
+				rawStream: answeredStream(streams.rawStream),
+				rawStreamSimple: answeredStream(streams.rawStreamSimple),
 			};
 
 			coordinator.stack.push(entry);
@@ -1001,7 +1012,7 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 			const createCompatDispatch = (method: "stream" | "streamSimple") =>
 				wrapStreamForServiceTier(
 					(model, context, options) => {
-						const active = findStartConnectionEntry(coordinator.stack, model);
+						const active = findActiveCompatEntry(coordinator.stack, model.provider);
 						if (!active) {
 							throw new Error(
 								`No active provider ${method} handler registered for provider: ${model.provider} (api: ${PROVIMUX_CODEX_API})`,
@@ -1173,17 +1184,10 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 		registerAnsweredFooter(pi, identity.providerId, () => listsCredentials || upstreams.namesAnswers());
 	// The Claude Messages and OpenAI Responses models are sent by pi-ai's own implementations: their requests get their
 	// own callbacks there, one wrap for each API.
-	let sessionId: string | undefined;
 	try {
 		const { getApiProvider } = await import("@earendil-works/pi-ai/compat");
 		for (const api of [ANTHROPIC_MESSAGES_API, OPENAI_RESPONSES_API]) {
-			const release = answeredClaudeMessages(
-				identity.providerId,
-				getApiProvider,
-				api,
-				getConnection,
-				() => sessionId,
-			);
+			const release = answeredClaudeMessages(identity.providerId, getApiProvider, api);
 			pi.on("session_shutdown", () => release());
 		}
 	} catch (error) {
@@ -1236,7 +1240,6 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 	};
 
 	pi.on("session_start", async (_event, ctx) => {
-		sessionId = ctx.sessionManager?.getSessionId();
 		const connection = startState.record?.connection;
 		const registry = ctx.modelRegistry;
 		if (connection && registry?.getProviderAuthStatus) {

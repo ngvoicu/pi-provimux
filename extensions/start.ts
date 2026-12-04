@@ -29,7 +29,7 @@ export interface StartRecord {
 	identity: ProviderIdentity;
 	/** The models registered, as loaded (each model's declaration is the forecast); none: no model was registered. */
 	models?: PiProviderModel[];
-	/** The address and key used together for this agent folder's requests (`withStartConnection`). */
+	/** The address and key used together for this agent folder's requests. */
 	connection?: StartConnection;
 	/** Where Pi already holds a login, register the provider as OAuth-only. */
 	hasStoredLogin?: boolean;
@@ -92,32 +92,8 @@ export function resetStartRecords(): void {
 	starts().clear();
 }
 
-export interface StartConnectionEntry {
-	providerId: string;
-	getConnection: () => StartConnection | undefined;
-}
-
-/** Global dispatch prefers the newest registration at the model's address, then the newest for its provider. */
-export function findStartConnectionEntry<T extends StartConnectionEntry>(
-	stack: readonly T[],
-	model: { provider: string; api?: string; baseUrl?: string },
-): T | undefined {
-	let newest: T | undefined;
-	for (let i = stack.length - 1; i >= 0; i--) {
-		const entry = stack[i];
-		if (entry.providerId !== model.provider) continue;
-		newest ??= entry;
-		const connection = entry.getConnection();
-		if (connection && baseUrlFor(model.api, resolveEndpoints(connection.baseUrlInput)) === model.baseUrl)
-			return entry;
-	}
-	return newest;
-}
-
 /**
- * A request of a provider's model, sent with the start's address and key together, whatever the model object or the
- * credentials say now: a second `/login` to another address projects that address onto Pi's registry while the
- * selection and Ctrl+P keep the old one, and Pi hands the new key to either. Unchanged where nothing is pinned.
+ * Use the start's address and key for this session's foreground Codex stream, including with previously selected models.
  */
 export function withStartConnection<M extends { provider: string; api?: string; baseUrl?: string }, O>(
 	model: M,

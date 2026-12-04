@@ -41,7 +41,6 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { decodeWireValue, type GatewayList, type ListedSources } from "./gateway-list.ts";
 import { resolveEndpoints } from "./lib.ts";
 import { type Account, fetchListedRows, likelyAccounts, own, parseAccounts } from "./sources.ts";
-import { findStartConnectionEntry, type StartConnectionEntry, withStartConnection } from "./start.ts";
 
 export { type Account, likelyAccounts } from "./sources.ts";
 
@@ -493,12 +492,14 @@ interface ApiImplementation {
 	streamSimple: (model: { provider: string }, context: unknown, options?: AnswerCallbacks<never>) => unknown;
 }
 
+const CLAUDE_SCOPE_KEY = Symbol.for("pi-provimux.claude-messages-scope.v2");
+
 /**
  * Where a process keeps an API's wrap: one wrap per API, so each implementation (Claude's Messages, OpenAI Responses)
- * is wrapped once and given back on its own.
+ * is wrapped once and given back on its own. Claude Messages keeps the key it had.
  */
 function scopeKey(api: string): symbol {
-	return Symbol.for(`pi-provimux.answered-scope.${api}.v2`);
+	return api === "anthropic-messages" ? CLAUDE_SCOPE_KEY : Symbol.for(`pi-provimux.answered-scope.${api}.v1`);
 }
 
 type Method = "stream" | "streamSimple";
@@ -511,8 +512,8 @@ interface Wrap {
 }
 
 interface ClaudeScope {
-	/** The loaded copies that use this API, in registration order. */
-	registrations: Array<StartConnectionEntry & { getSessionId?: () => string | undefined }>;
+	/** Provider id → how many loaded copies of the extension want it. */
+	providers: Map<string, number>;
 	/** The one wrap in the process, however many copies of the extension are loaded. */
 	wrap?: Wrap;
 }
@@ -657,12 +658,10 @@ export function answeredClaudeMessages(
 	providerId: string,
 	getApiProvider: (api: string) => unknown,
 	api = "anthropic-messages",
-	getConnection: StartConnectionEntry["getConnection"] = () => undefined,
-	getSessionId?: () => string | undefined,
 ): () => void {
 	const key = scopeKey(api);
 	const global = globalThis as Record<symbol, ClaudeScope | undefined>;
-	global[key] ??= { registrations: [] };
+	global[key] ??= { providers: new Map() };
 	const scope = global[key]!;
 	const found = getApiProvider(api) as ApiImplementation | undefined;
 	const implementation =
@@ -676,21 +675,12 @@ export function answeredClaudeMessages(
 		const originals = { stream: implementation.stream, streamSimple: implementation.streamSimple };
 		const wrap =
 			(original: ApiImplementation[Method]): ApiImplementation[Method] =>
-			(given, context, givenOptions) => {
-				const sent = (givenOptions as { sessionId?: unknown } | undefined)?.sessionId;
-				// Pi's turns carry a session id. A direct pi-ai call can select a registration by its model's address.
-				const session =
-					typeof sent === "string"
-						? scope.registrations.find(
-								(one) => one.providerId === given.provider && one.getSessionId?.() === sent,
-							)
-						: undefined;
-				const active = session ?? findStartConnectionEntry(scope.registrations, given);
-				if (!active) return original(given, context, givenOptions);
-				const { model, options } = withStartConnection(given, givenOptions, active.getConnection());
+			(model, context, options) => {
+				if (!scope.providers.has(model.provider)) return original(model, context, options);
 				const kept = keptOptions(options);
 				// The request's own record, around what keptOptions does: it decides by the options as given.
 				const own = recorded(model as SentRequest["model"], kept.options);
+				const sent = (options as { sessionId?: unknown } | undefined)?.sessionId;
 				for (const one of observers()) {
 					if (one.providerId !== model.provider) continue;
 					const session = one.sessionId();
@@ -711,14 +701,15 @@ export function answeredClaudeMessages(
 		implementation.streamSimple = wrappers.streamSimple;
 		scope.wrap = { implementation, originals, wrappers };
 	}
-	const registration = { providerId, getConnection, getSessionId };
-	scope.registrations.push(registration);
+	scope.providers.set(providerId, (scope.providers.get(providerId) ?? 0) + 1);
 	let released = false;
 	return () => {
 		if (released) return;
 		released = true;
-		scope.registrations.splice(scope.registrations.indexOf(registration), 1);
-		if (scope.registrations.length === 0 && scope.wrap) {
+		const count = (scope.providers.get(providerId) ?? 1) - 1;
+		if (count > 0) scope.providers.set(providerId, count);
+		else scope.providers.delete(providerId);
+		if (scope.providers.size === 0 && scope.wrap) {
 			unwrap(scope.wrap);
 			scope.wrap = undefined;
 		}
