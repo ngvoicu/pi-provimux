@@ -29,7 +29,7 @@ export interface StartRecord {
 	identity: ProviderIdentity;
 	/** The models registered, as loaded (each model's declaration is the forecast); none: no model was registered. */
 	models?: PiProviderModel[];
-	/** The address and the key every request of the process is sent with, together (`withStartConnection`). */
+	/** The address and key used together for this agent folder's requests (`withStartConnection`). */
 	connection?: StartConnection;
 	/** Where Pi already holds a login, register the provider as OAuth-only. */
 	hasStoredLogin?: boolean;
@@ -84,26 +84,34 @@ export function startRecord(agentDir: string): StartRecord | undefined {
 
 export function setStartRecord(start: ProcessStart, record: StartRecord): void {
 	start.record = record;
-	if (record.connection) pins().set(record.identity.providerId, record.connection);
 }
 
 /** A new process, as far as this extension knows (tests, which start many in one). */
 export function resetStartRecords(): void {
 	for (const start of starts().values()) start.pending?.abort();
 	starts().clear();
-	pins().clear();
 }
 
-const PINS_KEY = Symbol.for("pi-provimux.start-connections");
-
-function pins(): Map<string, StartConnection> {
-	const state = globalThis as unknown as { [PINS_KEY]?: Map<string, StartConnection> };
-	if (!(state[PINS_KEY] instanceof Map)) state[PINS_KEY] = new Map();
-	return state[PINS_KEY];
+export interface StartConnectionEntry {
+	providerId: string;
+	getConnection: () => StartConnection | undefined;
 }
 
-export function pinnedConnection(providerId: string): StartConnection | undefined {
-	return pins().get(providerId);
+/** Global dispatch prefers the newest registration at the model's address, then the newest for its provider. */
+export function findStartConnectionEntry<T extends StartConnectionEntry>(
+	stack: readonly T[],
+	model: { provider: string; api?: string; baseUrl?: string },
+): T | undefined {
+	let newest: T | undefined;
+	for (let i = stack.length - 1; i >= 0; i--) {
+		const entry = stack[i];
+		if (entry.providerId !== model.provider) continue;
+		newest ??= entry;
+		const connection = entry.getConnection();
+		if (connection && baseUrlFor(model.api, resolveEndpoints(connection.baseUrlInput)) === model.baseUrl)
+			return entry;
+	}
+	return newest;
 }
 
 /**
@@ -114,13 +122,13 @@ export function pinnedConnection(providerId: string): StartConnection | undefine
 export function withStartConnection<M extends { provider: string; api?: string; baseUrl?: string }, O>(
 	model: M,
 	options: O,
+	connection: StartConnection | undefined,
 ): { model: M; options: O } {
-	const pinned = pinnedConnection(model.provider);
-	if (!pinned) return { model, options };
-	const baseUrl = baseUrlFor(model.api, resolveEndpoints(pinned.baseUrlInput));
+	if (!connection) return { model, options };
+	const baseUrl = baseUrlFor(model.api, resolveEndpoints(connection.baseUrlInput));
 	return {
 		model: model.baseUrl === baseUrl ? model : { ...model, baseUrl },
-		options: { ...(options ?? {}), apiKey: pinned.apiKey } as O,
+		options: { ...(options ?? {}), apiKey: connection.apiKey } as O,
 	};
 }
 

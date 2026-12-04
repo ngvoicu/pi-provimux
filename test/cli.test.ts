@@ -20,7 +20,17 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { gunzipSync, zstdDecompressSync } from "node:zlib";
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { normalizeContext } from "@earendil-works/pi-ai";
+import { getApiProvider } from "@earendil-works/pi-ai/compat";
+import {
+	createAgentSessionFromServices,
+	createAgentSessionRuntime,
+	createAgentSessionServices,
+	SessionManager,
+	SettingsManager,
+} from "@earendil-works/pi-coding-agent";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { PROVIMUX_CODEX_API } from "../extensions/codex-stream.ts";
 import { DATA_CACHE_SCHEMA, dataCachePath, listingUrl, providerUrl } from "../extensions/providers-dev.ts";
 import { FellBack as FELL_BACK } from "./session-route-contract.ts";
 
@@ -137,6 +147,7 @@ const MODELS: FixtureModel[] = [
 
 interface SentRequest {
 	path: string;
+	port?: number;
 	model: string;
 	/** The credential the request carried (`Authorization`, or Claude's `x-api-key`). */
 	key?: string;
@@ -387,6 +398,7 @@ async function serve(req: IncomingMessage, res: ServerResponse) {
 	const tenant = typeof req.headers["x-fixture-tenant"] === "string" ? req.headers["x-fixture-tenant"] : undefined;
 	requests.push({
 		path: url.pathname,
+		port: req.socket.localPort,
 		model: body.model,
 		key,
 		tenant,
@@ -485,6 +497,7 @@ beforeEach(() => {
 	requests = [];
 	listReads = [];
 	atA = [];
+	atB = [];
 	holdAccounts = undefined;
 	sessionRoute = undefined;
 	plainList = false;
@@ -513,7 +526,7 @@ interface Run {
  * fixture's levels as its listing's, and its effort switch (`effortUpdates`) as its summary's `effort.updates` (API
  * 1.28.0), with no default effort published.
  */
-function writeProvidersDev(): void {
+function writeProvidersDev(dir = agentDir): void {
 	const summary = (m: FixtureModel) => ({
 		ref: `fixture/${m.slug}`,
 		provider: "fixture",
@@ -546,12 +559,12 @@ function writeProvidersDev(): void {
 			reasoning: { supported: m.levels.length > 0, levels: m.levels },
 		})),
 	};
-	mkdirSync(join(agentDir, "tmp"), { recursive: true });
+	mkdirSync(join(dir, "tmp"), { recursive: true });
 	const fetchedAt = Date.now();
 	const meta = { dataset_version: "fixture", generated_at: "2026-12-01T00:00:00.000Z" };
 	const held = (data: unknown) => ({ fetchedAt, data, dataset: meta.dataset_version, generatedAt: meta.generated_at });
 	writeFileSync(
-		dataCachePath(agentDir),
+		dataCachePath(dir),
 		JSON.stringify({
 			schema: DATA_CACHE_SCHEMA,
 			meta: held(meta),
@@ -654,6 +667,102 @@ async function pi(
 
 const STALE = "is stale after session replacement or reload";
 const said = (result: Run) => `exit ${result.code}\n--- stdout\n${result.stdout}\n--- stderr\n${result.stderr}`;
+
+it("keeps two live Pi SDK sessions on their own gateways and keys, including Codex compat calls", async () => {
+	const start = async (dir: string, scratchHome: string, baseUrl: string, apiKey: string) => {
+		mkdirSync(scratchHome, { recursive: true });
+		writeProvidersDev(dir);
+		writeFileSync(
+			join(dir, "provimux.json"),
+			JSON.stringify({ baseUrl, apiKey, apiKeyFor: baseUrl, claudeMessages: true }),
+		);
+		vi.stubEnv("HOME", scratchHome);
+		vi.stubEnv("PI_CODING_AGENT_DIR", dir);
+		const settingsManager = SettingsManager.create(project, dir);
+		settingsManager.setRetryEnabled(false);
+		return createAgentSessionRuntime(
+			async (target) => {
+				const services = await createAgentSessionServices({
+					cwd: project,
+					agentDir: dir,
+					settingsManager,
+					resourceLoaderOptions: {
+						noExtensions: true,
+						noSkills: true,
+						noPromptTemplates: true,
+						noThemes: true,
+						noContextFiles: true,
+						additionalExtensionPaths: [EXTENSION],
+					},
+				});
+				return {
+					...(await createAgentSessionFromServices({ ...target, services, noTools: "all" })),
+					services,
+					diagnostics: services.diagnostics,
+				};
+			},
+			{ cwd: project, agentDir: dir, sessionManager: SessionManager.inMemory(project) },
+		);
+	};
+	const live: Array<Awaited<ReturnType<typeof start>>> = [];
+	const errors: unknown[] = [];
+	const open = async (...args: Parameters<typeof start>) => {
+		const runtime = await start(...args);
+		live.push(runtime);
+		await runtime.session.bindExtensions({ mode: "print", onError: (error) => errors.push(error) });
+		return runtime.session;
+	};
+	const select = async (session: (typeof live)[number]["session"], id: string) => {
+		const model = session.modelRuntime.getModel("provimux", id);
+		expect(model?.provider).toBe("provimux");
+		await session.setModel(model!);
+		session.setThinkingLevel("off");
+		return model!;
+	};
+	const route = (path: string) =>
+		requests.filter((request) => request.path === path).map(({ port, key }) => [port, key]);
+	const one = [Number(new URL(origin).port), "fixture-key-a"];
+	const two = [Number(new URL(originB).port), "fixture-key-b"];
+	try {
+		vi.stubEnv("PROVIMUX_TRANSPORT", "sse");
+		const a = await open(agentDir, home, origin, "fixture-key-a");
+		await select(a, "claude-opus-5-5");
+		await a.prompt("Claude A before B starts");
+		const b = await open(join(root, "agent-b"), join(root, "home-b"), originB, "fixture-key-b");
+		await select(b, "claude-opus-5-5");
+		await b.prompt("Claude B");
+		vi.stubEnv("HOME", home);
+		vi.stubEnv("PI_CODING_AGENT_DIR", agentDir);
+		await a.prompt("Claude A with B still running");
+		expect(route("/v1/messages")).toEqual([one, two, one]);
+
+		const codexA = await select(a, "gpt-catalog-fixture");
+		const codexB = await select(b, "gpt-catalog-fixture");
+		await a.prompt("Codex A");
+		await b.prompt("Codex B");
+		await a.prompt("Codex A again");
+		const codexPath = "/backend-api/codex/responses";
+		expect(route(codexPath)).toEqual([one, two, one]);
+
+		const compat = getApiProvider(PROVIMUX_CODEX_API);
+		expect(compat).toBeDefined();
+		const context = normalizeContext({
+			messages: [{ role: "user", content: "Codex compat", timestamp: Date.now() }],
+		});
+		for (const method of ["stream", "streamSimple"] as const) {
+			const before = route(codexPath).length;
+			for (const model of [codexA, codexB, codexA]) {
+				const result = await compat![method](model, context).result();
+				expect(result.errorMessage).toBeUndefined();
+			}
+			expect(route(codexPath).slice(before), method).toEqual([one, two, one]);
+		}
+		expect(errors).toEqual([]);
+	} finally {
+		for (const runtime of live.reverse()) await runtime.dispose();
+		vi.unstubAllEnvs();
+	}
+});
 
 describe("pi's CLI with this extension, against a fixture proxy", { timeout: 120_000 }, () => {
 	it("pi -p quits while the credential list is still on its way: the late list ends nothing, exit 0", async () => {
