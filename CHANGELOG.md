@@ -4,6 +4,12 @@ To update an installed pi-provimux to any version below: `pi update --extension 
 `pi update --extension git:github.com/ngvoicu/pi-provimux` for a Git install), then restart each Pi that is open (quit
 it and start it again; `/reload` is not enough). A bare `pi update` updates Pi itself, not this extension.
 
+## 105.1.1
+
+Pi now registers gateway models marked `supports_decisions: true` as Codemode classifiers under `provimux`.
+These models use Pi's `openai-decisions` handler and keep their classifier capability in the saved model list.
+Fast and Ultra Fast tiers apply to chat models.
+
 ## 105.0.19
 
 **Provimux models always register under `provimux` (shown as `Provimux`).** If you set a custom provider name or
