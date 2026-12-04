@@ -60,7 +60,7 @@ export default function observe(pi: any) {
 		const interaction = {
 			signal: AbortSignal.timeout(20_000),
 			prompt: async (prompt: any) => (/URL/.test(prompt.message) ? process.env.LOGIN_URL : process.env.LOGIN_KEY),
-			notify: () => {},
+		notify: (message: unknown) => note("login-progress", message),
 		};
 		try {
 			const credential = await ctx.modelRegistry.runtime.login(provider, method, interaction);
@@ -758,6 +758,8 @@ describe("pi's CLI with this extension, against a fixture proxy", { timeout: 120
 			rpc: [{ type: "prompt", message: "/provimux-route" }],
 		});
 		expect(keyed.requests.map((r) => [r.path, r.key])).toEqual([["/v1/provimux/session-route", "cli-given-key"]]);
+		const keyedPrompt = await pi([...session, "--model", CLAUDE, "--api-key", "cli-given-key", "-p", "say hi"]);
+		expect(keyedPrompt.requests.map((r) => [r.path, r.key])).toEqual([["/v1/messages", "cli-given-key"]]);
 
 		// A release in RPC mode: nothing is sent, and it says why.
 		const release = await pi([...session, "--model", CLAUDE, "--mode", "rpc"], {
@@ -996,6 +998,43 @@ describe("the provider id, in pi's CLI", { timeout: 300_000 }, () => {
 		const sent = await pi(["--no-session", "--model", `provimux/${OPUS}`, "-p", "say hi"]);
 		expect(sent.code, said(sent)).toBe(0);
 		expect(sent.requests.map((r) => [r.model, r.key])).toEqual([[OPUS, LOGIN_KEY]]);
+	});
+
+	it("a second account login saves a different gateway and key, and prompts use both only after restart", async () => {
+		const keyB = "fixture-second-login-key";
+		const loggedIn = await pi(["--no-session", "-p", "/observe-login provimux"], {
+			env: { LOGIN_URL: origin, LOGIN_KEY },
+		});
+		expect(loggedIn.code, said(loggedIn)).toBe(0);
+		const running = await pi(
+			[
+				"--no-session",
+				"--model",
+				`provimux/${OPUS}`,
+				"-p",
+				"before login",
+				"/observe-login provimux",
+				"after login",
+			],
+			{ env: { LOGIN_URL: originB, LOGIN_KEY: keyB } },
+		);
+		expect(running.code, said(running)).toBe(0);
+		expect(running.events.filter((e) => e.event === "login-progress")).toEqual(
+			expect.arrayContaining([
+				expect.objectContaining({
+					payload: expect.objectContaining({ message: expect.stringContaining("Restart Pi to use them") }),
+				}),
+			]),
+		);
+		const prompts = (at: typeof atA) => at.filter((r) => r.path === "/v1/messages").map((r) => r.key);
+		expect(prompts(atA)).toEqual([LOGIN_KEY, LOGIN_KEY]);
+		expect(prompts(atB)).toEqual([]);
+		expect(JSON.parse(readFileSync(CONFIG(), "utf8"))).toMatchObject({ baseUrl: originB, apiKey: keyB });
+
+		const restarted = await pi(["--no-session", "--model", `provimux/${OPUS}`, "-p", "after restart"]);
+		expect(restarted.code, said(restarted)).toBe(0);
+		expect(prompts(atA)).toEqual([LOGIN_KEY, LOGIN_KEY]);
+		expect(prompts(atB)).toEqual([keyB]);
 	});
 
 	for (const method of ["oauth"]) {

@@ -49,6 +49,7 @@ export interface RouteCase {
 	model?: { provider: string; id: string } | null;
 	/** What Pi resolves for the model's requests: its key, and a server address of a stored login. */
 	auth?: { ok: boolean; apiKey?: string; baseUrl?: string };
+	startConnection?: { baseUrlInput: string; apiKey: string };
 	/** What the extension says of the model's price where it is not known (index.ts's priceNote). */
 	priceNote?: (modelId: string) => string | undefined;
 }
@@ -87,6 +88,7 @@ export function routeCommand(setup: RouteCase = {}): (args: string) => Promise<R
 		pi,
 		providerId: "provimux",
 		providerName: "Provimux",
+		startConnection: () => setup.startConnection,
 		closeWebSocketSessions: (sessionId) =>
 			run.order.push(`close ${sessionId === SESSION_ID ? "session" : sessionId}`),
 		report: (message) => run.reported.push(message),

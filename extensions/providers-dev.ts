@@ -279,21 +279,6 @@ export function readHeldAnswers(agentDir: string | undefined): DataFile {
 	return readDataFile(dataCachePath(agentDir));
 }
 
-/**
- * Held answers with those of `later` that `held` does not have: what was held stays as it was (`undefined` held: all of
- * `later`).
- */
-export function withHeldAnswers(held: DataFile | undefined, later: DataFile): DataFile {
-	if (!held) return later;
-	return {
-		...held,
-		...(held.meta || !later.meta ? {} : { meta: later.meta }),
-		answers: { ...later.answers, ...held.answers },
-		previous: { ...later.previous, ...held.previous },
-		metas: { ...later.metas, ...held.metas },
-	};
-}
-
 /** The answers of some held answers for these refs, as `readHeldDataset` reads the file. */
 export function heldDatasetOf(file: DataFile, refs: Iterable<string>): HeldDataset {
 	return datasetOf(file, [...new Set(refs)].sort());
@@ -309,14 +294,17 @@ export async function fetchDataset(
 	refs: Iterable<string>,
 	signal?: AbortSignal,
 	now = Date.now(),
+	options: { shouldCommit?: () => boolean; onSnapshot?: (file: DataFile) => void } = {},
 ): Promise<HeldDataset> {
 	const named = [...new Set(refs)].filter((ref) => splitRef(ref) !== undefined).sort();
 	const path = dataCachePath(agentDir);
 	const file = readDataFile(path);
 	const fresh = (held: Held | undefined) => !!held && held.fetchedAt <= now && now - held.fetchedAt < DATA_TTL_MS;
 	const urls = urlsOf(providersOf(named));
-	if (isPiOffline() || (urls.every((url) => fresh(file.answers[url])) && fresh(file.meta)))
+	if (isPiOffline() || (urls.every((url) => fresh(file.answers[url])) && fresh(file.meta))) {
+		options.onSnapshot?.(file);
 		return datasetOf(file, named);
+	}
 	const timeout = AbortSignal.timeout(DATA_REQUEST_TIMEOUT_MS);
 	const requestSignal = signal ? AbortSignal.any([signal, timeout]) : timeout;
 	let changed = false;
@@ -358,7 +346,8 @@ export async function fetchDataset(
 		);
 		for (const dataset of Object.keys(file.metas)) if (!inUse.has(dataset)) delete file.metas[dataset];
 	} finally {
-		if (changed) writeDataFile(path, file);
+		if (changed && !signal?.aborted && (options.shouldCommit?.() ?? true)) writeDataFile(path, file);
 	}
+	options.onSnapshot?.(file);
 	return datasetOf(file, named);
 }

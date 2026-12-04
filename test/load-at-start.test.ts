@@ -16,10 +16,22 @@ import {
 	saveModelsCache,
 	VALUES_SOURCE,
 } from "../extensions/lib.ts";
+import { fetchDataset, heldDatasetOf, readHeldDataset } from "../extensions/providers-dev.ts";
+import { gatewayRoute } from "../extensions/registered.ts";
+import { settledCost } from "../extensions/settle.ts";
 import { changeLines, hasChanges, listChanges, startRecord } from "../extensions/start.ts";
 import { REQUEST_EVENT, UPSTREAMS_EVENT } from "../extensions/upstreams.ts";
+import { exampleDataset, providersDevAnswer, withEntry, withServiceTiers } from "./providers-dev-fixture.ts";
 
 const BASE = "http://127.0.0.1:18541";
+
+function deferred<T>() {
+	let resolve!: (value: T) => void;
+	const promise = new Promise<T>((settled) => {
+		resolve = settled;
+	});
+	return { promise, resolve };
+}
 
 function model(id: string, extra: Partial<PiProviderModel> = {}): PiProviderModel {
 	return {
@@ -220,6 +232,54 @@ describe("one Pi process: the extension called again (a new session, /reload) re
 		expect(again.registered()).toEqual(start.registered());
 	});
 
+	it("two SDK sessions that start together use the first read", async () => {
+		const catalog = deferred<string>();
+		const requested = deferred<void>();
+		const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+			if (String(input).includes("client_version")) {
+				requested.resolve();
+				const slug = await catalog.promise;
+				return Response.json({ models: [{ slug, display_name: slug }] });
+			}
+			return Response.json({ object: "list", contract: 2, data: [] });
+		});
+		const first = piMock();
+		const second = piMock();
+		const a = providerExtension(first.pi);
+		await requested.promise;
+		const b = providerExtension(second.pi);
+		catalog.resolve("first");
+		await Promise.all([a, b]);
+		expect(fetch).toHaveBeenCalledTimes(2);
+		expect(first.registered().map((models) => models.map((m) => m.id))).toEqual([["first"]]);
+		expect(second.registered()).toEqual(first.registered());
+	});
+
+	it("reload registers the resolved provider identity after provimux.json changes", async () => {
+		const reads = serve(() => ["first"]);
+		const first = piMock();
+		await providerExtension(first.pi);
+		await first.emit("session_shutdown", { reason: "reload" });
+		writeFileSync(
+			join(agentDir, CONFIG_FILE_NAME),
+			JSON.stringify({
+				baseUrl: BASE,
+				apiKey: "sk",
+				apiKeyFor: BASE,
+				providerId: "team-proxy",
+				providerName: "Team",
+			}),
+		);
+		const reloaded = piMock();
+		await providerExtension(reloaded.pi);
+		expect(reloaded.pi.registerProvider).toHaveBeenLastCalledWith(
+			"provimux",
+			expect.objectContaining({ name: "Provimux" }),
+		);
+		expect(reloaded.registered()).toEqual(first.registered());
+		expect(reads).toHaveLength(2);
+	});
+
 	it("a start with no connection registers no model, and nor does a later call once a login saved one", async () => {
 		rmSync(join(agentDir, CONFIG_FILE_NAME));
 		const reads = serve(() => ["first"]);
@@ -264,7 +324,7 @@ describe("one Pi process: the extension called again (a new session, /reload) re
 		expect(loadModelsCache(agentDir, BASE, "sk")?.models.map((m) => m.id)).toEqual(["saved"]);
 	});
 
-	it("the gateway's list late (4.5 s): the saved list stays registered, and the routes it did not know are told once it comes", async () => {
+	it("a start with no saved accounts or providers.dev copy fills both from the late read", async () => {
 		const endpoints = resolveEndpoints(BASE);
 		saveModelsCache(
 			agentDir,
@@ -280,15 +340,23 @@ describe("one Pi process: the extension called again (a new session, /reload) re
 			Date.now(),
 			"sk",
 		);
+		const entry = "acme/acme-small";
+		const data = exampleDataset();
 		vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
 			const url = String(input);
+			const published = providersDevAnswer(data, url);
+			if (published) return published;
 			await new Promise((resolve) => setTimeout(resolve, 4_500));
 			if (url.includes("client_version")) return Response.json({ models: [{ slug: "late", display_name: "late" }] });
 			return Response.json({
 				object: "list",
 				contract: 2,
 				data: [
-					{ id: "late", owned_by: "openai", accounts: [{ provider: "codex", kind: "oauth", account: "a.x" }] },
+					{
+						id: "late",
+						owned_by: "openai",
+						accounts: [{ provider: "codex", kind: "oauth", account: "a.x", expected: entry, answered: [] }],
+					},
 				],
 			});
 		});
@@ -302,7 +370,103 @@ describe("one Pi process: the extension called again (a new session, /reload) re
 		// The models as registered at the start, from the saved list.
 		expect(start.registered().map((models) => models.map((m) => m.id))).toEqual([["saved"]]);
 		expect(startRecord(agentDir)?.sources?.read).toBe(true);
+		const held = heldDatasetOf(startRecord(agentDir)!.held, [entry]);
+		expect(held.summaries).toContainEqual(expect.objectContaining({ ref: entry }));
+		expect(held.listings).toContainEqual(expect.objectContaining({ provider: "acme" }));
 	}, 15_000);
+
+	it("reload during the wait saves the late list and dataset without filling over saved accounts or prices", async () => {
+		const entry = "acme/acme-small";
+		const nextEntry = "late/entry";
+		const v1 = exampleDataset();
+		const v2 = withEntry(withServiceTiers(exampleDataset(), entry), nextEntry);
+		v1.meta = { dataset_version: "v1", generated_at: "2026-12-01T00:00:00Z" };
+		v2.meta = { dataset_version: "v2", generated_at: "2026-12-02T00:00:00Z" };
+		const late = deferred<void>();
+		let published = v1;
+		vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+			const url = String(input);
+			if (published === v1) return providersDevAnswer(v1, url)!;
+			await late.promise;
+			const answer = providersDevAnswer(v2, url);
+			if (answer) return answer;
+			if (url.includes("client_version")) return Response.json({ models: [{ slug: "c", display_name: "c" }] });
+			return Response.json({
+				object: "list",
+				contract: 2,
+				data: [
+					{
+						id: "c",
+						owned_by: "openai",
+						accounts: [
+							{
+								provider: "codex",
+								kind: "oauth",
+								expected: entry,
+								answered: [{ entry: nextEntry, on: "2026-12-02" }],
+							},
+						],
+					},
+				],
+			});
+		});
+		await fetchDataset(agentDir, [entry], undefined, Date.now() - 172_800_000);
+		published = v2;
+		const endpoints = resolveEndpoints(BASE);
+		saveModelsCache(
+			agentDir,
+			{
+				models: [
+					model("saved", {
+						route: gatewayRoute("saved", [
+							{
+								provider: "codex",
+								kind: "oauth",
+								expected: entry,
+								answered: [],
+								adds: { "cache.retention": "1h" },
+							},
+						]),
+					}),
+				],
+				fastModelIds: [],
+				inferenceBaseUrl: endpoints.inferenceBaseUrl,
+				modelsUrl: endpoints.modelsUrl,
+				claudeMessages: "off",
+				values: VALUES_SOURCE,
+				formats: MODEL_FORMATS,
+			},
+			Date.now(),
+			"sk",
+		);
+
+		const price = (ref: string) =>
+			settledCost(
+				heldDatasetOf(startRecord(agentDir)!.held, [ref]),
+				ref,
+				{ input: 1_000_000, output: 0, cacheRead: 0, cacheWrite: 0 },
+				{ at: "2026-12-03T00:00:00Z", lifetime: null, serviceTier: null, adds: {} },
+			)?.input;
+		const first = piMock();
+		await providerExtension(first.pi);
+		expect(price(entry)).toBe(0.5);
+		await first.emit("session_shutdown", { reason: "reload" });
+		const reloaded = piMock();
+		await providerExtension(reloaded.pi);
+		const notify = vi.fn();
+		await reloaded.emit("session_start", { reason: "reload" }, { ui: { notify } });
+		reloaded.ask();
+		late.resolve();
+		await vi.waitFor(() => expect(notify).toHaveBeenCalledWith(expect.stringContaining("Restart Pi"), "info"));
+
+		expect(loadModelsCache(agentDir, BASE, "sk")?.models.map((m) => m.id)).toEqual(["c"]);
+		expect(readHeldDataset(agentDir, [entry, nextEntry]).held.dataset).toBe("v2");
+		expect(reloaded.registered()).toEqual(first.registered());
+		expect(reloaded.told).toEqual([{ provider: "provimux", models: {} }]);
+		expect(price(entry)).toBe(0.5);
+		expect(price(nextEntry)).toBeUndefined();
+		expect(heldDatasetOf(startRecord(agentDir)!.held, [entry]).held.dataset).toBe("v1");
+	}, 10_000);
 
 	it("a start that read the list tells its routes, the same in a later session, with no request", async () => {
 		const reads = serve(() => ["first"]);

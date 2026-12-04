@@ -383,7 +383,7 @@ This plugin needs both **baseUrl** and **apiKey**. Pi's built-in `/login` only s
 
 When `provimux.json` or `PROVIMUX_API_KEY` already holds a key and no account login is stored, Pi also offers **Sign in with an API key**. Do not use it: it stores only the key, in `auth.json`, and after a restart Pi does not use that key for Provimux (with a login stored, the extension sets Provimux up for account logins only). The next start says `Provider is not configured: provimux`, and a saved default or a resumed session moves to another provider if you have one. Use **Sign in with an account**, or put `apiKey` and `baseUrl` in `provimux.json`. If you already used it, remove the `provimux` entry from `auth.json` (`/logout`) and log in with an account.
 
-**Which key wins.** The extension reads the address from the `PROVIMUX_*` variables first, then `provimux.json`, then the login in `auth.json` (see [Resolution order](#environment-overrides)). The key is bound to the address it was given for: `PROVIMUX_API_KEY` is used with whatever address is in use; a saved key only when `apiKeyFor` in `provimux.json` (written by `/login`) names the address in use. No address is guessed for a saved key: one without `apiKeyFor` (written by hand) is sent nowhere, and Pi says `Your saved key is not bound to a gateway: run /login once to bind it`. A key saved for another address is never sent either: Pi loads no models and asks you to log in. The account login writes its address and key into `provimux.json` as well, so after it the two agree. Change the key or the proxy with an account `/login`. If you set a key in `PROVIMUX_API_KEY` while an account login is stored, the model list is loaded with it but requests still carry the stored login's key: run `/login` again, or remove the `provimux` entry from `auth.json`.
+**Which key wins.** The extension reads the address from the `PROVIMUX_*` variables first, then `provimux.json`, then the login in `auth.json` (see [Resolution order](#environment-overrides)). The key is bound to the address it was given for: `PROVIMUX_API_KEY` is used with whatever address is in use; a saved key only when `apiKeyFor` in `provimux.json` (written by `/login`) names the address in use. No address is guessed for a saved key: one without `apiKeyFor` (written by hand) is sent nowhere, and Pi says `Your saved key is not bound to a gateway: run /login once to bind it`. A key saved for another address is never sent either: Pi loads no models and asks you to log in. The account login writes its address and key into `provimux.json` as well, so after it the two agree. Change the key or the proxy with an account `/login`. The key and address resolved at startup are used together for every model request in that Pi process.
 
 ### Preferred: /login shortcuts
 
@@ -530,29 +530,27 @@ The pause holds each request Pi sends to a model through its request hook, whate
 
 ## Loaded only at the start
 
-Within one Pi process, the models pi-provimux registers, and every value read with them, never change after the
-start.
+Within one Pi process, pi-provimux keeps the provider ID, models, and values it registers at startup. Model requests
+use the gateway address and key from that start together for the life of the process. Pi's `--api-key` sets the
+request key when you start with a Provimux model.
 
-- **At the start** it reads the server's model list and providers.dev's values, and registers the models once. Where a
-  saved list for the same address, key and modes can serve, it waits for the server at most 3 seconds; past them, or
-  when the server answers with an error, it registers the saved list. The server's list, when it comes, is saved for
-  the next start, and where it differs from the models in use Pi says what it changes, ending `Restart Pi to use
-  them`. With no saved list it waits for the server.
-- **Nothing registers them again**: no timer, no answer, no command. `/provimux-refresh` reads the list and saves it
-  for the next start. `/login` reads and saves it, and registers it only where this Pi has no Provimux model yet (a
-  first login, or a start that found none): Pi holds no copy of a model that was never registered. `/fast` and
-  `/ultrafast` switch the tier requests ask for at once, and register nothing (each answer is counted at the tier it
-  sent). A new session in the same Pi (`/new`, `/resume`, `/fork`) and `/reload` register the same models and values
-  again, with no request.
-- **A start on the saved list loses nothing it can fill**: when the server's list comes after the 3 seconds, what that
-  start did not know and Pi holds no copy of is filled in from it, once: the server's accounts (what each adds, the
-  entries their answers named), the routes told to other extensions, and providers.dev's answers it did not hold. The
-  models stay as registered from the saved list.
-- **What is read with them is the start's too**: the server's accounts for each model (what each adds, the entries
-  their answers named), which settle each answer's cost, guard Pi's cache refreshes and are told to other extensions;
-  and providers.dev's answers held at the start, which each answer is priced from. An answer that names an entry the
-  start's list does not name for its model and account is told to other extensions as no entry, so that nothing is
-  paid on values the window did not start with.
+- **At the start** pi-provimux reads the gateway's model list and providers.dev's values. If a saved list matches the
+  address, key, and modes, Pi uses it when the gateway takes more than 3 seconds or returns an error. Without a saved
+  list, Pi waits for the read. A late answer is saved for the next start, even across `/reload`. If it differs from
+  the models in use, Pi reports the changes and says `Restart Pi to use them`.
+- **Commands in the current Pi.** `/provimux-refresh` saves a list for the next start. `/login` saves the new list,
+  address, and key for the next start, or registers them immediately if Pi has no Provimux models yet. `/fast` and
+  `/ultrafast` switch the tier sent immediately. Each answer is counted at the tier its request used.
+- **New sessions and reloads.** `/new`, `/resume`, `/fork`, and `/reload` reuse pi-provimux's startup registration.
+  Pi still applies explicit user overrides from `models.json`. For example, an edited context window or output
+  limit takes effect on `/new`. Model requests still use the gateway connection from startup.
+- **A late answer can fill an entirely missing part once.** If the saved list contains no accounts or routes, the
+  late answer supplies them. If startup has no providers.dev data, it takes the whole copy from the late read,
+  including its dataset and listing. The models stay as registered from the saved list.
+- **Accounts and provider data.** The start's accounts say what each route adds and which entries it may answer as.
+  pi-provimux uses these accounts to time cache refreshes and the providers.dev copy held at startup to price each
+  answer. An answer that names an entry outside the start's list for its model and account is reported to other
+  extensions without an entry.
 
 **Why.** Pi keeps its own copies of the model objects it is given (the list Ctrl+P cycles through, taken when a session
 is created; the session's model; the picker's list, taken when it opens) and hands an old copy back without telling an
@@ -583,7 +581,7 @@ The cache stores only model metadata and derived endpoint URLs — the model lis
 When Pi starts (once per Pi process: a new session, `/resume`, `/fork` and `/reload` register the start's models again,
 with no request; see [Loaded only at the start](#loaded-only-at-the-start)):
 
-1. The list is read from `{root}/v1/models?client_version=pi`, with providers.dev's values. If a cache exists for the configured `baseUrl`, key and modes, the start waits for that read at most 3 seconds: past them, or if the read fails, the cache's models are registered. A read that comes after the 3 seconds replaces the cache for the next start, and Pi says what it would change; its models are never registered in that Pi, but its accounts and routes, which the start did not know, are filled in then.
+1. The list is read from `{root}/v1/models?client_version=pi`, with providers.dev's values. If a cache exists for the configured `baseUrl`, key and modes, the start waits for that read at most 3 seconds: past them, or if the read fails, the cache's models are registered. A read that comes after the 3 seconds replaces the cache for the next start, and Pi reports what would change. It fills in accounts and routes only if the saved list had neither.
 2. If no matching cache exists, the start waits for the read. On success, the cache is written and the fetched models are registered. If it fails, startup logs a warning and no models are registered, and nothing tries again by itself: once the proxy answers, restart Pi (or `/login Provimux`, which registers the list where Pi has none).
 3. With Pi offline (`pi --offline`, or `PI_OFFLINE` set to `1`, `true` or `yes`), nothing is sent at start or in the background, neither to the server nor to providers.dev: the cache for this address and key is registered as it is, or, with none, no models are registered and a warning says so. providers.dev's values come only from the copy on disk. Commands you type (`/login`, `/provimux-refresh`, `/provimux-route`) and your model requests still reach the server.
 
@@ -892,9 +890,8 @@ for what it adds.
   for the session, until an answer from it reports a whole 1-hour write.
 - **Each Pi session's guard reads only its own requests.** pi-provimux never sends a refresh Pi would not.
 - **Pi started on the saved list** keeps the lifetime saved with the model list, and Pi shows it, but that start read
-  no list of the server's accounts, so every refresh is stopped until it has one: where the server answered after the
-  3 seconds, from its answer on (the accounts are filled in once; the models stay as registered); offline, until Pi is
-  started online.
+  no live list of the server's accounts, so the guard stops refreshes. If the saved list held no accounts or routes,
+  a late answer can fill them in once and let the guard verify subsequent refreshes.
 
 On a Claude login that adds the hour this is one refresh, 54 minutes after the request, where Pi sent 13 when 300 s was
 declared. It needs [pi-cache-keeper](https://github.com/ngvoicu/pi-cache-keeper) 0.12.1 or later, if you use it: up to
@@ -940,8 +937,8 @@ up on providers.dev itself.
 - An account that Provimux reaches over an upstream WebSocket (a Codex or xAI account with `websockets: true`) names no
   entry, so its answers carry no route.
 - When the list could not be read at Pi's start, the models' values are those of the saved list, and the accounts are
-  not known, nor any route told to other extensions, until the server's list comes: its accounts and routes are then
-  filled in, once, and the models stay as registered.
+  unavailable to the request guard and event bus. A late answer fills accounts and routes once if the saved list
+  held neither.
 
 ## Where each model comes from (for other extensions)
 
@@ -955,7 +952,7 @@ each entry up on providers.dev. [pi-cache-keeper](https://github.com/ngvoicu/pi-
   with the routes of the list its start read (`GET /v1/models?include=entries`), with no request: the same in every
   session of a Pi process, for as long as it runs ([Loaded only at the start](#loaded-only-at-the-start)). Where the
   start read no list (offline, or the saved list served), the answer is `models: {}`: no route is known; where the
-  server's list comes later, its routes are told then, once.
+  server's list comes later and the saved list held no accounts or routes, its routes are told once.
 - **`model-upstreams`**: `{ provider, models: { [modelId]: { upstreams, fallbacks?, accounts? } } }`, the answer.
   `/provimux-refresh` changes nothing here: its list is for the next start. `upstreams` are the
   entries the accounts the server tries first named (several: it is not known which), `fallbacks` those of the

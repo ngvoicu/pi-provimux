@@ -18,6 +18,7 @@ import { calculateCost } from "@earendil-works/pi-ai";
 import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
 import { ANTHROPIC_MESSAGES_API, resolveEndpoints } from "./lib.ts";
 import { answerLabel } from "./sources.ts";
+import type { StartConnection } from "./start.ts";
 
 export const ROUTE_COMMAND = "provimux-route";
 /** The first Provimux version with the two requests. */
@@ -34,6 +35,8 @@ export interface RouteCommandOptions {
 	pi: ExtensionAPI;
 	providerId: string;
 	providerName: string;
+	/** The gateway used by the conversation's model requests. */
+	startConnection?: () => StartConnection | undefined;
 	/** Closes the Codex WebSockets of a session (the patched module's); absent when the Codex stream did not load. */
 	closeWebSocketSessions?: (sessionId: string) => void;
 	/** Where a message goes in print and JSON mode, which show no notification: stderr. */
@@ -93,9 +96,10 @@ export function registerRouteCommand(options: RouteCommandOptions): void {
 			);
 			return;
 		}
-		// The server and the key the model's own turns use: Pi's resolution, with a key given on the command line and
-		// the address of a stored login.
-		const auth = await ctx.modelRegistry.getApiKeyAndHeaders(model);
+		const connection = options.startConnection?.();
+		const auth = connection
+			? { ok: true, baseUrl: connection.baseUrlInput, apiKey: connection.apiKey }
+			: await ctx.modelRegistry.getApiKeyAndHeaders(model);
 		if (!auth.ok || !auth.apiKey) {
 			ctx.ui.notify(
 				`${providerName} has no key set up, so there is no conversation route to show. Type /login ${providerName} (or /login ${providerId}) and enter your server's address and key.`,

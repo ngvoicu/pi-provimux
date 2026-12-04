@@ -532,11 +532,13 @@ describe("pi 0.82.0 compatibility", () => {
 			const mock1 = createPiMock(commands1);
 			await providerExtension(mock1.pi);
 
-			// Second instance with a custom provider ID
-			process.env.PROVIMUX_PROVIDER_ID = "acme-custom";
 			const commands2 = new Map<string, Parameters<ExtensionAPI["registerCommand"]>[1]>();
 			const mock2 = createPiMock(commands2);
-			await providerExtension(mock2.pi);
+			// A second agent directory has its own start and can use a different provider ID.
+			await withTempAgentDir(async () => {
+				process.env.PROVIMUX_PROVIDER_ID = "acme-custom";
+				await providerExtension(mock2.pi);
+			});
 
 			expect(getApiProvider("provimux-codex-responses" as Api)).toBeDefined();
 

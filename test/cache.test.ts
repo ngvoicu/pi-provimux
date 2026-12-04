@@ -1100,7 +1100,7 @@ describe("provider startup cache behavior", () => {
 		});
 	});
 
-	it("aborts in-flight background refresh and ignores results on session_shutdown", async () => {
+	it("aborts the pending start read when the last session quits", async () => {
 		await withTempAgentDir(async (agentDir) => {
 			writeConfig(agentDir, { baseUrl: "http://127.0.0.1:8317", apiKey: "key" });
 			const cached = createMappedModels({
@@ -1123,7 +1123,7 @@ describe("provider startup cache behavior", () => {
 			try {
 				await providerExtension(pi);
 				// Session shuts down while background refresh is in flight
-				await emit("session_shutdown");
+				await emit("session_shutdown", { reason: "quit" });
 
 				// Background refresh eventually resolves
 				releaseRemote(new Response(JSON.stringify({ models: [createCodexModel("late-model")] }), { status: 200 }));

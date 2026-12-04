@@ -18,45 +18,110 @@
  */
 
 import type { ListedSources } from "./gateway-list.ts";
-import type { PiProviderModel } from "./lib.ts";
+import { baseUrlFor, type PiProviderModel, resolveEndpoints } from "./lib.ts";
 import type { DataFile } from "./providers-dev.ts";
 
+type ProviderIdentity = { providerId: string; providerName: string };
+export type StartConnection = { baseUrlInput: string; apiKey: string };
+
 export interface StartRecord {
+	/** The provider id and name the models are registered under, as the start resolved them. */
+	identity: ProviderIdentity;
 	/** The models registered, as loaded (each model's declaration is the forecast); none: no model was registered. */
 	models?: PiProviderModel[];
-	/** The connection the models were registered with: its address, and the key where no login holds one. */
-	baseUrlInput?: string;
-	apiKey?: string;
-	/** Where the list was read (`/provimux-refresh`'s report names it). */
-	modelsUrl?: string;
+	/** The address and the key every request of the process is sent with, together (`withStartConnection`). */
+	connection?: StartConnection;
+	/** Where Pi already holds a login, register the provider as OAuth-only. */
+	hasStoredLogin?: boolean;
 	/** The gateway's list the models were read from; none: the saved list was used, or none was read. */
 	sources?: ListedSources;
 	/** providers.dev's answers held at the start. */
-	held?: DataFile;
+	held: DataFile;
 	/** The last list (read, or saved) listed the credentials that serve its models. */
 	listsCredentials?: boolean;
 }
 
-const STARTS_KEY = Symbol.for("pi-provimux.start-records");
+/** One Pi process's start, for an agent folder: shared by every copy of the extension it loads. */
+export interface ProcessStart {
+	identity: ProviderIdentity;
+	record?: StartRecord;
+	/** The start, while it runs: a copy called meanwhile (another SDK session) waits for it, and registers its record. */
+	starting?: Promise<StartRecord>;
+	/** Pi's startup request-key override, resolved once after Pi installs its runtime credential. */
+	requestKeyReady?: Promise<void>;
+	/** The start's read that came late, still on its way: owned by the process, so a `/reload` meanwhile loses nothing. */
+	pending?: { promise: Promise<boolean>; abort: () => void };
+	/** What the late read had to say, kept until a copy says it. */
+	notice?: string;
+	/** The copies running now, told when the late read comes. */
+	listeners: Set<() => void>;
+	/** Lists saved by hand since (`/provimux-refresh`, `/login`): a late start read never overwrites one. */
+	saves: number;
+}
 
-function starts(): Map<string, StartRecord> {
-	const state = globalThis as unknown as { [STARTS_KEY]?: Map<string, StartRecord> };
+const STARTS_KEY = Symbol.for("pi-provimux.process-starts");
+
+function starts(): Map<string, ProcessStart> {
+	const state = globalThis as unknown as { [STARTS_KEY]?: Map<string, ProcessStart> };
 	if (!(state[STARTS_KEY] instanceof Map)) state[STARTS_KEY] = new Map();
 	return state[STARTS_KEY];
 }
 
-/** This process's start for an agent folder; undefined before the start. */
-export function startRecord(agentDir: string): StartRecord | undefined {
-	return starts().get(agentDir);
+/** This process's start for an agent folder (made empty the first time). */
+export function processStart(agentDir: string, resolveIdentity: () => ProviderIdentity): ProcessStart {
+	let start = starts().get(agentDir);
+	if (!start) {
+		start = { identity: resolveIdentity(), listeners: new Set(), saves: 0 };
+		starts().set(agentDir, start);
+	}
+	return start;
 }
 
-export function setStartRecord(agentDir: string, record: StartRecord): void {
-	starts().set(agentDir, record);
+/** This process's start record for an agent folder; undefined before the start. */
+export function startRecord(agentDir: string): StartRecord | undefined {
+	return starts().get(agentDir)?.record;
+}
+
+export function setStartRecord(start: ProcessStart, record: StartRecord): void {
+	start.record = record;
+	if (record.connection) pins().set(record.identity.providerId, record.connection);
 }
 
 /** A new process, as far as this extension knows (tests, which start many in one). */
 export function resetStartRecords(): void {
+	for (const start of starts().values()) start.pending?.abort();
 	starts().clear();
+	pins().clear();
+}
+
+const PINS_KEY = Symbol.for("pi-provimux.start-connections");
+
+function pins(): Map<string, StartConnection> {
+	const state = globalThis as unknown as { [PINS_KEY]?: Map<string, StartConnection> };
+	if (!(state[PINS_KEY] instanceof Map)) state[PINS_KEY] = new Map();
+	return state[PINS_KEY];
+}
+
+export function pinnedConnection(providerId: string): StartConnection | undefined {
+	return pins().get(providerId);
+}
+
+/**
+ * A request of a provider's model, sent with the start's address and key together, whatever the model object or the
+ * credentials say now: a second `/login` to another address projects that address onto Pi's registry while the
+ * selection and Ctrl+P keep the old one, and Pi hands the new key to either. Unchanged where nothing is pinned.
+ */
+export function withStartConnection<M extends { provider: string; api?: string; baseUrl?: string }, O>(
+	model: M,
+	options: O,
+): { model: M; options: O } {
+	const pinned = pinnedConnection(model.provider);
+	if (!pinned) return { model, options };
+	const baseUrl = baseUrlFor(model.api, resolveEndpoints(pinned.baseUrlInput));
+	return {
+		model: model.baseUrl === baseUrl ? model : { ...model, baseUrl },
+		options: { ...(options ?? {}), apiKey: pinned.apiKey } as O,
+	};
 }
 
 /** One model's change between the models in use and a list read since. */

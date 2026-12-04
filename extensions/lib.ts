@@ -10,7 +10,15 @@ import type { FastPreference, FastServiceTier } from "./fast.ts";
 import type { SourcesReader } from "./gateway-list.ts";
 import { type DeclaredLifetimes, declaredLifetimes, forecastRoute, orNone } from "./lifetimes.ts";
 import { isPiOffline } from "./offline.ts";
-import { dataCachePath, fetchDataset, type HeldDataset, type HeldInfo, readHeldDataset } from "./providers-dev.ts";
+import {
+	type DataFile,
+	dataCachePath,
+	fetchDataset,
+	type HeldDataset,
+	type HeldInfo,
+	heldDatasetOf,
+	readHeldDataset,
+} from "./providers-dev.ts";
 import type { Dataset, Route, Situation } from "./reading.ts";
 import {
 	gatewayRoute,
@@ -1593,10 +1601,11 @@ function pricedSavedList(
 	agentDir: string,
 	cache: ModelsCacheFile,
 	fastMode: FastPreference | undefined,
+	snapshot?: DataFile,
 ): ModelsCacheFile {
 	const routed = cache.models.flatMap((model) => (model.route ? namedEntries(model.route) : []));
 	const now = new Date().toISOString();
-	const held = readHeldDataset(agentDir, routed);
+	const held = snapshot ? heldDatasetOf(snapshot, routed) : readHeldDataset(agentDir, routed);
 	// The effort is never the saved one (a list of 105.0.15 holds models.dev's default): from the answers held.
 	const repriced = withPublishedEffort(routed.length > 0 ? repriceAt(cache, held, now) : cache, held, now);
 	return fastMode === undefined ? repriced : applyFastMode(repriced, fastMode);
@@ -1610,11 +1619,16 @@ export function resolveSavedModels(
 	agentDir: string,
 	baseUrlInput: string,
 	apiKey: string,
-	options: { fastMode?: FastPreference; claudeMessages?: ClaudeMessagesMode; anyMode?: boolean } = {},
+	options: {
+		fastMode?: FastPreference;
+		claudeMessages?: ClaudeMessagesMode;
+		anyMode?: boolean;
+		snapshot?: DataFile;
+	} = {},
 ): ModelsCacheFile | null {
 	const saved = loadModelsCache(agentDir, baseUrlInput, apiKey);
 	if (!saved || !(options.anyMode || savedListMatches(saved, options.claudeMessages))) return null;
-	return pricedSavedList(agentDir, saved, options.fastMode);
+	return pricedSavedList(agentDir, saved, options.fastMode, options.snapshot);
 }
 
 /**
@@ -1637,6 +1651,7 @@ export async function resolveMappedModels(
 		staleTtlMs?: number;
 		/** How the list is read: a reader shared with the rest of the extension. */
 		readSources?: SourcesReader;
+		dataset?: (refs: string[]) => Promise<Dataset>;
 		/** Pi is offline: the saved list only, nothing sent. */
 		offline?: boolean;
 	} = {},
@@ -1663,7 +1678,7 @@ export async function resolveMappedModels(
 		agentDir,
 		options.signal,
 		options.claudeMessages ?? "off",
-		{ readSources: options.readSources },
+		{ readSources: options.readSources, dataset: options.dataset },
 	);
 	const { merged: kept } = mergeModelsWithExistingCache(
 		options.replaceCache ? null : existingCache,
@@ -1696,4 +1711,14 @@ export async function resolveMappedModels(
 		saveModelsCache(agentDir, listsCredentials ? merged : rest, Date.now(), apiKey);
 	}
 	return { loaded: merged, fromCache: false };
+}
+
+/**
+ * Where a model's requests go, by its format: Claude's Messages format to the gateway's root (the client appends
+ * /v1/messages), Pi's OpenAI Responses adapter to its /v1, the Codex format to its /backend-api.
+ */
+export function baseUrlFor(api: string | undefined, endpoints: ReturnType<typeof resolveEndpoints>): string {
+	if (api === ANTHROPIC_MESSAGES_API) return endpoints.messagesBaseUrl;
+	if (api === OPENAI_RESPONSES_API) return endpoints.responsesBaseUrl;
+	return endpoints.inferenceBaseUrl;
 }

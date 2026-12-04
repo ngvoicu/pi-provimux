@@ -41,6 +41,7 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { decodeWireValue, type GatewayList, type ListedSources } from "./gateway-list.ts";
 import { resolveEndpoints } from "./lib.ts";
 import { type Account, fetchListedRows, likelyAccounts, own, parseAccounts } from "./sources.ts";
+import { withStartConnection } from "./start.ts";
 
 export { type Account, likelyAccounts } from "./sources.ts";
 
@@ -675,8 +676,10 @@ export function answeredClaudeMessages(
 		const originals = { stream: implementation.stream, streamSimple: implementation.streamSimple };
 		const wrap =
 			(original: ApiImplementation[Method]): ApiImplementation[Method] =>
-			(model, context, options) => {
-				if (!scope.providers.has(model.provider)) return original(model, context, options);
+			(given, context, givenOptions) => {
+				if (!scope.providers.has(given.provider)) return original(given, context, givenOptions);
+				// Sent with the start's address and key together (start.ts), whatever the object and the credentials say.
+				const { model, options } = withStartConnection(given, givenOptions);
 				const kept = keptOptions(options);
 				// The request's own record, around what keptOptions does: it decides by the options as given.
 				const own = recorded(model as SentRequest["model"], kept.options);

@@ -22,6 +22,20 @@ const shown = async (answer: unknown, setup: RouteCase = {}) =>
 	(await runRoute("", { ...setup, show: [ok(answer)] })).notes[0]![0];
 
 describe("/provimux-route: the show", () => {
+	it("asks the conversation's startup gateway after a second login changes Pi's connection", async () => {
+		const run = await runRoute("", {
+			show: [ok(C.FellBack)],
+			auth: { ok: true, baseUrl: "http://127.0.0.1:18582", apiKey: "later-key" },
+			startConnection: { baseUrlInput: "http://127.0.0.1:18581", apiKey: "start-key" },
+		});
+		expect(run.sent).toEqual([
+			expect.objectContaining({
+				url: "http://127.0.0.1:18581/v1/provimux/session-route",
+				headers: expect.objectContaining({ authorization: "Bearer start-key" }),
+			}),
+		]);
+	});
+
 	it("a fallback whose first route is free again, whole", async () => {
 		const run = await runRoute("", { show: [ok(C.FellBack)] });
 		expect(run.notes).toEqual([

@@ -404,7 +404,7 @@ describe("what must keep working, through Pi's runner", () => {
 });
 
 describe("a start that took the saved list: the late answer fills what it did not know", () => {
-	it("the gateway answers at 4.5 s: the models stay as registered from the saved list, and refreshes work from then on", async () => {
+	it("the gateway answers at 4.5 s: a saved list with accounts keeps its declarations and sends no refresh", async () => {
 		const { l, k } = rowsOf();
 		rows = [l, k];
 		// A first start saves the list.
@@ -432,7 +432,7 @@ describe("a start that took the saved list: the late answer fills what it did no
 				sent = await pi.warmAll(() => ({ row: l, report: "read" }));
 			});
 			expect(Math.abs(dueAfter - 3_240_000)).toBeLessThan(10);
-			expect(sent).toBe(1);
+			expect(sent).toBe(0);
 			expect(pi.model()).toEqual(registered);
 		} finally {
 			listDelayMs = 0;
