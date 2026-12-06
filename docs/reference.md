@@ -1,0 +1,202 @@
+# Maintainer & Protocol Reference
+
+Technical reference for `pi-provimux` internals and extension integrations. For installation and everyday use, see
+[README.md](../README.md). For full architectural invariants and acceptance gates, see
+[docs/design/clean-architecture.md](design/clean-architecture.md).
+
+## Request formats & wire behavior
+
+`pi-provimux` selects a Pi adapter per registered model at startup (fixed for the process lifetime):
+
+- **Claude Messages (`anthropic-messages` → `{root}/v1/messages`):** selected automatically when `claudeMessages` is
+  `"auto"` (or `true`), the gateway's plain `/v1/models` reports `owned_by: "anthropic"`, Pi's built-in catalog contains
+  the exact model ID, and `providers.dev` publishes a known output limit (`max_output !== null`). Claude's format always
+  sends `max_tokens`, so models with an unknown output limit stay on the Codex format.
+  - Sends Pi's session ID in `x-session-affinity` (omitted on compaction summary requests) so Provimux binds the
+    conversation without inspecting message content; Provimux strips the header before forwarding upstream.
+  - Supports Anthropic 1-hour prompt caching when `PI_CACHE_RETENTION=long`.
+  - `/fast` and `/ultrafast` do not apply (standard price is kept).
+- **OpenAI Responses (`openai-responses` → `{root}/v1/responses`):** selected automatically when every protocol-3
+  account for the model is an OpenAI API key (`provider: "codex"`, `kind: "apikey"`) and Pi's built-in OpenAI catalog
+  contains the exact model ID.
+  - Sends the full serialized conversation on each turn (keeping OpenAI's prompt cache stable across idle periods) and
+    carries Pi's session ID in `session-id`.
+  - `/fast` and `/ultrafast` do not apply.
+- **Codex Responses (`provimux-codex-responses` → `{root}/backend-api/codex/responses`):** used for all other chat
+  models (ChatGPT logins, mixed login + API key routes, non-OpenAI providers, or `claudeMessages: false`).
+  - Uses a patched copy of Pi's `openai-codex-responses` adapter with WebSocket transport and SSE fallback.
+  - **Optional Codex transport env overrides:** `PROVIMUX_TRANSPORT` (default `"auto"`, e.g. `"sse"` or `"websocket"`)
+    and `PROVIMUX_WS_IDLE_TTL_MS` (idle socket cache TTL in ms, integer `1..2147483647`, default `1800000` / 30 min).
+  - **GPT base prompt:** for `gpt-` model IDs, any top-level `instructions` set by a hook moves into the leading
+    `developer` input item; if the input does not start with a `developer` message, `You are a helpful assistant.` is
+    prepended so GPT prompt caches stay warm.
+  - **Cache-preserving effort changes:** when `providers.dev` publishes `effort_updates: true` for `responses`, the
+    first turn's effort stays on request-level `reasoning.effort` and later changes ride as `configuration_update` input
+    items immediately before the user message they apply to.
+  - **Per-instance socket isolation:** WebSocket caches, SSE fallback sets, debug stats, and `continuation` state are
+    partitioned by `pmx:<instanceId>:<sha256(canonicalAgentDir, wsUrl, apiKey, jwtAccountId)>`. Shutdown, compaction,
+    and `/provimux-route release` close only that instance's sockets (never another same-process folder's socket, even
+    with a copied `sessionId`).
+  - **Service-tier pricing:** the patched adapter disables Pi's built-in tier multiplier so `providers.dev` priority /
+    ultrafast prices are never double-counted.
+- **Codemode classifiers (`openai-decisions`):** gateway models with `supports_decisions: true` register as Pi
+  classifiers using Pi's built-in OpenAI `classify` handler pinned to the startup (or `--api-key` rebound) key.
+
+## Gateway Protocol 3 (`X-Provimux-Protocol: 3`)
+
+Startup, `/login`, and `/provimux-refresh` run two parallel model-list fetches:
+
+1. `GET {root}/v1/models?client_version=pi` (unnegotiated Codex client descriptor list: `slug`/`id`, `display_name`,
+   `visibility`, `supports_decisions`).
+2. `GET {root}/v1/models` with header `X-Provimux-Protocol: 3`.
+
+| Gateway response | Protocol status | Behavior |
+|---|---|---|
+| HTTP `200`, `object: "list"`, `gateway_protocol: 3`, valid `data[]` | `{ supported: true, version: 3 }` | Parses `accounts[]` (`provider`, `kind`, `priority`, `host`, `forecast`), preserving `forecast: null` rows so undisclosed routes remain ambiguous. Enables protocol-3 inference header and receipt stripping. |
+| HTTP `406 Not Acceptable` | `{ supported: false, reason: "http_406" }` | Home mode or unsupported revision. Issues one unnegotiated `GET {root}/v1/models` for `owned_by` only, warns once, disables protocol-3 header, sets `keeperPinSupported: false`. |
+| HTTP `200` without `gateway_protocol: 3` | `{ supported: false, reason: "not_protocol_3" }` | Plain CLIProxyAPI or Provimux `< 8.1.15-pmx.2`. Reads `owned_by` only, discards any `accounts`, disables protocol-3 header, sets `keeperPinSupported: false`. |
+| Network error / non-200 | `{ supported: false, reason: "unreachable" }` | Fails closed (`keeperPinSupported: false`); HTTP `401` surfaces via the Codex list request. |
+
+Live gateway ingress enforces the installation account marker format `/^[as]\.[a-z2-7]{20}$/` on both
+`AccountForecast.account` and `AnsweredAttempt.account`.
+
+### Runtime `--api-key` rebinding
+
+Pi applies CLI `--api-key` after extension factories load and before `session_start`. On the first `session_start` of a
+process, `settleSessionStartKey` checks `ctx.modelRegistry.getProviderAuthStatus("provimux")`:
+
+- While pending (before `session_start` settles), `provimux:bridge:v3` exposes `rebindPending: true` (`protocol.reason:
+  "rebind_pending"`, `keeperPinSupported: false`, `getAuthHeaders() => null`) so the startup key's `answered[]` history
+  never leaks to another caller key.
+- If a different runtime key is supplied, `connection.apiKey` switches to it for chat adapters, `oauth.getApiKey()`,
+  `openai-decisions` classifiers, and the bridge. Initial forecasts are cleared synchronously, and one bounded
+  protocol-3 `GET {root}/v1/models` runs under the runtime key (fetching any newly referenced `providers.dev` shards
+  via `ensureProviders`). Offline, `406`, non-protocol-3, or unreachable responses stay fail-closed.
+
+### Receipt stripping, fail-closed correlation & 5-gate completion
+
+When protocol 3 is verified, ordinary and built-in warm requests carry `X-Provimux-Protocol: 3` (stripped by Provimux at
+ingress; request bodies stay byte-identical). Sideband receipts are intercepted before Pi's SDK parsers see them:
+
+- **SSE (`text/event-stream`):** `event: provimux.answered_attempt` frames are parsed and dropped byte-cleanly; all
+  other frames forward untouched.
+- **Non-stream JSON (`application/json`):** `provimux_answered_attempt` is extracted and removed from the response body.
+- **Codex WebSocket:** `{"type":"provimux.answered_attempt","data":...}` frames are stripped; `provimux_request_id` is
+  read and deleted from `response.created`.
+
+Each attempt resets `{ currentRequestId, provisional, provisionalConflicted, terminalSeen, auth }` on retries and
+WS→SSE fallbacks. A provisional receipt is discarded unless `currentRequestId` is present and non-empty
+(`X-Provimux-Request-Id` on HTTP, `response.created.provimux_request_id` on WS, never replayed on the same socket) and
+matches `receipt.request_id`. Conflicting duplicate receipts fail closed for the attempt.
+
+A provisional receipt is committed **at most once** only when all five gates pass:
+
+1. Validated `AnsweredAttempt` matching `currentRequestId` with valid live account marker and no conflict.
+2. Matching successful native terminal event on the same attempt (`message_stop`, `response.completed` / `response.done`
+   not failed/incomplete/cancelled, or complete parsed JSON body).
+3. Request `AbortSignal` is not aborted.
+4. Pi adapter `stream.result()` (or non-stream promise) resolves without throwing.
+5. Resolved `AssistantMessage.stopReason` is neither `"error"` nor `"aborted"` (nor empty/`"pending"`).
+
+Outcomes:
+- **Gates 1–5 pass:** attaches an internal non-global `Symbol` `ConfirmedAttempt` to the message and emits
+  `kind: "attributed"`.
+- **Gates 2–5 pass, gate 1 fails, `operation === "ordinary"`:** emits `kind: "unattributed_ordinary"` (`reason`:
+  `"no_receipt" | "uncorrelated" | "invalid_receipt" | "protocol_unnegotiated"`) so `pi-cache-keeper` clears prior pin
+  eligibility without advancing its cache clock.
+- **Any of gates 2–5 fails:** drops the provisional receipt and emits nothing.
+
+## `providers.dev` `/api/v2/` readings & regime settlement
+
+`extensions/readings/` consumes only two endpoints under `https://providers.dev/api/v2`:
+
+- `GET /api/v2/meta` (`contract_version: 2`, `dataset_version`, `generated_at`, `directory: { providers, pi_routes }`)
+- `GET /api/v2/readings/{provider}` (per-provider shard; no request names a model)
+
+Shards are cached atomically (`0600`) for 24 hours in `<agentDir>/tmp/providers-dev-readings-v2.json` with per-URL ETags
+(`If-None-Match` / `304`), 30 s timeout, and 16 MiB cap. Legacy `providers-dev-data.json` is never read or modified.
+If a shard returns a different `(dataset_version, generated_at)` than `/meta`, the round retries once from `/meta`; if
+skew or an error persists, the previous complete snapshot stays untouched (`latest: false`).
+
+- **Multi-account startup mapping (`combineRoute`):**
+  - Unknown/undisclosed rows (`forecast: null` or no `answered`/`expected` ref) stay in the candidate list as unknown
+    candidates (never dropped).
+  - `input_window`, `max_output`, `rely_on_s`, `retention_s`: minimum known across candidates (`null` if any is `null`).
+  - `effort_levels`, `input_kinds`: item-by-item intersection in first-candidate order (`input_kinds` projected to
+    `text` / `image` only at Pi registration).
+  - `price`: whole-card selection — `null` if any candidate's input rate is `null`; otherwise highest `input`, then
+    highest `output`, then lowest `ref` by Unicode code point, then unknown `cache_write` first on tied ref.
+  - `access`, `effort_updates`, `effort_default`, `service_tiers`: exact agreement across all candidates, else `null`.
+  - Unknown limits register as `0` (`maxTokens: 0` also sets `compat.supportsMaxOutputTokens: false`; threshold
+    auto-compaction is cancelled when `contextWindow === 0`).
+- **Post-completion settlement (`extensions/settle.ts`):** runs at `message_end` from the held catalog using confirmed
+  evidence only (`dispatchAt`, `receipt.api`, `receipt.billing_mode`, confirmed `service_tier`, `batch: false`,
+  `input_tokens = input + cacheRead + cacheWrite`, `region` left `undefined` unless explicitly observed, and final body
+  normalization via `observeCacheBody`). Claude multi-bucket `5m` / `1h` cache writes settle via `settleClaudeWrite`
+  over `receipt.block_ttls`, `receipt.write_tokens`, and `usage.cacheWrite`; unsplit mixed or unknown TTLs yield
+  `priceUnknown: true` (`0`).
+
+## Cache refreshes during a long wait
+
+For `anthropic-messages` (and `openai-responses` if the gateway declares `adds`), `model.promptCache` is declared at
+startup **only** when every highest-priority account adds the same `cache.retention` (e.g. `1h` on a Claude login). All
+other routes declare nothing so Pi does not send speculative refreshes.
+
+`extensions/warm-guard.ts` gates built-in refreshes (`maxTokens: 1, disableContinuation: true`) using confirmed
+`ConfirmedAttempt` receipts:
+
+- **Before a refresh:** requires the run's originating answer to have finished cleanly with a named account and entry
+  matching the startup list and the timed lifetime.
+- **After a refresh:** requires the same account and entry, no error, and at least 90% cache read; otherwise stops
+  warming for the run and marks that account against refreshes for the session until a full 1-hour write is confirmed.
+- **Inspecting session logs:** from a checkout of this repo, run:
+  ```bash
+  python3 scripts/warm-records.py --provider provimux --since 2026-12-03
+  ```
+
+## Extension bridge (`provimux:bridge:v3`)
+
+Other extensions (such as `pi-cache-keeper` and external router-model extensions) connect over the single versioned
+`pi.events` channel `"provimux:bridge:v3"` (zero `globalThis` bridge registry). Every `discover` and `ready` message
+includes canonicalized `agentDir` and optional `instanceScope`; `pi-provimux` replies only when both match, so shared
+`EventBus` hosts stay isolated.
+
+- **Order-independent handshake:** `pi-provimux` emits `{ kind: "ready", version: 3, agentDir, instanceScope, bridge }`
+  during factory registration before cold HTTP finishes, and replies synchronously to `{ kind: "discover", version: 3,
+  agentDir, instanceScope, reply }`.
+- **Key `ProvimuxBridgeV3` members:**
+  - `getReadingsCatalog()` / `ensureReadingsProviders(providers, { signal })` — shared-first, in-flight coalesced shard
+    loading per `(canonicalAgentDir, generation)` covering both gateway and direct Pi providers (at most 1 `/meta` and 1
+    `/readings/{provider}` per generation across paired extensions).
+  - `getCapabilities()` — `{ protocol, rebindPending, keeperPinSupported, sessionRouteSupported, keeperMessagesUrl,
+    endpoints, getAuthHeaders() }`.
+  - `getModelRoute(modelId)` / `getAllModelRoutes()` — frozen `ModelRouteView` snapshots (`undefined` / empty while
+    `rebindPending` or when protocol 3 is not active).
+  - `registerKeeperFetch(fetchFn, mode)` — instance-scoped `WeakMap` marking Keeper's inner fetch:
+    - `"guarded_messages"` (and any URL ending in `/v1/provimux/keeper/messages` or carrying `X-Provimux-Keeper-Pin`):
+      bypasses `createProtocol3Fetch`, `AttemptTracker`, settlement, footer, and `onConfirmedTurnOutcome` so Keeper owns
+      the single physical POST, local `412` refusal inspection, and native `message_stop` `provimux_account` check.
+    - `"unpinned_responses"`: strips sideband receipts without emitting `"ordinary"` or `"builtin_warm"` turn outcomes.
+  - `onStartupUpdate(listener)` — fires when startup discovery, late reads, or `--api-key` rebinding settles.
+  - `onConfirmedTurnOutcome(listener)` — fires once per completed turn strictly after the 5-gate completion rule passes.
+  - `warmGuard` — `{ isAccountMarkedAgainst(account), getDeclaredLifetimes(modelId), setKeeperActive(active) }`.
+- **Disposal:** `session_shutdown` unsubscribes listeners, stops emitting, and returns empty/disposed capability views.
+
+## Files on disk & runtime state
+
+All files created by `pi-provimux` live under `<agentDir>` (default `~/.pi/agent`) and are written atomically with mode
+`0600` (parent dir `0700`); existing files are tightened to `0600` on startup:
+
+| File | Purpose |
+|---|---|
+| `provimux.json` | Saved `baseUrl`, `apiKey`, `apiKeyFor`, and user preferences (`fast`, `pause`, `tps`, `answered`, `claudeMessages`). |
+| `provimux-models.json` | Cached mapped models, tier costs, derived endpoint URLs, `fetchedAt`, one-way `keyId` SHA-256 prefix (never stores raw API keys), and `values` / `formats` markers. Live reads replace the saved list (`replaceCache: true`); `mergeModelsWithExistingCache` supports up to 7-day stale retention when `replaceCache` is false. |
+| `tmp/providers-dev-readings-v2.json` | Single-generation `providers.dev` v2 snapshot (`format: 1`, `checked_at`, ETags, `meta`, and per-provider shards). |
+
+`pi-provimux` never reads or writes `auth.json` directly (Pi writes the OAuth credential returned by `/login`). In-process
+shared state uses a single global symbol: `Symbol.for("pi-provimux.runtime.v3")` in `extensions/runtime.ts`.
+
+## Upstream tracking
+
+Release versioning (`<upstream major × 100 + minor>.<patch>.<fork release>`) and automated upstream tracking are
+documented in [docs/FOLLOWING.md](FOLLOWING.md).

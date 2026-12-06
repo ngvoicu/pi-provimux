@@ -4,6 +4,50 @@ To update an installed pi-provimux to any version below: `pi update --extension 
 `pi update --extension git:github.com/ngvoicu/pi-provimux` for a Git install), then restart each Pi that is open (quit
 it and start it again; `/reload` is not enough). A bare `pi update` updates Pi itself, not this extension.
 
+## [Unreleased]
+
+**Breaking: requires Provimux `>= 8.1.15-pmx.2` for full metadata and routing.** `pi-provimux` now negotiates gateway
+protocol 3 (`X-Provimux-Protocol: 3`) on `GET /v1/models` and drops legacy `"contract": 2` responses as well as
+`?include=accounts` and `?include=entries` query parameters. Plain CLIProxyAPI, older Provimux releases, and HTTP
+`406` responses (Home mode or unsupported revision) degrade cleanly to unnegotiated model listing with unknown limits
+and prices registered as `0` and `keeperPinSupported: false`.
+
+- **`providers.dev` `/api/v2/readings/{provider}` client:** replaces legacy `/api/v1/` fetches with `GET /api/v2/meta`
+  and per-provider `GET /api/v2/readings/{provider}` shards, cached atomically (`0600`) for 24 hours in
+  `<agentDir>/tmp/providers-dev-readings-v2.json` with ETag/`304` validation and a single skew retry (legacy
+  `providers-dev-data.json` is never read or modified). Evaluates ordered `when` rules for conditional pricing and
+  cache regimes, combines multi-account routes conservatively (preserving `forecast: null` rows), and settles confirmed
+  answers at `message_end` from actual `receipt.api`, `receipt.billing_mode`, observed cache controls, and Claude
+  multi-bucket (`5m` / `1h`) cache write splits.
+- **5-gate completion & fail-closed receipt correlation:** strips sideband `provimux.answered_attempt` /
+  `provimux_answered_attempt` receipts and WebSocket `provimux_request_id` markers before Pi's SDK parsers see them.
+  Discards receipts when `X-Provimux-Request-Id` (or WebSocket `response.created.provimux_request_id`, non-replayed per
+  socket) is missing or mismatched, on conflicting duplicates, retries, WS-to-SSE fallbacks, aborts, SDK errors, or
+  error/aborted `stopReason`s; commits attributed or unattributed ordinary outcomes only after all five completion gates
+  pass.
+- **Runtime `--api-key` rebinding:** captures Pi's `--api-key` override on the first `session_start`, synchronously
+  clears the startup key's forecasts, and rebinds protocol-3 routes once under the active caller key (staying
+  fail-closed on `406`, non-protocol-3, unreachable, or offline starts).
+- **Per-instance Codex WebSocket partitioning:** partitions patched Codex WebSocket session caches, SSE fallback sets,
+  debug stats, and continuations by authenticated instance key (`pmx:<instanceId>:<sha256(...)>`), so shutdown,
+  compaction, and `/provimux-route release` close only that instance's sockets—even across concurrent folders sharing a
+  copied `sessionId`.
+- **Typed `provimux:bridge:v3` replacing `model-upstreams:*`:** single versioned `pi.events` handshake scoped by
+  canonical `(agentDir, instanceScope)`, exposing `rebindPending` gating before `session_start` settles, shared-first
+  cold shard coalescing with `pi-cache-keeper` (`getReadingsCatalog` / `ensureReadingsProviders` for gateway and direct
+  Pi providers), post-completion `onConfirmedTurnOutcome` (`attributed` / `unattributed_ordinary`), and
+  `registerKeeperFetch` bypass so guarded `/v1/provimux/keeper/messages` sends never receive `X-Provimux-Protocol: 3` or
+  emit ordinary publications.
+- **Multi-folder SDK isolation:** exports `createProvimuxExtension({ agentDir, instanceScope })` alongside
+  `export default` from `./extensions/index.ts` so same-process Pi `>= 1.8.0` SDK hosts can isolate multiple agent
+  folders without relying on process-level `getAgentDir()`.
+- **Runtime consolidation & modularization:** consolidates 11 global `Symbol.for` keys into a single
+  `Symbol.for("pi-provimux.runtime.v3")` registry with zero unscoped module-level mutable singletons, and splits the
+  extension into 35 focused modules under `extensions/` (`extensions/index.ts` 289 LOC; every module `<= 450 LOC`).
+- **Virtual-models terminology & condensed docs:** adopts `virtual models` / `provider models` and
+  `models.only-virtual-models` (renamed in Provimux `8.1.15-pmx.2`), condenses `README.md`, moves protocol/maintainer
+  details to `docs/reference.md`, updates `docs/logins.md` for `provimux:bridge:v3`, and adds `test/terms.test.ts`.
+
 ## 105.1.1
 
 Pi now registers gateway models marked `supports_decisions: true` as Codemode classifiers under `provimux`.
