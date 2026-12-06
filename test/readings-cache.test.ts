@@ -485,4 +485,64 @@ describe("ReadingsClient HTTP/ETag/skew/coalescing/disk-cache lifecycle", () => 
 		const codexHits = piCat.piLookup("openai-codex", "login", "gpt-6-astra");
 		expect(codexHits.map((r) => `${r.provider}/${r.model}`)).toContain("openai-codex/gpt-6-astra");
 	});
+
+	it("emits zero unhandledRejection when AbortSignal is pre-aborted or aborts mid-flight against a rejecting fetch", async () => {
+		const agentDir = makeTempDir();
+		const clock = Date.parse("2026-12-05T12:00:00.000Z");
+		const meta1 = makeMeta("gen-abort", "2026-12-05T00:00:00.000Z");
+		const unhandled: unknown[] = [];
+		const warnings: string[] = [];
+		const onUnhandled = (reason: unknown) => unhandled.push(reason);
+		process.on("unhandledRejection", onUnhandled);
+		try {
+			// Seed warm catalog with `openai` only so requesting `anthropic` hits loadShards' Promise.all path.
+			const client = new ReadingsClient({
+				agentDir,
+				now: () => clock,
+				offline: () => false,
+				onWarning: (m) => warnings.push(m),
+				fetch: async (input) => {
+					const url = String(input);
+					if (url.endsWith("/meta")) return jsonResponse(meta1, 200);
+					if (url.endsWith("/readings/openai")) return jsonResponse(makeEnvelope(meta1, openaiShard), 200);
+					await new Promise((r) => setTimeout(r, 10));
+					throw new Error("shard network boom");
+				},
+			});
+			await client.ensureProviders(["openai"]);
+
+			// 1. Pre-aborted signal on warm shard fetch (abandoned Promise.all rejects asynchronously).
+			const preAborted = new AbortController();
+			preAborted.abort(new Error("already aborted"));
+			const warmRes = await client.ensureProviders(["anthropic"], { signal: preAborted.signal });
+			expect(warmRes.hasProvider("openai")).toBe(true);
+			expect(warmRes.hasProvider("anthropic")).toBe(false);
+
+			// 2. Pre-aborted signal on cold /meta fetch.
+			const coldClient = new ReadingsClient({
+				agentDir: makeTempDir(),
+				now: () => clock,
+				offline: () => false,
+				onWarning: (m) => warnings.push(m),
+				fetch: async () => {
+					await new Promise((r) => setTimeout(r, 10));
+					throw new Error("meta network boom");
+				},
+			});
+			expect((await coldClient.ensureProviders(["openai"], { signal: preAborted.signal })).snapshot).toBeNull();
+
+			// 3. Mid-flight abort on rejecting shard fetch.
+			const mid = new AbortController();
+			const midPromise = client.ensureProviders(["anthropic"], { signal: mid.signal });
+			mid.abort(new Error("aborted mid-flight"));
+			await midPromise;
+
+			// Allow abandoned fetches to reject and settle through Node's rejection tracking.
+			await new Promise((r) => setTimeout(r, 40));
+			expect(unhandled).toEqual([]);
+			expect(warnings).toEqual([]);
+		} finally {
+			process.off("unhandledRejection", onUnhandled);
+		}
+	});
 });

@@ -630,6 +630,81 @@ describe("provimux:bridge:v3 shard coalescing in both load orders", () => {
 		expect(inos).toHaveLength(2);
 		expect(inos[0]).toBe(inos[1]); // Same inode proves single atomic rename (1 disk write)!
 	});
+
+	it("forwards force and shouldCommit on bridge.ensureReadingsProviders and preserves loaded shards across generations", async () => {
+		const agentDir = makeTempDir("pi-provimux-bridge-opts-");
+		const v1 = exampleDataset();
+		const v2 = exampleDataset();
+		v1.meta = { ...v1.meta, dataset_version: "gen-1", generated_at: "2026-12-05T00:00:00.000Z" };
+		v2.meta = { ...v2.meta, dataset_version: "gen-2", generated_at: "2026-12-05T06:00:00.000Z" };
+		let current = v1;
+		let clock = Date.parse("2026-12-05T12:00:00.000Z");
+		const calls: string[] = [];
+
+		const readingsClient = new ReadingsClient({
+			agentDir,
+			now: () => clock,
+			offline: () => false,
+			fetch: (async (input: string | URL | Request, init?: RequestInit) => {
+				const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+				calls.push(url.replace(/^https?:\/\/[^/]+/, ""));
+				return providersDevAnswer(current, url, undefined, 200, init)!;
+			}) as typeof fetch,
+		});
+		const onCatalogUpdated = vi.fn();
+		const host = new ProvimuxBridgeHost({
+			pi: createMockPi().pi,
+			agentDir: canonicalDir(agentDir),
+			gateway: new GatewayState(),
+			readingsClient,
+			lifetimes: new CacheLifetimes({ rows: () => undefined, catalog: () => readingsClient.getCatalog() }),
+			hasStartRecord: () => true,
+			isSessionStartSettled: () => true,
+			getConnection: () => undefined,
+			getModelById: () => undefined,
+			onCatalogUpdated,
+		});
+
+		// Initial cold load of `openai` on gen-1.
+		const cat1 = await host.bridge.ensureReadingsProviders(["openai"]);
+		expect(cat1.snapshot?.dataset_version).toBe("gen-1");
+		expect(cat1.hasProvider("openai")).toBe(true);
+		expect(onCatalogUpdated).toHaveBeenCalledTimes(1);
+		const initialCheckedAt = JSON.parse(readFileSync(readingsClient.cachePath, "utf8")).checked_at;
+
+		// Fresh cache without `force` -> 0 HTTP requests and no redundant onCatalogUpdated call.
+		calls.length = 0;
+		await host.bridge.ensureReadingsProviders(["openai"]);
+		expect(calls).toEqual([]);
+		expect(onCatalogUpdated).toHaveBeenCalledTimes(1);
+
+		// `force: true` bypasses fresh TTL; `shouldCommit: () => false` skips both disk write and onCatalogUpdated.
+		clock += 60_000;
+		const shouldCommitFalse = vi.fn(() => false);
+		await host.bridge.ensureReadingsProviders(["openai"], { force: true, shouldCommit: shouldCommitFalse });
+		expect(calls).toEqual(["/api/v2/meta", "/api/v2/readings/openai"]);
+		expect(shouldCommitFalse).toHaveBeenCalled();
+		expect(JSON.parse(readFileSync(readingsClient.cachePath, "utf8")).checked_at).toBe(initialCheckedAt);
+		expect(onCatalogUpdated).toHaveBeenCalledTimes(1);
+
+		// Rolling to gen-2 with `force: true` for only `anthropic` preserves previously loaded `openai` shard.
+		calls.length = 0;
+		current = v2;
+		clock += 60_000;
+		const cat2 = await host.bridge.ensureReadingsProviders(["anthropic"], {
+			force: true,
+			shouldCommit: () => true,
+		});
+		expect(calls).toEqual(["/api/v2/meta", "/api/v2/readings/anthropic", "/api/v2/readings/openai"]);
+		expect(cat2.snapshot?.dataset_version).toBe("gen-2");
+		expect(cat2.hasProvider("anthropic")).toBe(true);
+		expect(cat2.hasProvider("openai")).toBe(true);
+		expect(onCatalogUpdated).toHaveBeenCalledTimes(2);
+		expect(onCatalogUpdated).toHaveBeenLastCalledWith(cat2);
+		const diskAfter = JSON.parse(readFileSync(readingsClient.cachePath, "utf8"));
+		expect(diskAfter.snapshot.dataset_version).toBe("gen-2");
+		expect(Object.keys(diskAfter.providers).sort()).toEqual(["anthropic", "openai"]);
+	});
 });
 
 describe("rebindPending gating, unattributed_ordinary invalidation, and Keeper fetch bypass", () => {

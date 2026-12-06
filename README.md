@@ -247,8 +247,10 @@ const services = await createAgentSessionServices({
 
 Each instance isolates its canonical startup record, `ReadingsClient`, `PauseController`, `provimux:bridge:v3` scope,
 and authenticated Codex WebSocket sockets (import from `./extensions/index.ts` when loading from a local checkout).
-If you pair `pi-cache-keeper` on a shared `EventBus`, pass the same `(agentDir, instanceScope)` to both extensions.
-Standard CLI usage continues to load `export default`.
+Because `pi-provimux` ships TypeScript source under `extensions/`, Node SDK hosts importing `createProvimuxExtension`
+directly need a TypeScript-capable loader (`jiti`, `tsx`, or Bun; plain `node` rejects `.ts` inside `node_modules` and
+parameter properties). If you pair `pi-cache-keeper` on a shared `EventBus`, pass the same `(agentDir, instanceScope)`
+to both extensions. Standard CLI usage continues to load `export default`.
 
 ## Troubleshooting
 

@@ -156,9 +156,15 @@ export function writeDiskCacheAtomic(path: string, cache: T.ReadingsDiskCache): 
 
 function raceAbort<X>(p: Promise<X>, signal?: AbortSignal): Promise<X> {
 	if (!signal) return p;
-	if (signal.aborted) return Promise.reject(signal.reason ?? new Error("Aborted"));
+	if (signal.aborted) {
+		void p.catch(() => {});
+		return Promise.reject(signal.reason ?? new Error("Aborted"));
+	}
 	return new Promise<X>((res, rej) => {
-		const onAbort = () => rej(signal.reason ?? new Error("Aborted"));
+		const onAbort = () => {
+			void p.catch(() => {});
+			rej(signal.reason ?? new Error("Aborted"));
+		};
 		signal.addEventListener("abort", onAbort, { once: true });
 		p.finally(() => signal.removeEventListener("abort", onAbort)).then(res, rej);
 	});
@@ -409,8 +415,9 @@ export class ReadingsClient {
 				round = await raceAbort(this.fetchMeta(attempt > 0 || uncond, opts.force === true), opts.signal);
 				if (this.activeRound === null || attempt > 0 || uncond || opts.force) this.activeRound = round;
 				if (round.newGen) newer = true;
-				const listed = new Set(round.meta.directory.providers),
-					needed = req.filter((p) => listed.has(p));
+				const listed = new Set(round.meta.directory.providers);
+				const all = round.newGen && this.cache ? new Set([...req, ...Object.keys(this.cache.providers)]) : req;
+				const needed = [...all].filter((p) => listed.has(p)).sort();
 				const toFetch =
 					round.newGen || opts.force
 						? needed

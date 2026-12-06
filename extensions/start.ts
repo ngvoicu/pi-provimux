@@ -200,7 +200,7 @@ export function recordOf(
 	const hold = options.holdForRebind === true;
 	const effectiveSources = hold
 		? rebindPendingSources(sources?.owners)
-		: (sources ?? (options.offline ? emptyGatewaySources("offline_no_protocol_3") : undefined));
+		: (sources ?? emptyGatewaySources(options.offline ? "offline_no_protocol_3" : "unreachable"));
 	return {
 		models: loaded.models,
 		modelsById: new Map(loaded.models.map((m) => [m.id, m])),
@@ -211,21 +211,25 @@ export function recordOf(
 		connection,
 		initialApiKey: connection.apiKey,
 		listsCredentials: hold ? false : loaded.listsCredentials,
-		protocol: effectiveSources?.protocol ?? loaded.protocol,
-		keeperPinSupported: hold ? false : (effectiveSources?.keeperPinSupported ?? false),
+		protocol: effectiveSources.protocol,
+		keeperPinSupported: hold ? false : effectiveSources.keeperPinSupported,
 	};
 }
 
 function finishLateRead(state: ProcessStart, record: StartRecord, late: CatalogRead): void {
 	const models = record.models ?? [];
 	const keyRebound = record.initialApiKey !== undefined && record.connection?.apiKey !== record.initialApiKey;
-	if (!keyRebound && !models.some((model) => (model.route?.length ?? 0) > 0) && late.sources?.read) {
+	const src = late.sources;
+	if (!keyRebound && src && (src.read || src.status === 406)) {
+		const hasSavedRoutes = models.some((model) => (model.route?.length ?? 0) > 0);
+		const adopted: GatewaySources = hasSavedRoutes ? { ...src, owners: new Map(), accounts: new Map() } : src;
 		if (record.protocol && !record.protocol.supported && record.protocol.reason === "rebind_pending") {
-			record.startupSources = late.sources;
+			record.startupSources = adopted;
 		} else {
-			record.sources = late.sources;
-			record.protocol = late.sources.protocol;
-			record.keeperPinSupported = late.sources.keeperPinSupported;
+			record.sources = adopted;
+			record.protocol = adopted.protocol;
+			record.keeperPinSupported = adopted.keeperPinSupported;
+			if (adopted.accounts.size > 0) record.listsCredentials = true;
 		}
 	}
 	if (record.catalog.snapshot === null && late.catalog.snapshot !== null) record.catalog = late.catalog;
@@ -267,6 +271,8 @@ export async function loadStart(
 			return record;
 		}
 		const connection = status.connection;
+		record.sources = emptyGatewaySources(offline ? "offline_no_protocol_3" : "unreachable");
+		record.protocol = record.sources.protocol;
 		const claudeMessages = resolveClaudeMessagesDefault(agentDir);
 		const saved = resolveSavedModels(agentDir, connection.baseUrlInput, connection.apiKey, {
 			fastMode,

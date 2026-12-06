@@ -3,20 +3,26 @@
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { getApiProvider } from "@earendil-works/pi-ai/compat";
+import { normalizeContext } from "@earendil-works/pi-ai/utils/transcript";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { PROVIMUX_BRIDGE_CHANNEL, type ProvimuxBridgeV3 } from "../extensions/bridge.ts";
+import {
+	type ConfirmedTurnOutcomeEvent,
+	PROVIMUX_BRIDGE_CHANNEL,
+	type ProvimuxBridgeV3,
+} from "../extensions/bridge.ts";
 import { CONFIG_FILE_NAME, MODEL_FORMATS, resolveEndpoints, VALUES_SOURCE } from "../extensions/config.ts";
 import { type GatewayAccount, type GatewaySources, GatewayState } from "../extensions/gateway.ts";
 import providerExtension from "../extensions/index.ts";
 import type { PiProviderModel } from "../extensions/model-map.ts";
 import { loadModelsCache, saveModelsCache } from "../extensions/models-cache.ts";
-import type { ConfirmedAttempt } from "../extensions/protocol3-transport.ts";
+import { type ConfirmedAttempt, confirmedAttemptOf } from "../extensions/protocol3-transport.ts";
 import { ReadingsClient, type Ref } from "../extensions/readings/index.ts";
 import { settleConfirmedAttempt } from "../extensions/settle.ts";
 import { changeLines, hasChanges, listChanges, startRecord } from "../extensions/start.ts";
 import { exampleDataset, providersDevAnswer, withEntry, withServiceTiers } from "./providers-dev-fixture.ts";
-import { answeredAttempt, hasProtocol3Header, marker, provimuxList } from "./provimux-fixture.ts";
+import { answeredAttempt, hasProtocol3Header, marker, provimuxList, sseAnsweredFrame } from "./provimux-fixture.ts";
 
 const BASE = "http://127.0.0.1:18541";
 
@@ -489,11 +495,202 @@ describe("one Pi process: the extension called again (a new session, /reload) re
 		const diskCatalog = new ReadingsClient({ agentDir, offline: () => true }).getCatalog();
 		expect(diskCatalog.snapshot?.dataset_version).toBe("v2");
 		expect(reloaded.registered()).toEqual(first.registered());
-		expect(reloaded.told).toEqual([{ provider: "provimux", models: {} }]);
+		expect(reloaded.told).toEqual([
+			{ provider: "provimux", models: {} },
+			{ provider: "provimux", models: {} },
+		]);
+		expect(startRecord(agentDir)?.protocol).toEqual({ supported: true, version: 3 });
 		expect(price(entry)).toBe(0.5);
 		expect(price(nextEntry)).toBeUndefined();
 		expect(startRecord(agentDir)!.catalog.snapshot?.dataset_version).toBe("v1");
 	}, 10_000);
+
+	it("slow start on a saved list with routes reports unreachable until late read recovers Protocol 3 headers and attribution", async () => {
+		const entry = "acme/acme-small" as Ref;
+		const liveAcct = marker("late-live");
+		const data = exampleDataset();
+		const late = deferred<void>();
+		let blockGateway = false;
+		vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+			const url = String(input);
+			const pd = providersDevAnswer(data, url, undefined, 200, init);
+			if (pd) return pd;
+			if (blockGateway) await late.promise;
+			if (url.includes("client_version")) {
+				return Response.json({
+					models: [
+						{ slug: "saved", display_name: "saved" },
+						{ slug: "added-later", display_name: "added-later" },
+					],
+				});
+			}
+			return Response.json(
+				provimuxList([
+					{
+						id: "saved",
+						owned_by: "anthropic",
+						accounts: [
+							{
+								provider: "claude",
+								kind: "oauth",
+								account: liveAcct,
+								expected: entry,
+								answered: [entry],
+								adds: { "cache.retention": "1h" },
+							},
+						],
+					},
+					{
+						id: "added-later",
+						owned_by: "openai",
+						accounts: [{ provider: "codex", kind: "oauth", expected: entry, answered: [] }],
+					},
+				]),
+			);
+		});
+		await new ReadingsClient({ agentDir }).ensureProviders(["acme"]);
+		blockGateway = true;
+
+		const endpoints = resolveEndpoints(BASE);
+		saveModelsCache(
+			agentDir,
+			{
+				models: [
+					model("saved", {
+						api: "anthropic-messages",
+						contextWindow: 200_000,
+						maxTokens: 1000,
+						route: [account(entry, { "cache.retention": "1h" })],
+					}),
+				],
+				fastModelIds: [],
+				inferenceBaseUrl: endpoints.inferenceBaseUrl,
+				modelsUrl: endpoints.modelsUrl,
+				claudeMessages: "off",
+				values: VALUES_SOURCE,
+				formats: MODEL_FORMATS,
+			},
+			Date.now(),
+			"sk",
+		);
+
+		const start = piMock();
+		const notify = vi.fn();
+		const outcomes: ConfirmedTurnOutcomeEvent[] = [];
+		let bridge: ProvimuxBridgeV3 | undefined;
+		let updates = 0;
+		try {
+			await providerExtension(start.pi);
+			await start.emit("session_start", { reason: "startup" }, { ui: { notify } });
+			start.pi.events.emit(PROVIMUX_BRIDGE_CHANNEL, {
+				kind: "discover",
+				version: 3,
+				agentDir,
+				reply: (b: ProvimuxBridgeV3) => {
+					bridge = b;
+					b.onStartupUpdate(() => updates++);
+					b.onConfirmedTurnOutcome((ev) => outcomes.push(ev));
+				},
+			});
+			expect(bridge).toBeDefined();
+			expect(bridge!.getCapabilities().protocol).toEqual({ supported: false, reason: "unreachable" });
+			expect(bridge!.getCapabilities().keeperPinSupported).toBe(false);
+			expect(bridge!.getModelRoute("saved")).toBeUndefined();
+
+			const rawRegistered = (start.pi.registerProvider as ReturnType<typeof vi.fn>).mock.calls
+				.map(([, config]) => (config as { models?: Array<Record<string, unknown>> }).models)
+				.filter((ms): ms is Array<Record<string, unknown>> => Boolean(ms?.length));
+			expect(rawRegistered).toHaveLength(1);
+			const savedModel: Record<string, unknown> = { ...rawRegistered[0]![0]!, provider: "provimux" };
+			for (const sym of Object.getOwnPropertySymbols(rawRegistered[0]![0]!)) {
+				(savedModel as Record<PropertyKey, unknown>)[sym] = (rawRegistered[0]![0]! as Record<PropertyKey, unknown>)[
+					sym
+				];
+			}
+			const pinnedBaseUrl = savedModel.baseUrl;
+
+			const sendTurn = async (reqId: string) => {
+				let sentProtocol: string | null = null;
+				const receipt = answeredAttempt({ request_id: reqId, account: liveAcct, entry, api: "messages" });
+				const turnFetch = (async (_input: string | URL | Request, init?: RequestInit) => {
+					sentProtocol = new Headers(init?.headers).get("x-provimux-protocol");
+					const frames = [
+						{
+							type: "message_start",
+							message: {
+								id: reqId,
+								type: "message",
+								role: "assistant",
+								model: "saved",
+								content: [],
+								stop_reason: null,
+								usage: { input_tokens: 10, output_tokens: 0 },
+							},
+						},
+						{ type: "content_block_start", index: 0, content_block: { type: "text", text: "" } },
+						{ type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "hi" } },
+						{ type: "content_block_stop", index: 0 },
+						{ type: "message_delta", delta: { stop_reason: "end_turn" }, usage: { output_tokens: 2 } },
+						{ type: "message_stop" },
+					];
+					const body =
+						(sentProtocol === "3" ? sseAnsweredFrame(receipt) : "") +
+						frames.map((f) => `event: ${f.type}\ndata: ${JSON.stringify(f)}\n\n`).join("");
+					return new Response(body, {
+						status: 200,
+						headers: { "content-type": "text/event-stream", "X-Provimux-Request-Id": reqId },
+					});
+				}) as typeof fetch;
+				const stream = (getApiProvider("anthropic-messages") as any).stream(
+					savedModel,
+					normalizeContext({ messages: [{ role: "user", content: "ping", timestamp: 0 }] }),
+					{ apiKey: "sk", maxRetries: 0, fetch: turnFetch },
+				);
+				const msg = await stream.result();
+				return { sentProtocol, msg };
+			};
+
+			// While late read is pending: fail-closed (no Protocol 3 header, unattributed).
+			const before = await sendTurn("req-before-late");
+			expect(before.sentProtocol).toBeNull();
+			expect(confirmedAttemptOf(before.msg)).toMatchObject({
+				protocolNegotiated: false,
+				receipt: null,
+				unattributedReason: "protocol_unnegotiated",
+			});
+			expect(outcomes.at(-1)).toMatchObject({ kind: "unattributed_ordinary", reason: "protocol_unnegotiated" });
+
+			// Late live read completes: recovers Protocol 3 negotiation & keeper-pin without filling over saved routes.
+			late.resolve();
+			await vi.waitFor(() => expect(bridge!.getCapabilities().protocol).toEqual({ supported: true, version: 3 }));
+			expect(updates).toBeGreaterThanOrEqual(1);
+			expect(bridge!.getCapabilities().keeperPinSupported).toBe(true);
+			expect(bridge!.getCapabilities().sessionRouteSupported).toBe(true);
+			expect(bridge!.getAllModelRoutes().size).toBe(0);
+			expect(bridge!.getModelRoute("saved")?.accounts).toEqual([]);
+			expect(bridge!.getModelRoute("added-later")).toBeUndefined();
+			expect(start.registered().map((ms) => ms.map((m) => m.id))).toEqual([["saved"]]);
+			expect(savedModel.baseUrl).toBe(pinnedBaseUrl);
+
+			// Subsequent turn sends X-Provimux-Protocol: 3 and commits attributed outcome.
+			const after = await sendTurn("req-after-late");
+			expect(after.sentProtocol).toBe("3");
+			expect(confirmedAttemptOf(after.msg)?.receipt).toMatchObject({
+				request_id: "req-after-late",
+				account: liveAcct,
+				entry,
+			});
+			expect(outcomes.at(-1)).toMatchObject({
+				kind: "attributed",
+				modelId: "saved",
+				operation: "ordinary",
+				receipt: { request_id: "req-after-late", account: liveAcct, entry },
+			});
+		} finally {
+			late.resolve();
+			await start.emit("session_shutdown", { reason: "quit" });
+		}
+	}, 15_000);
 
 	it("a start that read the list tells its routes, the same in a later session, with no request", async () => {
 		const reads = serve(() => ["first"]);

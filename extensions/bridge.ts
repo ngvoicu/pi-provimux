@@ -104,7 +104,7 @@ export interface ProvimuxBridgeV3 {
 	getReadingsCatalog(): R.ReadingsCatalog;
 	ensureReadingsProviders(
 		providers: readonly string[],
-		options?: { readonly signal?: AbortSignal },
+		options?: Readonly<R.EnsureProvidersOptions>,
 	): Promise<R.ReadingsCatalog>;
 	getCapabilities(): GatewayCapabilities;
 	getModelRoute(modelId: string): ModelRouteView | undefined;
@@ -233,10 +233,19 @@ export class ProvimuxBridgeHost {
 			agentDir: this.agentDir,
 			...scopeProp,
 			getReadingsCatalog: () => opts.readingsClient.getCatalog(),
-			ensureReadingsProviders: async (providers: readonly string[], options?: { readonly signal?: AbortSignal }) => {
+			ensureReadingsProviders: async (
+				providers: readonly string[],
+				options?: Readonly<R.EnsureProvidersOptions>,
+			) => {
 				if (this.disposed) return opts.readingsClient.getCatalog();
-				const catalog = await opts.readingsClient.ensureProviders(providers, { signal: options?.signal });
-				if (!this.disposed) opts.onCatalogUpdated?.(catalog);
+				const before = opts.readingsClient.getCatalog();
+				const catalog = await opts.readingsClient.ensureProviders(providers, {
+					...(options?.force !== undefined ? { force: options.force } : {}),
+					...(options?.signal !== undefined ? { signal: options.signal } : {}),
+					...(options?.shouldCommit !== undefined ? { shouldCommit: options.shouldCommit } : {}),
+				});
+				const allow = !options?.signal?.aborted && (options?.shouldCommit?.() ?? true);
+				if (!this.disposed && catalog !== before && allow) opts.onCatalogUpdated?.(catalog);
 				return catalog;
 			},
 			getCapabilities: () => this.capabilities(),
