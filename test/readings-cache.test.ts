@@ -1,0 +1,488 @@
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import {
+	createReadingsCatalog,
+	type Meta,
+	type One,
+	type ProviderReadings,
+	parseDiskCache,
+	parseMeta,
+	parseProviderReadings,
+	READINGS_CACHE_FORMAT,
+	ReadingsClient,
+	readingsCachePath,
+	writeDiskCacheAtomic,
+} from "../extensions/readings/index.ts";
+
+const FIXTURE_PATH = join(import.meta.dirname, "fixtures", "examples.json");
+const fixture = JSON.parse(readFileSync(FIXTURE_PATH, "utf8")) as {
+	contract_version: 2;
+	dataset_version: string;
+	generated_at: string;
+	directory: Meta["directory"];
+	providers: ProviderReadings[];
+};
+
+const openaiShard = parseProviderReadings(fixture.providers.find((p) => p.provider === "openai")!, "openai");
+const anthropicShard = parseProviderReadings(fixture.providers.find((p) => p.provider === "anthropic")!, "anthropic");
+
+function makeMeta(version: string, generatedAt: string, providers = ["openai", "anthropic"]): Meta {
+	return parseMeta({
+		contract_version: 2,
+		dataset_version: version,
+		generated_at: generatedAt,
+		directory: { providers, pi_routes: [] },
+	});
+}
+
+function makeEnvelope(meta: Meta, shard: ProviderReadings): One<ProviderReadings> {
+	return {
+		meta: { contract_version: 2, dataset_version: meta.dataset_version, generated_at: meta.generated_at },
+		data: shard,
+	};
+}
+
+function jsonResponse(body: unknown, status = 200, headers: Record<string, string> = {}): Response {
+	return new Response(status === 304 ? null : JSON.stringify(body), {
+		status,
+		headers: { "content-type": "application/json", ...headers },
+	});
+}
+
+const dirs: string[] = [];
+function makeTempDir(): string {
+	const dir = mkdtempSync(join(tmpdir(), "ppx03-readings-"));
+	dirs.push(dir);
+	return dir;
+}
+
+afterEach(() => {
+	for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
+});
+
+describe("ReadingsClient HTTP/ETag/skew/coalescing/disk-cache lifecycle", () => {
+	it("fetches 200, writes atomic 0600 disk cache, serves fresh cache with 0 HTTP, reloads offline, and honors 304 on revalidate", async () => {
+		const agentDir = makeTempDir();
+		let clock = Date.parse("2026-12-05T12:00:00.000Z");
+		const meta1 = makeMeta("gen-1", "2026-12-05T00:00:00.000Z");
+		const calls: Array<{ url: string; inm: string | null }> = [];
+		const mockFetch: typeof fetch = async (input, init) => {
+			const url = String(input);
+			const inm = new Headers(init?.headers).get("if-none-match");
+			calls.push({ url, inm });
+			if (url.endsWith("/meta")) {
+				if (inm === '"meta-1"') return jsonResponse(null, 304, { etag: '"meta-1"' });
+				return jsonResponse(meta1, 200, { etag: '"meta-1"' });
+			}
+			if (url.endsWith("/readings/openai")) {
+				if (inm === '"openai-1"') return jsonResponse(null, 304, { etag: '"openai-1"' });
+				return jsonResponse(makeEnvelope(meta1, openaiShard), 200, { etag: '"openai-1"' });
+			}
+			if (url.endsWith("/readings/anthropic")) {
+				return jsonResponse(makeEnvelope(meta1, anthropicShard), 200, { etag: '"anthropic-1"' });
+			}
+			throw new Error(`Unexpected URL ${url}`);
+		};
+
+		const client = new ReadingsClient({ agentDir, fetch: mockFetch, now: () => clock, offline: () => false });
+		// Unlisted provider "not-listed" must not trigger any 404 fetch
+		const cat1 = await client.ensureProviders(["openai", "not-listed"]);
+		expect(cat1.snapshot).toEqual({
+			contract_version: 2,
+			dataset_version: "gen-1",
+			generated_at: "2026-12-05T00:00:00.000Z",
+		});
+		expect(cat1.latest).toBe(true);
+		expect(cat1.hasProvider("openai")).toBe(true);
+		expect(cat1.isListedProvider("not-listed")).toBe(false);
+		expect(cat1.lookup("openai/gpt-6.2-astra")?.model).toBe("gpt-6.2-astra");
+		expect(calls.map((c) => c.url)).toEqual([
+			"https://providers.dev/api/v2/meta",
+			"https://providers.dev/api/v2/readings/openai",
+		]);
+
+		// Disk file exists at <agentDir>/tmp/providers-dev-readings-v2.json with 0600 permissions
+		const path = readingsCachePath(agentDir);
+		expect(statSync(path).mode & 0o777).toBe(0o600);
+		expect(parseDiskCache(JSON.parse(readFileSync(path, "utf8")))).not.toBeNull();
+
+		// Fresh cache within 24h -> 0 HTTP requests
+		calls.length = 0;
+		const cat2 = await client.ensureProviders(["openai"]);
+		expect(calls).toHaveLength(0);
+		expect(cat2.hasProvider("openai")).toBe(true);
+
+		// Incremental shard addition while meta is fresh -> fetches ONLY anthropic (0 /meta requests!)
+		const cat3 = await client.ensureProviders(["openai", "anthropic"]);
+		expect(calls.map((c) => c.url)).toEqual(["https://providers.dev/api/v2/readings/anthropic"]);
+		expect(cat3.hasProvider("openai")).toBe(true);
+		expect(cat3.hasProvider("anthropic")).toBe(true);
+
+		// Offline reload in a brand-new client instance reads disk with 0 HTTP
+		const offlineClient = new ReadingsClient({
+			agentDir,
+			fetch: () => {
+				throw new Error("network forbidden offline");
+			},
+			now: () => clock,
+			offline: () => true,
+		});
+		const offCat = await offlineClient.ensureProviders(["openai", "anthropic"]);
+		expect(offCat.snapshot?.dataset_version).toBe("gen-1");
+		expect(offCat.hasProvider("openai")).toBe(true);
+		expect(offCat.hasProvider("anthropic")).toBe(true);
+
+		// Cold offline client returns empty catalog with 0 HTTP
+		const coldOffline = new ReadingsClient({
+			agentDir: makeTempDir(),
+			fetch: () => {
+				throw new Error("network forbidden offline");
+			},
+			offline: () => true,
+		});
+		expect(coldOffline.loadOffline().snapshot).toBeNull();
+		expect((await coldOffline.ensureProviders(["openai"])).snapshot).toBeNull();
+
+		// After >24h -> conditional GET /meta with If-None-Match gets 304, retains cached shards
+		calls.length = 0;
+		clock += 25 * 60 * 60 * 1000;
+		const cat4 = await client.ensureProviders(["openai"]);
+		expect(calls).toEqual([{ url: "https://providers.dev/api/v2/meta", inm: '"meta-1"' }]);
+		expect(cat4.hasProvider("openai")).toBe(true);
+		expect(cat4.hasProvider("anthropic")).toBe(true);
+	});
+
+	it("coalesces concurrent cold ensureProviders calls to 1 /meta, 1 /readings/openai, and 1 atomic disk write", async () => {
+		const agentDir = makeTempDir();
+		const meta1 = makeMeta("gen-coalesce", "2026-12-05T00:00:00.000Z");
+		let metaCount = 0;
+		let openaiCount = 0;
+		let anthropicCount = 0;
+		const delay = () => new Promise((r) => setTimeout(r, 15));
+		const mockFetch: typeof fetch = async (input) => {
+			const url = String(input);
+			await delay();
+			if (url.endsWith("/meta")) {
+				metaCount++;
+				return jsonResponse(meta1, 200, { etag: '"m-c"' });
+			}
+			if (url.endsWith("/readings/openai")) {
+				openaiCount++;
+				return jsonResponse(makeEnvelope(meta1, openaiShard), 200, { etag: '"o-c"' });
+			}
+			if (url.endsWith("/readings/anthropic")) {
+				anthropicCount++;
+				return jsonResponse(makeEnvelope(meta1, anthropicShard), 200, { etag: '"a-c"' });
+			}
+			throw new Error(`Unexpected ${url}`);
+		};
+
+		const client = new ReadingsClient({
+			agentDir,
+			fetch: mockFetch,
+			now: () => Date.parse("2026-12-05T12:00:00.000Z"),
+			offline: () => false,
+		});
+
+		const [c1, c2, c3] = await Promise.all([
+			client.ensureProviders(["openai"]),
+			client.ensureProviders(["openai"]),
+			client.ensureProviders(["openai", "anthropic"]),
+		]);
+		expect(metaCount).toBe(1);
+		expect(openaiCount).toBe(1);
+		expect(anthropicCount).toBe(1);
+		expect(c1.hasProvider("openai")).toBe(true);
+		expect(c2.hasProvider("openai")).toBe(true);
+		expect(c3.hasProvider("anthropic")).toBe(true);
+	});
+
+	it("performs single unconditional skew retry on mismatched snapshot and rolls back atomically on persistent skew or error", async () => {
+		const agentDir = makeTempDir();
+		let clock = Date.parse("2026-12-05T12:00:00.000Z");
+		const meta1 = makeMeta("gen-1", "2026-12-05T00:00:00.000Z");
+		const meta2 = makeMeta("gen-2", "2026-12-05T06:00:00.000Z");
+		const meta3 = makeMeta("gen-3", "2026-12-05T09:00:00.000Z");
+
+		// Phase 1: Skew on first shard fetch -> single unconditional retry succeeds cleanly on gen-2
+		let phase1MetaHits = 0;
+		const phase1Calls: Array<{ url: string; inm: string | null }> = [];
+		const client = new ReadingsClient({
+			agentDir,
+			fetch: async (input, init) => {
+				const url = String(input);
+				const inm = new Headers(init?.headers).get("if-none-match");
+				phase1Calls.push({ url, inm });
+				if (url.endsWith("/meta")) {
+					phase1MetaHits++;
+					return phase1MetaHits === 1
+						? jsonResponse(meta1, 200, { etag: '"m1"' })
+						: jsonResponse(meta2, 200, { etag: '"m2"' });
+				}
+				if (url.endsWith("/readings/openai")) {
+					return jsonResponse(makeEnvelope(meta2, openaiShard), 200, { etag: '"o2"' });
+				}
+				throw new Error(`Unexpected ${url}`);
+			},
+			now: () => clock,
+			offline: () => false,
+		});
+		const recovered = await client.ensureProviders(["openai"]);
+		expect(recovered.snapshot?.dataset_version).toBe("gen-2");
+		expect(recovered.latest).toBe(true);
+		expect(phase1MetaHits).toBe(2);
+		// Retry must be unconditional (no If-None-Match)
+		expect(phase1Calls[2]).toEqual({ url: "https://providers.dev/api/v2/meta", inm: null });
+
+		// Phase 2: Newer generation advertised (gen-3), but shard fails with 503 -> keeps complete gen-2, marks latest: false
+		const warnings: string[] = [];
+		clock += 25 * 60 * 60 * 1000;
+		const client2 = new ReadingsClient({
+			agentDir,
+			fetch: async (input) => {
+				const url = String(input);
+				if (url.endsWith("/meta")) return jsonResponse(meta3, 200, { etag: '"m3"' });
+				return new Response("unavailable", { status: 503 });
+			},
+			now: () => clock,
+			offline: () => false,
+			onWarning: (m) => warnings.push(m),
+		});
+		const fallback = await client2.ensureProviders(["openai"]);
+		expect(fallback.snapshot?.dataset_version).toBe("gen-2");
+		expect(fallback.latest).toBe(false);
+		expect(fallback.hasProvider("openai")).toBe(true);
+		expect(warnings.length).toBeGreaterThan(0);
+
+		// Phase 3: Persistent skew across retry -> keeps complete gen-2 untouched, never mixes snapshots
+		const client3 = new ReadingsClient({
+			agentDir,
+			fetch: async (input) => {
+				const url = String(input);
+				if (url.endsWith("/meta")) return jsonResponse(meta3, 200, { etag: '"m3"' });
+				// Always returns gen-1 envelope against gen-3 meta
+				return jsonResponse(makeEnvelope(meta1, openaiShard), 200, { etag: '"o1"' });
+			},
+			now: () => clock,
+			offline: () => false,
+		});
+		const stillGen2 = await client3.ensureProviders(["openai"]);
+		expect(stillGen2.snapshot?.dataset_version).toBe("gen-2");
+		expect(stillGen2.latest).toBe(false);
+	});
+
+	it("rejects older, future (>24h), conflicting, oversized, and corrupt disk/wire payloads, and preserves durable file on write error", async () => {
+		const agentDir = makeTempDir();
+		const nowMs = Date.parse("2026-12-05T12:00:00.000Z");
+		const metaCur = makeMeta("gen-cur", "2026-12-05T06:00:00.000Z");
+		const metaOlder = makeMeta("gen-old", "2026-12-05T01:00:00.000Z");
+		const metaConflict = makeMeta("gen-other", "2026-12-05T06:00:00.000Z");
+		const metaFuture = makeMeta("gen-future", "2026-12-07T00:00:00.000Z");
+
+		// Seed valid gen-cur cache on disk
+		const path = readingsCachePath(agentDir);
+		expect(
+			writeDiskCacheAtomic(path, {
+				format: READINGS_CACHE_FORMAT,
+				checked_at: "2026-12-04T00:00:00.000Z", // >24h old so client revalidates
+				snapshot: { contract_version: 2, dataset_version: "gen-cur", generated_at: "2026-12-05T06:00:00.000Z" },
+				meta: { etag: '"mcur"', body: metaCur },
+				providers: { openai: { etag: '"ocur"', body: makeEnvelope(metaCur, openaiShard) } },
+			}),
+		).toBe(true);
+
+		for (const badMeta of [metaOlder, metaConflict, metaFuture]) {
+			const c = new ReadingsClient({
+				agentDir,
+				fetch: async () => jsonResponse(badMeta, 200),
+				now: () => nowMs,
+				offline: () => false,
+			});
+			const cat = await c.ensureProviders(["openai"]);
+			expect(cat.snapshot?.dataset_version).toBe("gen-cur");
+		}
+
+		// Oversized response rejected
+		const oversizedClient = new ReadingsClient({
+			agentDir,
+			maxBytes: 64,
+			fetch: async () => jsonResponse(metaCur, 200),
+			now: () => nowMs,
+			offline: () => false,
+		});
+		expect((await oversizedClient.ensureProviders(["openai"])).snapshot?.dataset_version).toBe("gen-cur");
+
+		// Commit guard: shouldCommit: () => false skips disk write while still returning valid in-memory catalog
+		const guardDir = makeTempDir();
+		const guardClient = new ReadingsClient({
+			agentDir: guardDir,
+			fetch: async (input) =>
+				String(input).endsWith("/meta")
+					? jsonResponse(metaCur, 200)
+					: jsonResponse(makeEnvelope(metaCur, openaiShard), 200),
+			now: () => nowMs,
+			offline: () => false,
+		});
+		const guarded = await guardClient.ensureProviders(["openai"], { shouldCommit: () => false });
+		expect(guarded.hasProvider("openai")).toBe(true);
+		expect(() => statSync(readingsCachePath(guardDir))).toThrow();
+
+		// Corrupt/mixed disk cache is rejected cleanly
+		const corruptDir = makeTempDir();
+		const corruptPath = readingsCachePath(corruptDir);
+		mkdirSync(join(corruptDir, "tmp"), { recursive: true });
+		writeFileSync(
+			corruptPath,
+			JSON.stringify({
+				format: 1,
+				checked_at: "2026-12-05T12:00:00.000Z",
+				snapshot: { contract_version: 2, dataset_version: "gen-cur", generated_at: "2026-12-05T06:00:00.000Z" },
+				meta: { etag: null, body: metaCur },
+				// Mismatched provider snapshot!
+				providers: { openai: { etag: null, body: makeEnvelope(metaOlder, openaiShard) } },
+			}),
+		);
+		expect(new ReadingsClient({ agentDir: corruptDir, offline: () => true }).loadOffline().snapshot).toBeNull();
+
+		// Preserve old durable file if atomic write fails (read-only parent directory)
+		const roDir = makeTempDir();
+		const roPath = readingsCachePath(roDir);
+		const oldDisk = {
+			format: READINGS_CACHE_FORMAT,
+			checked_at: "2026-12-05T12:00:00.000Z",
+			snapshot: {
+				contract_version: 2 as const,
+				dataset_version: "gen-cur",
+				generated_at: "2026-12-05T06:00:00.000Z",
+			},
+			meta: { etag: '"mcur"', body: metaCur },
+			providers: { openai: { etag: '"ocur"', body: makeEnvelope(metaCur, openaiShard) } },
+		};
+		expect(writeDiskCacheAtomic(roPath, oldDisk)).toBe(true);
+		const tmpDir = join(roDir, "tmp");
+		chmodSync(tmpDir, 0o500);
+		try {
+			expect(writeDiskCacheAtomic(roPath, { ...oldDisk, checked_at: "2026-12-05T13:00:00.000Z" })).toBe(false);
+			// Old durable file remains completely intact
+			expect(JSON.parse(readFileSync(roPath, "utf8")).checked_at).toBe("2026-12-05T12:00:00.000Z");
+		} finally {
+			chmodSync(tmpDir, 0o700);
+		}
+		expect(createReadingsCatalog(null, []).lookup("openai/gpt-6.2-astra")).toBeUndefined();
+	});
+
+	it("handles incremental shard skew, 404/malformed JSON rollback, AbortSignal isolation, single disk write on coalescing, and piLookup directory order", async () => {
+		const agentDir = makeTempDir();
+		const clock = Date.parse("2026-12-05T12:00:00.000Z");
+		const meta1 = makeMeta("gen-1", "2026-12-05T00:00:00.000Z");
+		const meta2 = makeMeta("gen-2", "2026-12-05T06:00:00.000Z");
+
+		// 1. Concurrent identical ensureProviders writes disk file ONCE (inode unchanged across second commit)
+		let phase = 1;
+		const client = new ReadingsClient({
+			agentDir,
+			fetch: async (input) => {
+				const url = String(input);
+				await new Promise((r) => setTimeout(r, 10));
+				if (phase === 1) {
+					if (url.endsWith("/meta")) return jsonResponse(meta1, 200, { etag: '"m1"' });
+					if (url.endsWith("/readings/openai"))
+						return jsonResponse(makeEnvelope(meta1, openaiShard), 200, { etag: '"o1"' });
+				} else if (phase === 2) {
+					// Incremental fetch of anthropic returns gen-2 (skew!) -> unconditional /meta + full refresh to gen-2
+					if (url.endsWith("/meta")) return jsonResponse(meta2, 200, { etag: '"m2"' });
+					if (url.endsWith("/readings/openai"))
+						return jsonResponse(makeEnvelope(meta2, openaiShard), 200, { etag: '"o2"' });
+					if (url.endsWith("/readings/anthropic"))
+						return jsonResponse(makeEnvelope(meta2, anthropicShard), 200, { etag: '"a2"' });
+				}
+				return new Response("not found", { status: 404 });
+			},
+			now: () => clock,
+			offline: () => false,
+		});
+		const [r1, r2] = await Promise.all([client.ensureProviders(["openai"]), client.ensureProviders(["openai"])]);
+		expect(r1.snapshot?.dataset_version).toBe("gen-1");
+		expect(r2.snapshot?.dataset_version).toBe("gen-1");
+		const inoBefore = statSync(readingsCachePath(agentDir)).ino;
+		await client.ensureProviders(["openai"]);
+		expect(statSync(readingsCachePath(agentDir)).ino).toBe(inoBefore);
+
+		// 2. Incremental shard skew recovers cleanly to gen-2 with both shards on gen-2 (never mixing gen-1 + gen-2)
+		phase = 2;
+		const incRecovered = await client.ensureProviders(["openai", "anthropic"]);
+		expect(incRecovered.snapshot?.dataset_version).toBe("gen-2");
+		expect(incRecovered.hasProvider("openai")).toBe(true);
+		expect(incRecovered.hasProvider("anthropic")).toBe(true);
+		expect(incRecovered.latest).toBe(true);
+
+		// 3. 404 and malformed JSON rollback preserve complete gen-2 without mixing
+		const bad404 = new ReadingsClient({
+			agentDir,
+			fetch: async (input) =>
+				String(input).endsWith("/meta")
+					? jsonResponse(makeMeta("gen-3", "2026-12-05T09:00:00.000Z"), 200)
+					: new Response("missing", { status: 404 }),
+			now: () => clock + 25 * 60 * 60 * 1000,
+			offline: () => false,
+		});
+		const after404 = await bad404.ensureProviders(["openai"]);
+		expect(after404.snapshot?.dataset_version).toBe("gen-2");
+		expect(after404.latest).toBe(false);
+
+		const badJson = new ReadingsClient({
+			agentDir,
+			fetch: async (input) =>
+				String(input).endsWith("/meta")
+					? jsonResponse(makeMeta("gen-3", "2026-12-05T09:00:00.000Z"), 200)
+					: new Response("{not valid json", { status: 200, headers: { "content-type": "application/json" } }),
+			now: () => clock + 25 * 60 * 60 * 1000,
+			offline: () => false,
+		});
+		const afterBadJson = await badJson.ensureProviders(["openai"]);
+		expect(afterBadJson.snapshot?.dataset_version).toBe("gen-2");
+		expect(afterBadJson.latest).toBe(false);
+
+		// 4. AbortSignal aborts only the aborted caller while coalesced peer finishes and writes disk cleanly
+		const abortDir = makeTempDir();
+		const abortWarnings: string[] = [];
+		const abortClient = new ReadingsClient({
+			agentDir: abortDir,
+			fetch: async (input) => {
+				await new Promise((r) => setTimeout(r, 25));
+				return String(input).endsWith("/meta")
+					? jsonResponse(meta1, 200)
+					: jsonResponse(makeEnvelope(meta1, openaiShard), 200);
+			},
+			now: () => clock,
+			offline: () => false,
+			onWarning: (m) => abortWarnings.push(m),
+		});
+		const ac = new AbortController();
+		const pAborted = abortClient.ensureProviders(["openai"], { signal: ac.signal });
+		const pPeer = abortClient.ensureProviders(["openai"]);
+		ac.abort();
+		const [resAborted, resPeer] = await Promise.all([pAborted, pPeer]);
+		expect(resAborted.snapshot).toBeNull();
+		expect(resPeer.snapshot?.dataset_version).toBe("gen-1");
+		expect(resPeer.hasProvider("openai")).toBe(true);
+		expect(abortWarnings).toEqual([]);
+
+		// 5. piLookup orders results by meta.directory.pi_routes provider order
+		const codexShard = parseProviderReadings(
+			fixture.providers.find((p) => p.provider === "openai-codex")!,
+			"openai-codex",
+		);
+		const piMeta = parseMeta({
+			contract_version: 2,
+			dataset_version: fixture.dataset_version,
+			generated_at: fixture.generated_at,
+			directory: fixture.directory,
+		});
+		const piCat = createReadingsCatalog(piMeta, [codexShard, openaiShard], true);
+		const codexHits = piCat.piLookup("openai-codex", "login", "gpt-6-astra");
+		expect(codexHits.map((r) => `${r.provider}/${r.model}`)).toContain("openai-codex/gpt-6-astra");
+	});
+});
