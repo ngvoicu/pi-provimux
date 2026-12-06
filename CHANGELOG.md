@@ -4,13 +4,14 @@ To update an installed pi-provimux to any version below: `pi update --extension 
 `pi update --extension git:github.com/ngvoicu/pi-provimux` for a Git install), then restart each Pi that is open (quit
 it and start it again; `/reload` is not enough). A bare `pi update` updates Pi itself, not this extension.
 
-## [Unreleased]
+## 105.1.2
 
-**Breaking: requires Provimux `>= 8.1.15-pmx.2` for full metadata and routing.** `pi-provimux` now negotiates gateway
-protocol 3 (`X-Provimux-Protocol: 3`) on `GET /v1/models` and drops legacy `"contract": 2` responses as well as
-`?include=accounts` and `?include=entries` query parameters. Plain CLIProxyAPI, older Provimux releases, and HTTP
-`406` responses (Home mode or unsupported revision) degrade cleanly to unnegotiated model listing with unknown limits
-and prices registered as `0` and `keeperPinSupported: false`.
+**Breaking: requires Provimux `>= 8.1.15-pmx.2` for full metadata and routing, and `pi-cache-keeper >= 0.13.0` when
+installed alongside it (the legacy `model-upstreams:*` bus is replaced by `provimux:bridge:v3`).** `pi-provimux` now
+negotiates gateway protocol 3 (`X-Provimux-Protocol: 3`) on `GET /v1/models` and drops legacy `"contract": 2` responses
+as well as `?include=accounts` and `?include=entries` query parameters. Plain CLIProxyAPI, older Provimux releases,
+and HTTP `406` responses (Home mode or unsupported revision) degrade cleanly to unnegotiated model listing with unknown
+limits and prices registered as `0` and `keeperPinSupported: false`.
 
 - **`providers.dev` `/api/v2/readings/{provider}` client:** replaces legacy `/api/v1/` fetches with `GET /api/v2/meta`
   and per-provider `GET /api/v2/readings/{provider}` shards, cached atomically (`0600`) for 24 hours in
@@ -47,6 +48,8 @@ and prices registered as `0` and `keeperPinSupported: false`.
 - **Virtual-models terminology & condensed docs:** adopts `virtual models` / `provider models` and
   `models.only-virtual-models` (renamed in Provimux `8.1.15-pmx.2`), condenses `README.md`, moves protocol/maintainer
   details to `docs/reference.md`, updates `docs/logins.md` for `provimux:bridge:v3`, and adds `test/terms.test.ts`.
+
+**Update** with `pi update --extension npm:pi-provimux` (and `pi update --extension npm:pi-cache-keeper` to `>= 0.13.0` if installed), then restart Pi.
 
 ## 105.1.1
 

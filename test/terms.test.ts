@@ -112,15 +112,15 @@ describe("terminology and legacy-surface guard", () => {
 		expect(violations).toEqual([]);
 	});
 
-	it("keeps CHANGELOG.md [Unreleased] aligned on 8.1.15-pmx.2 without draft rename version", () => {
+	it("keeps CHANGELOG.md 105.1.2 aligned on 8.1.15-pmx.2 without draft rename version", () => {
 		const changelog = readFileSync(join(ROOT, "CHANGELOG.md"), "utf8");
-		const start = changelog.indexOf("## [Unreleased]");
+		const start = changelog.indexOf("## 105.1.2\n");
 		expect(start).toBeGreaterThanOrEqual(0);
 		const nextHeading = changelog.indexOf("\n## ", start + 1);
-		const unreleased = nextHeading === -1 ? changelog.slice(start) : changelog.slice(start, nextHeading);
-		expect(unreleased).toContain("8.1.15-pmx.2");
-		expect(unreleased).toContain("models.only-virtual-models");
-		expect(unreleased).not.toMatch(/8\.1\.8-pmx\.5/);
-		expect(unreleased).not.toMatch(/only[- ]my[- ]names/i);
+		const section = nextHeading === -1 ? changelog.slice(start) : changelog.slice(start, nextHeading);
+		expect(section).toContain("8.1.15-pmx.2");
+		expect(section).toContain("models.only-virtual-models");
+		expect(section).not.toMatch(/8\.1\.8-pmx\.5/);
+		expect(section).not.toMatch(/only[- ]my[- ]names/i);
 	});
 });

@@ -10,8 +10,8 @@ your configured virtual models instead of every provider model exposed by your a
 
 With Provimux `>= 8.1.15-pmx.2`, model names show which accounts serve them (`Anthropic api, fallback OpenRouter api`),
 the footer shows which route answered (`answered: OpenRouter api`), model metadata and prices come from
-[providers.dev](https://providers.dev) API v2, and [pi-cache-keeper](https://github.com/ngvoicu/pi-cache-keeper) shares
-the same live catalog and post-completion turn outcomes over `provimux:bridge:v3`. With plain CLIProxyAPI (or older
+[providers.dev](https://providers.dev) API v2, and [pi-cache-keeper](https://github.com/ngvoicu/pi-cache-keeper) `>= 0.13.0`
+shares the same live catalog and post-completion turn outcomes over `provimux:bridge:v3`. With plain CLIProxyAPI (or older
 Provimux), the extension falls back to unnegotiated model listing: limits and prices register as `0` (unknown),
 Provimux-only footers stay quiet, and `/provimux-route` is unavailable on plain CLIProxyAPI.
 
@@ -20,6 +20,7 @@ Provimux-only footers stay quiet, and `/provimux-route` is unavailable on plain 
 - **Pi** `>= 1.8.0` (`@earendil-works/pi-ai`, `@earendil-works/pi-coding-agent`)
 - **Node.js** `>= 22.19.0`
 - **Provimux** `>= 8.1.15-pmx.2` (supports `X-Provimux-Protocol: 3`), or plain CLIProxyAPI with a client key for Pi
+- **Optional — cache keeper:** [pi-cache-keeper](https://github.com/ngvoicu/pi-cache-keeper) `>= 0.13.0` (paired on `provimux:bridge:v3`)
 
 ## Install & update
 
