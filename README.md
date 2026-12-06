@@ -97,7 +97,9 @@ Notes:
 - **Load-at-start pinning:** models, routes, and gateway credentials load **once per Pi process** (`/new`, `/resume`,
   `/fork`, and `/reload` reuse that registration). When a matching `provimux-models.json` exists, startup waits up to
   3 seconds for the live list before serving the cache; a late response saves to disk for the next start, can fill in
-  entirely missing accounts or readings once, and notifies you what changed (`Restart Pi to use them`).
+  entirely missing accounts or readings once, and notifies you what changed (`Restart Pi to use them`). On a slow start
+  (`> 3 s`) that falls back to a saved list with routes, Protocol 3 and turn attribution recover once that late read
+  completes, while `pi-cache-keeper` warming stays paused until Pi restarts.
 
 ```text
 # Example /provimux-route output on a fallback route
@@ -248,9 +250,9 @@ const services = await createAgentSessionServices({
 Each instance isolates its canonical startup record, `ReadingsClient`, `PauseController`, `provimux:bridge:v3` scope,
 and authenticated Codex WebSocket sockets (import from `./extensions/index.ts` when loading from a local checkout).
 Because `pi-provimux` ships TypeScript source under `extensions/`, Node SDK hosts importing `createProvimuxExtension`
-directly need a TypeScript-capable loader (`jiti`, `tsx`, or Bun; plain `node` rejects `.ts` inside `node_modules` and
-parameter properties). If you pair `pi-cache-keeper` on a shared `EventBus`, pass the same `(agentDir, instanceScope)`
-to both extensions. Standard CLI usage continues to load `export default`.
+directly need a TypeScript-capable loader such as `jiti` or `tsx`, or a runtime like Bun (plain `node` rejects `.ts`
+inside `node_modules` and parameter properties). If you pair `pi-cache-keeper` on a shared `EventBus`, pass the same
+`(agentDir, instanceScope)` to both extensions. Standard CLI usage continues to load `export default`.
 
 ## Troubleshooting
 

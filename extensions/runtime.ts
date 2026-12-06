@@ -192,6 +192,7 @@ export function registerNativeApiWrap(options: {
 	const runtime = getRuntime();
 	const implementation = options.getApiProvider(options.api) as ApiImplementation | undefined;
 	let wrap = runtime.apiWraps.get(options.api);
+	let carriedInstances: ApiWrap["instances"] | undefined;
 	if (
 		implementation &&
 		wrap &&
@@ -199,12 +200,15 @@ export function registerNativeApiWrap(options: {
 			implementation.stream !== wrap.wrappers.stream ||
 			implementation.streamSimple !== wrap.wrappers.streamSimple)
 	) {
+		carriedInstances = new Map(wrap.instances);
+		wrap.instances.clear();
+		unwrapApi(wrap);
 		wrap = undefined;
 		runtime.apiWraps.delete(options.api);
 	}
 	if (implementation && !wrap) {
 		const originals = { stream: implementation.stream, streamSimple: implementation.streamSimple };
-		const instances: ApiWrap["instances"] = new Map();
+		const instances: ApiWrap["instances"] = carriedInstances ?? new Map();
 		const make =
 			(original: ApiImplementation[ApiMethod]): ApiImplementation[ApiMethod] =>
 			(model, context, callOptions) => {
@@ -242,11 +246,14 @@ export function registerNativeApiWrap(options: {
 	return () => {
 		if (released || !wrap) return;
 		released = true;
-		wrap.instances.delete(options.instanceId);
-		if (wrap.instances.size === 0) {
-			unwrapApi(wrap);
-			if (runtime.apiWraps.get(options.api) === wrap) runtime.apiWraps.delete(options.api);
+		const active = runtime.apiWraps.get(options.api);
+		active?.instances.delete(options.instanceId);
+		if (active !== wrap) wrap.instances.delete(options.instanceId);
+		if (active && active.instances.size === 0) {
+			unwrapApi(active);
+			runtime.apiWraps.delete(options.api);
 		}
+		if (active !== wrap && wrap.instances.size === 0) unwrapApi(wrap);
 	};
 }
 

@@ -1225,3 +1225,176 @@ describe("rebindPending gating, unattributed_ordinary invalidation, and Keeper f
 		}
 	});
 });
+
+describe("registerNativeApiWrap sibling preservation across provider reset", () => {
+	function makeTestBinding(agentDir: string, instanceId: string): ModelBinding {
+		return {
+			agentDir,
+			instanceId,
+			providerId: PROVIDER_ID,
+			getConnection: () => ({ baseUrlInput: "http://127.0.0.1:19400", apiKey: `key-${instanceId}` }),
+			protocol3Enabled: () => true,
+			isKeeperFetch: () => undefined,
+			keeperMessagesUrl: () => undefined,
+			transport: {
+				providerId: PROVIDER_ID,
+				isProtocol3: () => true,
+				getApiKey: () => `key-${instanceId}`,
+				getKeeperFetchMode: () => undefined,
+			},
+		};
+	}
+
+	it.each([
+		"anthropic-messages",
+		"openai-responses",
+	] as const)("preserves living sibling wrapper on %s after resetApiProviders swap and unwraps cleanly on disposal", (api) => {
+		const calls: string[] = [];
+		const makeImpl = (label: string) => {
+			const stream = vi.fn(() => `${label}:stream`);
+			const streamSimple = vi.fn(() => `${label}:streamSimple`);
+			return { impl: { stream, streamSimple }, origStream: stream, origStreamSimple: streamSimple };
+		};
+		const first = makeImpl("impl1");
+		const second = makeImpl("impl2");
+		let currentImpl = first.impl;
+		const getProvider = (requested: string) => (requested === api ? currentImpl : undefined);
+
+		const bindingA1 = makeTestBinding("/virtual/dirA", "inst-a-1");
+		const bindingA2 = makeTestBinding("/virtual/dirA", "inst-a-2");
+		const bindingB = makeTestBinding("/virtual/dirB", "inst-b");
+
+		const makeWrap = (tag: string) => (orig: any, b: ModelBinding) => (m: any, c: any, o?: any) => {
+			calls.push(`${tag}:${b.instanceId}`);
+			return orig(m, c, o);
+		};
+
+		const releaseA1 = registerNativeApiWrap({
+			api,
+			getApiProvider: getProvider,
+			instanceId: bindingA1.instanceId,
+			agentDir: bindingA1.agentDir,
+			binding: bindingA1,
+			wrapStream: makeWrap("wrapA1"),
+		});
+		const releaseB = registerNativeApiWrap({
+			api,
+			getApiProvider: getProvider,
+			instanceId: bindingB.instanceId,
+			agentDir: bindingB.agentDir,
+			binding: bindingB,
+			wrapStream: makeWrap("wrapB"),
+		});
+		let releaseA2: (() => void) | undefined;
+		try {
+			// Simulate dirA session.reload(): dispose inst-a-1, resetApiProviders() swaps object, register inst-a-2.
+			releaseA1();
+			currentImpl = second.impl;
+			releaseA2 = registerNativeApiWrap({
+				api,
+				getApiProvider: getProvider,
+				instanceId: bindingA2.instanceId,
+				agentDir: bindingA2.agentDir,
+				binding: bindingA2,
+				wrapStream: makeWrap("wrapA2"),
+			});
+
+			// Old implementation was unwrapped; new implementation is wrapped without reverting its originals.
+			expect(first.impl.stream).toBe(first.origStream);
+			expect(first.impl.streamSimple).toBe(first.origStreamSimple);
+			expect(second.impl.stream).not.toBe(second.origStream);
+			expect(second.impl.streamSimple).not.toBe(second.origStreamSimple);
+
+			const modelB = attachModelBinding({ provider: PROVIDER_ID, id: "m-b", api }, bindingB);
+			const modelA2 = attachModelBinding({ provider: PROVIDER_ID, id: "m-a", api }, bindingA2);
+			expect((second.impl.stream as any)(modelB, {})).toBe("impl2:stream");
+			expect((second.impl.streamSimple as any)(modelB, {})).toBe("impl2:streamSimple");
+			expect((second.impl.stream as any)(modelA2, {})).toBe("impl2:stream");
+			expect((second.impl.streamSimple as any)(modelA2, {})).toBe("impl2:streamSimple");
+			expect(calls).toEqual(["wrapB:inst-b", "wrapB:inst-b", "wrapA2:inst-a-2", "wrapA2:inst-a-2"]);
+
+			// Dispose migrated dirB first: removed from active wrap while dirA stays wrapped.
+			calls.length = 0;
+			releaseB();
+			expect(getRuntime().apiWraps.get(api)?.instances.size).toBe(1);
+			expect((second.impl.stream as any)(modelB, {})).toBe("impl2:stream");
+			expect((second.impl.stream as any)(modelA2, {})).toBe("impl2:stream");
+			expect(calls).toEqual(["wrapA2:inst-a-2"]);
+
+			// Dispose dirA: active wrap empties, new implementation originals restored, apiWraps empty.
+			releaseA2();
+			expect(getRuntime().apiWraps.size).toBe(0);
+			expect(second.impl.stream).toBe(second.origStream);
+			expect(second.impl.streamSimple).toBe(second.origStreamSimple);
+		} finally {
+			releaseA1();
+			releaseB();
+			releaseA2?.();
+			getRuntime().apiWraps.delete(api);
+		}
+	});
+
+	it("preserves an external outer stream wrapper without double-wrapping migrated siblings and supports reverse disposal", () => {
+		const api = "anthropic-messages";
+		const calls: string[] = [];
+		const origStream = vi.fn(() => "orig:stream");
+		const origStreamSimple = vi.fn(() => "orig:streamSimple");
+		const impl: { stream: (...args: any[]) => unknown; streamSimple: (...args: any[]) => unknown } = {
+			stream: origStream,
+			streamSimple: origStreamSimple,
+		};
+		const getProvider = (requested: string) => (requested === api ? impl : undefined);
+
+		const bindingB = makeTestBinding("/virtual/dirB", "inst-b");
+		const bindingA = makeTestBinding("/virtual/dirA", "inst-a");
+		const makeWrap = (tag: string) => (orig: any, b: ModelBinding) => (m: any, c: any, o?: any) => {
+			calls.push(`${tag}:${b.instanceId}`);
+			return orig(m, c, o);
+		};
+
+		const releaseB = registerNativeApiWrap({
+			api,
+			getApiProvider: getProvider,
+			instanceId: bindingB.instanceId,
+			agentDir: bindingB.agentDir,
+			binding: bindingB,
+			wrapStream: makeWrap("wrapB"),
+		});
+		const innerStream = impl.stream;
+		const outerStream = vi.fn((...args: any[]) => {
+			calls.push("outer");
+			return innerStream(...args);
+		});
+		impl.stream = outerStream;
+
+		const releaseA = registerNativeApiWrap({
+			api,
+			getApiProvider: getProvider,
+			instanceId: bindingA.instanceId,
+			agentDir: bindingA.agentDir,
+			binding: bindingA,
+			wrapStream: makeWrap("wrapA"),
+		});
+		try {
+			const modelB = attachModelBinding({ provider: PROVIDER_ID, id: "m-b", api }, bindingB);
+			expect(impl.stream(modelB, {})).toBe("orig:stream");
+			expect(impl.streamSimple(modelB, {})).toBe("orig:streamSimple");
+			expect(calls).toEqual(["wrapB:inst-b", "outer", "wrapB:inst-b"]);
+
+			// Reverse disposal: dispose dirA first, confirm migrated dirB remains active, then dispose dirB.
+			calls.length = 0;
+			releaseA();
+			expect(impl.stream(modelB, {})).toBe("orig:stream");
+			expect(calls).toEqual(["wrapB:inst-b", "outer"]);
+
+			releaseB();
+			expect(getRuntime().apiWraps.size).toBe(0);
+			expect(impl.stream).toBe(outerStream);
+			expect(impl.streamSimple).toBe(origStreamSimple);
+		} finally {
+			releaseA();
+			releaseB();
+			getRuntime().apiWraps.delete(api);
+		}
+	});
+});
