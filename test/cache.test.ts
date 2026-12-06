@@ -22,7 +22,8 @@ import {
 	saveModelsCache,
 	VALUES_SOURCE,
 } from "../extensions/lib.ts";
-import { exampleDataset, providersDevAnswer, withEntry, withServiceTiers } from "./providers-dev-fixture.ts";
+import { exampleDataset, providersDevAnswer, readingOf, withEntry, withServiceTiers } from "./providers-dev-fixture.ts";
+import { hasProtocol3Header, served } from "./provimux-fixture.ts";
 
 const PROVIMUX_ENV_NAMES = [
 	"PROVIMUX_API_KEY",
@@ -97,11 +98,15 @@ function writeConfig(
 const named = (entry: string) => [{ provider: "claude", kind: "apikey", answered: [{ entry, on: "2026-12-01" }] }];
 
 /**
- * Requests beside the model catalog: providers.dev's answers and the list of accounts that serve each model
- * (`include=entries`, Provimux's contract 2).
+ * Requests beside the model catalog: providers.dev's answers and the Protocol-3 list of accounts that serve each model.
  */
-function isSideRequest(input: unknown): boolean {
-	return /providers\.dev|include=entries/.test(String(input));
+function isSideRequest(input: unknown, init?: { headers?: unknown }): boolean {
+	const url = String(input);
+	return (
+		/providers\.dev/.test(url) ||
+		hasProtocol3Header(init?.headers) ||
+		(url.endsWith("/v1/models") && !url.includes("client_version"))
+	);
 }
 
 async function waitForAsyncRefresh(): Promise<void> {
@@ -579,16 +584,19 @@ describe("provider startup cache behavior", () => {
 			];
 			const entry = "acme/acme-small";
 			const dataset = withServiceTiers(exampleDataset(), entry);
-			dataset.summaries.find((one) => one.ref === entry)!.safe.input_window.value = null;
-			const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+			(
+				readingOf(dataset, entry) as unknown as { limits: { input_window: number | null; context: number | null } }
+			).limits.input_window = null;
+			const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
 				const url = String(input);
-				const answer = providersDevAnswer(dataset, url);
+				const answer = providersDevAnswer(dataset, url, undefined, 200, init);
 				if (answer) return answer;
 				if (url.includes("client_version")) return Response.json({ models });
-				return Response.json({
-					contract: 2,
-					data: models.map(({ slug: id }) => ({ id, accounts: named(entry) })),
-				});
+				return Response.json(
+					served({
+						data: models.map(({ slug: id }) => ({ id, accounts: named(entry) })),
+					}),
+				);
 			});
 			const { pi, emit } = createPiMock();
 			try {
@@ -621,9 +629,9 @@ describe("provider startup cache behavior", () => {
 			writeConfig(agentDir, { baseUrl: "http://127.0.0.1:8317", apiKey: "key", claudeMessages: true });
 			// providers.dev gives claude-haiku-4-5's output limit: the Messages format can send it.
 			const data = withEntry(exampleDataset(), "anthropic/claude-haiku-4-5");
-			const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+			const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
 				const url = String(input);
-				const answer = providersDevAnswer(data, url);
+				const answer = providersDevAnswer(data, url, undefined, 200, init);
 				if (answer) return answer;
 				if (url.includes("client_version")) {
 					return new Response(
@@ -632,13 +640,18 @@ describe("provider startup cache behavior", () => {
 					);
 				}
 				return new Response(
-					JSON.stringify({
-						contract: 2,
-						data: [
-							{ id: "claude-haiku-4-5", owned_by: "anthropic", accounts: named("anthropic/claude-haiku-4-5") },
-							{ id: "gpt-remote", owned_by: "openai" },
-						],
-					}),
+					JSON.stringify(
+						served({
+							data: [
+								{
+									id: "claude-haiku-4-5",
+									owned_by: "anthropic",
+									accounts: named("anthropic/claude-haiku-4-5"),
+								},
+								{ id: "gpt-remote", owned_by: "openai" },
+							],
+						}),
+					),
 					{ status: 200 },
 				);
 			});
@@ -663,9 +676,9 @@ describe("provider startup cache behavior", () => {
 			writeConfig(agentDir, { baseUrl: "http://127.0.0.1:8317", apiKey: "key" });
 			const data = withEntry(withEntry(exampleDataset(), "openai/gpt-6.1-sol"), "openai/gpt-6.2-sol");
 			const answered = (entry: string) => [{ entry, on: "2026-12-01" }];
-			const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+			const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
 				const url = String(input);
-				const answer = providersDevAnswer(data, url);
+				const answer = providersDevAnswer(data, url, undefined, 200, init);
 				if (answer) return answer;
 				if (url.includes("client_version")) {
 					return new Response(
@@ -674,21 +687,22 @@ describe("provider startup cache behavior", () => {
 					);
 				}
 				return new Response(
-					JSON.stringify({
-						contract: 2,
-						data: [
-							{
-								id: "gpt-6.1-sol",
-								owned_by: "openai",
-								accounts: [{ provider: "codex", kind: "apikey", answered: answered("openai/gpt-6.1-sol") }],
-							},
-							{
-								id: "gpt-6.2-sol",
-								owned_by: "openai",
-								accounts: [{ provider: "codex", kind: "oauth", answered: answered("openai/gpt-6.2-sol") }],
-							},
-						],
-					}),
+					JSON.stringify(
+						served({
+							data: [
+								{
+									id: "gpt-6.1-sol",
+									owned_by: "openai",
+									accounts: [{ provider: "codex", kind: "apikey", answered: answered("openai/gpt-6.1-sol") }],
+								},
+								{
+									id: "gpt-6.2-sol",
+									owned_by: "openai",
+									accounts: [{ provider: "codex", kind: "oauth", answered: answered("openai/gpt-6.2-sol") }],
+								},
+							],
+						}),
+					),
 					{ status: 200 },
 				);
 			});
@@ -722,11 +736,12 @@ describe("provider startup cache behavior", () => {
 			// claude-haiku-4-5's entry gives 64,000 (acme/acme-large's values); claude-opus-4-5's none, whatever the
 			// gateway reports.
 			const data = withEntry(withEntry(exampleDataset(), "anthropic/claude-haiku-4-5"), "anthropic/claude-opus-4-5");
-			data.summaries.find((one) => one.ref === "anthropic/claude-opus-4-5")!.safe.max_output.value = null;
-			for (const row of data.listings.find((one) => one.provider === "anthropic")!.models) row.max_output = null;
-			const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+			(
+				readingOf(data, "anthropic/claude-opus-4-5") as unknown as { limits: { max_output: number | null } }
+			).limits.max_output = null;
+			const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
 				const url = String(input);
-				const answer = providersDevAnswer(data, url);
+				const answer = providersDevAnswer(data, url, undefined, 200, init);
 				if (answer) return answer;
 				if (url.includes("client_version")) {
 					return new Response(
@@ -741,14 +756,19 @@ describe("provider startup cache behavior", () => {
 					);
 				}
 				return new Response(
-					JSON.stringify({
-						contract: 2,
-						data: [
-							{ id: "claude-haiku-4-5", owned_by: "anthropic", accounts: named("anthropic/claude-haiku-4-5") },
-							{ id: "claude-opus-4-5", owned_by: "anthropic", accounts: named("anthropic/claude-opus-4-5") },
-							{ id: "gpt-remote", owned_by: "openai" },
-						],
-					}),
+					JSON.stringify(
+						served({
+							data: [
+								{
+									id: "claude-haiku-4-5",
+									owned_by: "anthropic",
+									accounts: named("anthropic/claude-haiku-4-5"),
+								},
+								{ id: "claude-opus-4-5", owned_by: "anthropic", accounts: named("anthropic/claude-opus-4-5") },
+								{ id: "gpt-remote", owned_by: "openai" },
+							],
+						}),
+					),
 					{ status: 200 },
 				);
 			});
@@ -1309,15 +1329,16 @@ describe("what providers.dev does not publish of the effort: in /provimux-refres
 			writeConfig(agentDir, { baseUrl: "http://127.0.0.1:8317", apiKey: "key" });
 			// acme/acme-large's values, with levels; its summary states no effort (null), so neither is known.
 			const data = withEntry(exampleDataset(), "openai/gpt-reasoner");
-			const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+			const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
 				const url = String(input);
-				const answer = providersDevAnswer(data, url);
+				const answer = providersDevAnswer(data, url, undefined, 200, init);
 				if (answer) return answer;
 				if (url.includes("client_version")) return Response.json({ models: [createCodexModel("gpt-reasoner")] });
-				return Response.json({
-					contract: 2,
-					data: [{ id: "gpt-reasoner", accounts: named("openai/gpt-reasoner") }],
-				});
+				return Response.json(
+					served({
+						data: [{ id: "gpt-reasoner", accounts: named("openai/gpt-reasoner") }],
+					}),
+				);
 			});
 			const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
 			const error = vi.spyOn(console, "error").mockImplementation(() => {});
@@ -1352,17 +1373,23 @@ describe("what providers.dev does not publish of the effort: in /provimux-refres
 		await withTempAgentDir(async (agentDir) => {
 			writeConfig(agentDir, { baseUrl: "http://127.0.0.1:8317", apiKey: "key" });
 			const data = withEntry(exampleDataset(), "openai/gpt-reasoner");
-			const summary = data.summaries.find((one) => one.ref === "openai/gpt-reasoner") as Record<string, unknown>;
-			summary.effort = { updates: true, default: "medium", default_from: null, apis: [] };
-			const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+			const rd = readingOf(data, "openai/gpt-reasoner") as unknown as {
+				apis: Record<string, { effort_updates: boolean | null; effort_default: string | null }>;
+			};
+			for (const spec of Object.values(rd.apis)) {
+				spec.effort_updates = true;
+				spec.effort_default = "medium";
+			}
+			const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
 				const url = String(input);
-				const answer = providersDevAnswer(data, url);
+				const answer = providersDevAnswer(data, url, undefined, 200, init);
 				if (answer) return answer;
 				if (url.includes("client_version")) return Response.json({ models: [createCodexModel("gpt-reasoner")] });
-				return Response.json({
-					contract: 2,
-					data: [{ id: "gpt-reasoner", accounts: named("openai/gpt-reasoner") }],
-				});
+				return Response.json(
+					served({
+						data: [{ id: "gpt-reasoner", accounts: named("openai/gpt-reasoner") }],
+					}),
+				);
 			});
 			const { pi, commands } = createPiMock();
 			try {

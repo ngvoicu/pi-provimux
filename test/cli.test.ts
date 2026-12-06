@@ -31,7 +31,8 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { PROVIMUX_CODEX_API } from "../extensions/codex-stream.ts";
-import { DATA_CACHE_SCHEMA, dataCachePath, listingUrl, providerUrl } from "../extensions/providers-dev.ts";
+import { READINGS_CACHE_FORMAT, readingsCachePath } from "../extensions/readings/index.ts";
+import { marker, provimuxList } from "./provimux-fixture.ts";
 import { FellBack as FELL_BACK } from "./session-route-contract.ts";
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
@@ -233,25 +234,22 @@ function modelsBody(url: URL) {
 		};
 	if (plainList)
 		return { object: "list", data: models.map((m) => ({ id: m.slug, object: "model", owned_by: m.owner })) };
-	// Provimux's contract 2 (include=entries).
-	return {
-		object: "list",
-		contract: 2,
-		data: models.map((m) => ({
+	// Provimux Protocol 3 (X-Provimux-Protocol: 3).
+	return provimuxList(
+		models.map((m) => ({
 			id: m.slug,
-			object: "model",
 			owned_by: m.owner,
 			accounts: [
 				{
 					...(m.provider
-						? { provider: m.provider, kind: "oauth", priority: 0 }
-						: { provider: "openai-compatibility", kind: "apikey", host: m.host, priority: 0 }),
-					// The providers.dev entry its answers named: the model's values are read for it.
-					answered: [{ entry: `fixture/${m.slug}`, on: "2026-12-01" }],
+						? { provider: m.provider, kind: "oauth" as const, priority: 0 }
+						: { provider: "openai-compatibility", kind: "apikey" as const, host: m.host ?? null, priority: 0 }),
+					account: marker(`cli-fixture/${m.slug}`),
+					answered: [`fixture/${m.slug}`],
 				},
 			],
 		})),
-	};
+	);
 }
 
 function frames(id: string, claude: boolean, model: string) {
@@ -354,7 +352,7 @@ async function serve(req: IncomingMessage, res: ServerResponse) {
 	const url = new URL(req.url ?? "/", "http://fixture");
 	if (url.pathname === "/v1/models") {
 		listReads.push(url.search);
-		if (url.searchParams.get("include") === "entries") return answerAccounts(req, res, url);
+		if (req.headers["x-provimux-protocol"] === "3") return answerAccounts(req, res, url);
 		res.writeHead(200, { "content-type": "application/json" });
 		res.end(JSON.stringify(modelsBody(url)));
 		return;
@@ -566,58 +564,78 @@ interface Run {
  * 1.28.0), with no default effort published.
  */
 function writeProvidersDev(dir = agentDir): void {
-	const summary = (m: FixtureModel) => ({
-		ref: `fixture/${m.slug}`,
-		provider: "fixture",
-		model: m.slug,
-		access: "api",
-		price_from: null,
-		pricing: { billing: "unknown" },
-		price_at_publication: { rates: [], next_change: null },
-		safe: {
-			input_window: { value: 160_000 },
-			max_output: { value: 2000 },
-			cache_short: { value: null },
-			cache_long: { value: null },
-			price: { source: null, sources: [] },
-		},
-		cache_lifetime: { lifetimes: [] },
-		request_controls: { items: [] },
-		pi: null,
-		effort: { updates: m.effortUpdates ? true : null, default: null, default_from: null, apis: [] },
+	const emptyCache = { supported: null, min_tokens: null, max_breakpoints: null, targets: null };
+	const readings = models.map((m, position) => {
+		const apiSpec = {
+			effort_levels: m.levels,
+			effort_default: null,
+			effort_updates: m.effortUpdates ? true : null,
+			cache: { implicit: emptyCache, explicit: emptyCache },
+		};
+		return {
+			provider: "fixture",
+			model: m.slug,
+			name: m.slug,
+			canonical_id: null,
+			entry: true,
+			access: "api",
+			recommended_api: "responses",
+			apis: { responses: apiSpec, messages: apiSpec },
+			modalities: { input: ["text"], output: ["text"] },
+			limits: { context: 160_000, input_cap: null, input_window: 160_000, max_output: 2000 },
+			limit_notes: {
+				input_window: { source: "providers.dev", date: "2026-12-01", at_least: false, reason: null },
+				max_output: { source: "providers.dev", date: "2026-12-01", at_least: false, reason: null },
+			},
+			pricing: {
+				stamp: { source: "providers.dev", date: "2026-12-01" },
+				billing: [{ when: {}, value: "per_use" }],
+				reference: null,
+				rates: { text: [], other: [], withheld: [] },
+				conditions: [],
+			},
+			cache: { support: "unknown", short_profile: null, long_profile: null, profiles: {}, regimes: [] },
+			controls: {
+				"cache.retention": { support: "unknown", default: [], options: null },
+				service_tier: { support: "unknown", default: [], options: null },
+			},
+			offers: [
+				{
+					id: m.slug,
+					position,
+					name: m.slug,
+					aliases: [],
+					variants: [],
+					entry: { provider: "fixture", model: m.slug },
+					input_modalities: ["text"],
+					output_modalities: ["text"],
+					reasoning: { supported: m.levels.length > 0, levels: m.levels },
+				},
+			],
+			pi: [],
+		};
 	});
-	const listing = {
-		provider: "fixture",
-		models: models.map((m) => ({
-			id: m.slug,
-			entry: { provider: "fixture", model: m.slug },
-			context_window: null,
-			max_input: null,
-			max_output: null,
-			input_modalities: ["text"],
-			reasoning: { supported: m.levels.length > 0, levels: m.levels },
-		})),
-	};
 	mkdirSync(join(dir, "tmp"), { recursive: true });
-	const fetchedAt = Date.now();
-	const meta = { dataset_version: "fixture", generated_at: "2026-12-01T00:00:00.000Z" };
-	const held = (data: unknown) => ({ fetchedAt, data, dataset: meta.dataset_version, generatedAt: meta.generated_at });
+	const snapshot = { contract_version: 2, dataset_version: "fixture", generated_at: "2026-12-01T00:00:00.000Z" };
 	writeFileSync(
-		dataCachePath(dir),
+		readingsCachePath(dir),
 		JSON.stringify({
-			schema: DATA_CACHE_SCHEMA,
-			meta: held(meta),
-			metas: { fixture: meta },
-			previous: {},
-			answers: {
-				// The provider in full: its summaries, each with effort.updates true where the fixture says so (published),
-				// else null (unknown), and its entries in full, which carry nothing read.
-				[providerUrl("fixture")]: held({
-					provider: { id: "fixture" },
-					entries: models.map(summary),
-					models: Object.fromEntries(models.map((m) => [m.slug, { id: m.slug, capabilities: {} }])),
-				}),
-				[listingUrl("fixture")]: held(listing),
+			format: READINGS_CACHE_FORMAT,
+			checked_at: new Date().toISOString(),
+			snapshot,
+			meta: { etag: null, body: { ...snapshot, directory: { providers: ["fixture"], pi_routes: [] } } },
+			providers: {
+				fixture: {
+					etag: null,
+					body: {
+						meta: snapshot,
+						data: {
+							provider: "fixture",
+							listing: { basis: "live_api", listed_at: "2026-12-01" },
+							readings,
+						},
+					},
+				},
 			},
 		}),
 	);

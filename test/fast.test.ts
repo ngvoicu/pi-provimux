@@ -19,7 +19,7 @@ import { FastFooterController, formatFastModelStatus, showUnknownWindow } from "
 import { loadMappedModels } from "../extensions/lib.ts";
 import { PauseController } from "../extensions/pause.ts";
 import { exampleDataset, providersDevAnswer, withEntry, withServiceTiers } from "./providers-dev-fixture.ts";
-import { served } from "./provimux-fixture.ts";
+import { hasProtocol3Header, served } from "./provimux-fixture.ts";
 
 const model = {
 	id: "gpt-5.4",
@@ -362,10 +362,10 @@ describe("Fast catalog mapping", () => {
 		// gateway lists a tier for it; the other two name no entry.
 		const data = withEntry(withServiceTiers(exampleDataset(), "openai/gpt-5.4"), "openai/gpt-5.5");
 		const named = (entry: string) => [{ provider: "codex", kind: "oauth", answered: [{ entry, on: "2026-12-01" }] }];
-		const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
-			const answer = providersDevAnswer(data, String(input));
+		const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+			const answer = providersDevAnswer(data, String(input), undefined, 200, init);
 			if (answer) return answer;
-			if (String(input).endsWith("include=entries")) {
+			if (hasProtocol3Header(init?.headers)) {
 				return Response.json(
 					served({
 						data: [
@@ -413,10 +413,10 @@ describe("Fast catalog mapping", () => {
 describe("Fast pricing mapping", () => {
 	it("uses providers.dev's price, and the price it publishes for each tier in Fast and Ultra Fast mode", async () => {
 		const data = withServiceTiers(exampleDataset(), "openai/gpt-5.6-sol");
-		const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
-			const answer = providersDevAnswer(data, String(input));
+		const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+			const answer = providersDevAnswer(data, String(input), undefined, 200, init);
 			if (answer) return answer;
-			if (String(input).endsWith("include=entries")) {
+			if (hasProtocol3Header(init?.headers)) {
 				const answered = [{ entry: "openai/gpt-5.6-sol", on: "2026-12-01" }];
 				return Response.json(
 					served({ data: [{ id: "gpt-5.6-sol", accounts: [{ provider: "codex", kind: "oauth", answered }] }] }),

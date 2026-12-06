@@ -1,22 +1,14 @@
 /**
- * What answered, over the wire: pi's own transports (Claude Messages over SSE; the Codex format over SSE and over the
- * WebSocket, through this package's patched module) against a fixture proxy, with the announcer's handlers wired the
- * way pi wires them (`onResponse` → `after_provider_response`, `onProviderStreamEvent` → `provider_stream_event`),
- * each request with its own callbacks over those, as the provider's stream gives them.
+ * Protocol 3 over the real wire: Pi's own transports (Claude Messages SSE, Codex SSE, Codex WebSocket) wrapped with
+ * `wrapStreamWithProtocol3` against a local fixture HTTP/WS server.
  *
- * Three kinds of answer:
- * - named: Provimux names the credential and the providers.dev entry (`X-CPA-AUTH-*` and `X-Provimux-Entry` headers;
- *   `cpa_auth_*` and `provimux_entry` on the WebSocket's response.created);
- * - named nobody: Provimux withdrew the name (plugin code took part in the bytes), so they are absent;
- * - plain CLIProxyAPI, which never sends them.
- * The last two look the same on the wire. The extension tells them apart by the proxy: Provimux lists its credentials,
- * so its unnamed answer is reported as `upstreams: []`; plain CLIProxyAPI's is not reported.
- *
- * The Codex format's SSE body carries an inner gateway's `cpa_auth_*` fields on its response.created, named or not:
- * Provimux passes them through on SSE, and only its headers count there.
- *
- * pi's context names the session's selection, here a virtual model of another provider: the model reported is the
- * request's.
+ * Verifies:
+ * - `X-Provimux-Protocol: 3` is sent ONLY when protocol 3 is negotiated.
+ * - Correlated `event: provimux.answered_attempt` (SSE) and `{"type":"provimux.answered_attempt","data":...}` (WS)
+ *   are stripped cleanly before Pi's parser sees native frames, and emit post-completion `ENTRY_EVENT` + `ANSWERED_EVENT`
+ *   ONLY AFTER the turn cleanly completes (`answerEnded === true`).
+ * - Unattributed turns on a protocol-3 gateway emit `ANSWERED_EVENT` with `upstreams: []`.
+ * - Plain non-protocol-3 gateways never send `X-Provimux-Protocol: 3` and emit nothing.
  */
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo, Socket } from "node:net";
@@ -26,43 +18,29 @@ import { normalizeContext } from "@earendil-works/pi-ai/utils/transcript";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { loadProvimuxCodexStreams, PROVIMUX_CODEX_API, type ProvimuxCodexStreams } from "../extensions/codex-stream.ts";
+import { emptyGatewaySources, GatewayState } from "../extensions/gateway.ts";
+import { type TurnOutcomeEvent, wrapStreamWithProtocol3 } from "../extensions/protocol3-transport.ts";
+import type { Ref } from "../extensions/readings/types.ts";
 import {
 	ANSWERED_EVENT,
-	answeredOptions,
-	answeredStream,
 	ENTRY_EVENT,
-	type ModelAccounts,
 	REQUEST_EVENT,
+	routesOfSources,
 	UpstreamsAnnouncer,
 } from "../extensions/upstreams.ts";
+import { answeredAttempt, marker, sseAnsweredFrame, wsAnsweredFrame } from "./provimux-fixture.ts";
 import { acceptWebSocket } from "./websocket-fixture.ts";
 
 type Naming = "named" | "nobody" | "plain";
 
-/** What the fixture proxy says about the answer, per request. */
 let naming: Naming = "named";
-/** Whether the fixture proxy finished the answer it is writing. */
 let answerEnded = true;
-/** Which way each answer went: "sse" or "ws". */
-const served: string[] = [];
-const CLAUDE_ENTRY = "claude-subscription/claude-opus-5-5";
-const CODEX_ENTRY = "openai-codex/gpt-6.1-sol";
-const NAMED_HEADERS = {
-	"X-CPA-AUTH-KIND": "oauth",
-	"X-CPA-AUTH-PROVIDER": "claude",
-	"X-Provimux-Entry": CLAUDE_ENTRY,
-};
-const CODEX_NAMED_HEADERS = {
-	"X-CPA-AUTH-KIND": "oauth",
-	"X-CPA-AUTH-PROVIDER": "codex",
-	"X-Provimux-Entry": CODEX_ENTRY,
-};
-/** What an inner gateway says on its own response.created, passed through in an SSE body. */
-const INNER_GATEWAY = {
-	cpa_auth_kind: "apikey",
-	cpa_auth_provider: "openai-compatible-inner",
-	cpa_auth_host: "inner.test",
-};
+let seq = 0;
+const served: Array<{ way: "sse" | "ws"; protocol3Header: boolean }> = [];
+const CLAUDE_ENTRY = "claude-subscription/claude-opus-5-5" as Ref;
+const CODEX_ENTRY = "openai-codex/gpt-6.1-sol" as Ref;
+const CLAUDE_ACCT = marker("wire-claude");
+const CODEX_ACCT = marker("wire-codex");
 const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 const anthropicFrames = [
@@ -114,13 +92,18 @@ function codexFrames(created: Record<string, unknown> = {}) {
 	];
 }
 
-/** Writes an SSE answer: the headers and first frame, a pause (the request is out), then the rest. */
-async function writeSse(res: ServerResponse, headers: Record<string, string>, frames: Array<{ type: string }>) {
+async function writeSse(
+	res: ServerResponse,
+	headers: Record<string, string>,
+	frames: Array<{ type: string }>,
+	receipt?: ReturnType<typeof answeredAttempt>,
+) {
 	answerEnded = false;
 	res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache", ...headers });
 	const [first, ...rest] = frames;
 	res.write(`event: ${first!.type}\ndata: ${JSON.stringify(first)}\n\n`);
-	await pause(40);
+	await pause(30);
+	if (receipt) res.write(sseAnsweredFrame(receipt));
 	for (const frame of rest) res.write(`event: ${frame.type}\ndata: ${JSON.stringify(frame)}\n\n`);
 	answerEnded = true;
 	res.end();
@@ -129,12 +112,42 @@ async function writeSse(res: ServerResponse, headers: Record<string, string>, fr
 function route(req: IncomingMessage, res: ServerResponse) {
 	req.resume();
 	req.on("end", () => {
-		served.push("sse");
-		const named = naming === "named";
-		if (req.url?.includes("/messages")) void writeSse(res, named ? NAMED_HEADERS : {}, anthropicFrames);
-		else if (req.url?.includes("/responses"))
-			void writeSse(res, named ? CODEX_NAMED_HEADERS : {}, codexFrames(INNER_GATEWAY));
-		else {
+		const p3 = req.headers["x-provimux-protocol"] === "3";
+		served.push({ way: "sse", protocol3Header: p3 });
+		const reqId = `req-sse-${++seq}`;
+		if (req.url?.includes("/messages")) {
+			const receipt =
+				naming === "named" && p3
+					? answeredAttempt({ request_id: reqId, account: CLAUDE_ACCT, entry: CLAUDE_ENTRY, api: "messages" })
+					: undefined;
+			const headers: Record<string, string> =
+				naming === "named"
+					? {
+							"X-CPA-AUTH-KIND": "oauth",
+							"X-CPA-AUTH-PROVIDER": "claude",
+							...(p3 ? { "X-Provimux-Request-Id": reqId } : {}),
+						}
+					: p3
+						? { "X-Provimux-Request-Id": reqId }
+						: {};
+			void writeSse(res, headers, anthropicFrames, receipt);
+		} else if (req.url?.includes("/responses")) {
+			const receipt =
+				naming === "named" && p3
+					? answeredAttempt({ request_id: reqId, account: CODEX_ACCT, entry: CODEX_ENTRY, api: "responses" })
+					: undefined;
+			const headers: Record<string, string> =
+				naming === "named"
+					? {
+							"X-CPA-AUTH-KIND": "oauth",
+							"X-CPA-AUTH-PROVIDER": "codex",
+							...(p3 ? { "X-Provimux-Request-Id": reqId } : {}),
+						}
+					: p3
+						? { "X-Provimux-Request-Id": reqId }
+						: {};
+			void writeSse(res, headers, codexFrames(), receipt);
+		} else {
 			res.writeHead(404);
 			res.end();
 		}
@@ -147,25 +160,35 @@ let codex: ProvimuxCodexStreams;
 
 beforeAll(async () => {
 	server = createServer(route);
-	// The Codex WebSocket: no headers per turn; the name, when given, is on response.created.
 	server.on("upgrade", (req: IncomingMessage, socket: Socket) => {
+		const p3 = req.headers["x-provimux-protocol"] === "3";
 		acceptWebSocket(req, socket, async (send) => {
-			served.push("ws");
+			served.push({ way: "ws", protocol3Header: p3 });
 			answerEnded = false;
-			const created =
+			const reqId = `req-ws-${++seq}`;
+			const created: Record<string, unknown> =
 				naming === "named"
-					? { cpa_auth_kind: "oauth", cpa_auth_provider: "codex", provimux_entry: CODEX_ENTRY }
-					: {};
+					? { cpa_auth_kind: "oauth", cpa_auth_provider: "codex", ...(p3 ? { provimux_request_id: reqId } : {}) }
+					: p3
+						? { provimux_request_id: reqId }
+						: {};
 			const [first, ...rest] = codexFrames(created);
 			send(JSON.stringify(first));
-			await pause(40);
+			await pause(30);
+			if (naming === "named" && p3) {
+				send(
+					wsAnsweredFrame(
+						answeredAttempt({ request_id: reqId, account: CODEX_ACCT, entry: CODEX_ENTRY, api: "responses" }),
+					),
+				);
+			}
 			for (const frame of rest) send(JSON.stringify(frame));
 			answerEnded = true;
 		});
 	});
 	await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
 	baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
-	codex = await loadProvimuxCodexStreams(["provimux"]);
+	codex = await loadProvimuxCodexStreams(["provimux"], { instanceId: "wire-test" });
 });
 
 afterAll(async () => {
@@ -174,19 +197,11 @@ afterAll(async () => {
 	await new Promise((resolve) => server.close(resolve));
 });
 
-/** The session's selection: a virtual model of another provider, which routes to the models sent here. */
-const selection = { provider: "router", id: "virtual" };
-
-/**
- * The announcer with pi's wiring, an extension (pi-cache-keeper) having asked; what it said, and when. `lists`: the
- * proxy lists its credentials (Provimux), else not (plain CLIProxyAPI).
- */
-async function announcer(lists: boolean) {
-	const handlers = new Map<string, (event: unknown, ctx: unknown) => unknown>();
+async function setupAnnouncer(protocol3: boolean) {
 	const listeners = new Map<string, (data: unknown) => void>();
 	const said: Array<{ channel: string; data: unknown; answerEnded: boolean }> = [];
 	const pi = {
-		on: (name: string, handler: (event: unknown, ctx: unknown) => unknown) => handlers.set(name, handler),
+		on: () => {},
 		events: {
 			emit: (channel: string, data: unknown) => said.push({ channel, data, answerEnded }),
 			on: (channel: string, handler: (data: unknown) => void) => {
@@ -195,48 +210,36 @@ async function announcer(lists: boolean) {
 			},
 		},
 	} as unknown as ExtensionAPI;
-	const list: ModelAccounts = {
-		owners: { "claude-opus-5-5": "anthropic", "gpt-6.1-sol": "openai" },
-		accounts: lists
+	const gateway = new GatewayState(
+		protocol3
 			? {
-					"claude-opus-5-5": [{ provider: "claude", kind: "oauth", priority: 0 }],
-					"gpt-6.1-sol": [{ provider: "codex", kind: "oauth", priority: 0 }],
+					protocol: { supported: true, version: 3 },
+					owners: new Map([
+						["claude-opus-5-5", "anthropic"],
+						["gpt-6.1-sol", "openai"],
+					]),
+					accounts: new Map([
+						["claude-opus-5-5", [{ provider: "claude", kind: "oauth", priority: 0, host: null, forecast: null }]],
+						["gpt-6.1-sol", [{ provider: "codex", kind: "oauth", priority: 0, host: null, forecast: null }]],
+					]),
+					read: true,
+					keeperPinSupported: true,
 				}
-			: {},
-	};
+			: emptyGatewaySources("not_protocol_3"),
+	);
 	const upstreams = new UpstreamsAnnouncer(
 		pi,
 		"provimux",
 		() => ({ baseUrlInput: baseUrl, apiKey: "k" }),
-		async () => list,
+		async () => routesOfSources(gateway.sources()),
+		gateway,
 	);
 	upstreams.register();
 	listeners.get(REQUEST_EVENT)!({});
-	await upstreams.announce();
+	await upstreams.refresh();
 	said.length = 0;
-	// As pi's SDK does: the payload before it is sent, the response's headers before its stream is read (without the
-	// request's model: the context has the session's selection), then each parsed stream event with the model sent.
-	const ctx = { model: selection };
-	const wiring: SimpleStreamOptions = {
-		apiKey: "sk-test",
-		onPayload: async (payload) => {
-			await handlers.get("before_provider_request")?.({ type: "before_provider_request", payload }, ctx);
-			return undefined;
-		},
-		onResponse: async (response) => {
-			await handlers.get("after_provider_response")?.(
-				{ type: "after_provider_response", status: response.status, headers: response.headers },
-				ctx,
-			);
-		},
-		onProviderStreamEvent: async (data, model) => {
-			await handlers.get("provider_stream_event")!(
-				{ type: "provider_stream_event", data, provider: model.provider, api: model.api, model: model.id },
-				ctx,
-			);
-		},
-	};
-	return { said, wiring };
+	const onOutcome = (ev: TurnOutcomeEvent) => upstreams.onTurnOutcome(ev);
+	return { said, gateway, onOutcome };
 }
 
 const context: Context = { messages: [{ role: "user", content: "hello", timestamp: 0 }] };
@@ -255,96 +258,122 @@ function model(id: string, api: Api, suffix = ""): Model<Api> {
 	} as Model<Api>;
 }
 
-/** Runs one request to the end; the stream's own end is "done" or "error". */
 async function run(events: AsyncIterable<AssistantMessageEvent>) {
 	const types: string[] = [];
 	for await (const event of events) types.push(event.type);
+	// Allow microtask settlement on stream.result()
+	await pause(10);
 	return types;
 }
 
-/** What a named answer tells: its entry, then the answer, as that entry, from a login. */
-const named = (model: string, entry: string) => {
+const named = (modelId: string, entry: Ref, account: string, api: string) => {
 	const [provider, ...rest] = entry.split("/");
 	return {
-		entry: { channel: ENTRY_EVENT, data: { provider: "provimux", model, entry }, answerEnded: false },
+		entry: {
+			channel: ENTRY_EVENT,
+			data: { provider: "provimux", model: modelId, entry, account, billing_mode: null, api },
+			answerEnded: true,
+		},
 		answer: {
 			channel: ANSWERED_EVENT,
 			data: {
 				provider: "provimux",
-				model,
+				model: modelId,
 				upstreams: [{ provider, model: rest.join("/"), subscription: true, entry }],
 			},
-			answerEnded: false,
+			answerEnded: true,
 		},
 	};
 };
-const claudeLogin = named("claude-opus-5-5", CLAUDE_ENTRY);
-const codexLogin = named("gpt-6.1-sol", CODEX_ENTRY);
+const claudeLogin = named("claude-opus-5-5", CLAUDE_ENTRY, CLAUDE_ACCT, "messages");
+const codexLogin = named("gpt-6.1-sol", CODEX_ENTRY, CODEX_ACCT, "responses");
 
-describe("what answered, over the wire", () => {
+describe("Protocol 3 receipts over real wire transports", () => {
 	const transports = [
 		{
-			name: "Claude Messages over SSE (headers)",
-			way: "sse",
+			name: "Claude Messages over SSE",
+			way: "sse" as const,
 			expected: claudeLogin,
-			send: (wiring: SimpleStreamOptions) =>
-				anthropicStream(
+			send: (isP3: () => boolean, onOutcome: (ev: TurnOutcomeEvent) => void) => {
+				const wrapped = wrapStreamWithProtocol3(anthropicStream, {
+					providerId: "provimux",
+					isProtocol3: isP3,
+					onOutcome,
+				});
+				return wrapped(
 					model("claude-opus-5-5", "anthropic-messages") as Model<"anthropic-messages">,
 					normalizeContext(context),
-					answeredOptions(wiring),
-				),
+					{ apiKey: "sk-test" },
+				);
+			},
 		},
 		{
-			name: "the Codex format over SSE (headers)",
-			way: "sse",
+			name: "Codex format over SSE",
+			way: "sse" as const,
 			expected: codexLogin,
-			send: (wiring: SimpleStreamOptions) =>
-				answeredStream(codex.streamSimple)(model("gpt-6.1-sol", PROVIMUX_CODEX_API, "/v1"), context, {
-					...wiring,
+			send: (isP3: () => boolean, onOutcome: (ev: TurnOutcomeEvent) => void) => {
+				const wrapped = wrapStreamWithProtocol3(codex.streamSimple, {
+					providerId: "provimux",
+					isProtocol3: isP3,
+					isCodex: true,
+					onOutcome,
+				});
+				return wrapped(model("gpt-6.1-sol", PROVIMUX_CODEX_API, "/v1"), context, {
+					apiKey: "sk-test",
 					transport: "sse",
-				} as SimpleStreamOptions),
+				} as SimpleStreamOptions);
+			},
 		},
 		{
-			name: "the Codex WebSocket (response.created)",
-			way: "ws",
+			name: "Codex persistent WebSocket",
+			way: "ws" as const,
 			expected: codexLogin,
-			send: (wiring: SimpleStreamOptions) =>
-				answeredStream(codex.streamSimple)(model("gpt-6.1-sol", PROVIMUX_CODEX_API, "/v1"), context, {
-					...wiring,
+			send: (isP3: () => boolean, onOutcome: (ev: TurnOutcomeEvent) => void) => {
+				const wrapped = wrapStreamWithProtocol3(codex.streamSimple, {
+					providerId: "provimux",
+					isProtocol3: isP3,
+					isCodex: true,
+					onOutcome,
+				});
+				return wrapped(model("gpt-6.1-sol", PROVIMUX_CODEX_API, "/v1"), context, {
+					apiKey: "sk-test",
 					transport: "websocket",
 					sessionId: `ws-${Math.random()}`,
-				} as SimpleStreamOptions),
+				} as SimpleStreamOptions);
+			},
 		},
 	];
 
 	for (const transport of transports) {
 		const unnamed = { ...transport.expected.answer, data: { ...transport.expected.answer.data, upstreams: [] } };
-		it(`${transport.name}: once per answer while it is out; named nobody, []; plain CLIProxyAPI, nothing`, async () => {
-			const provimux = await announcer(true);
-			const plain = await announcer(false);
+		it(`${transport.name}: strips sideband receipt, commits post-completion, handles unattributed & non-p3 cleanly`, async () => {
+			const provimux = await setupAnnouncer(true);
+			const plain = await setupAnnouncer(false);
 			const told: unknown[][] = [];
 			served.length = 0;
-			for (const [each, wiring, said] of [
-				["named", provimux.wiring, provimux.said],
-				["nobody", provimux.wiring, provimux.said],
-				["named", provimux.wiring, provimux.said],
-				["plain", plain.wiring, plain.said],
+			for (const [each, runner] of [
+				["named", provimux],
+				["nobody", provimux],
+				["named", provimux],
+				["plain", plain],
 			] as const) {
 				naming = each;
-				const ends = await run(transport.send(wiring));
+				const ends = await run(transport.send(() => runner.gateway.isProtocol3(), runner.onOutcome));
 				expect(ends.at(-1)).toBe("done");
-				told.push(said.splice(0));
+				told.push(runner.said.splice(0));
 			}
 			expect(told).toEqual([
-				// Named: its entry, then one report, from the proxy's own statement, sent before the answer ended.
 				[transport.expected.entry, transport.expected.answer],
-				// Named nobody (plugin code took part): said as `[]`, answered by what the proxy would not name.
 				[unnamed],
 				[transport.expected.entry, transport.expected.answer],
-				// Plain CLIProxyAPI: none of the three, quiet as before.
 				[],
 			]);
-			expect(served).toEqual([transport.way, transport.way, transport.way, transport.way]);
+			expect(served).toEqual([
+				{ way: transport.way, protocol3Header: true },
+				{ way: transport.way, protocol3Header: true },
+				{ way: transport.way, protocol3Header: true },
+				{ way: transport.way, protocol3Header: false },
+			]);
 		});
 	}
 });

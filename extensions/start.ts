@@ -1,39 +1,38 @@
 /**
  * What a Pi process registered at its start, kept for as long as the process runs.
  *
- * Pi keeps copies of the model objects it is given (the cycle list Ctrl+P walks, a session's model, the picker's list)
- * and hands an old copy back without telling an extension. A model registered again under an open session therefore
- * leaves Pi, and every extension that reads the object Pi hands, deciding on values nobody states any more. So the
- * models, and every value read with them, are read once, at the start, and never change in that process:
- * - the models as registered (their prices are those of the Fast mode the start found saved; `/fast` switches the tier
- *   requests ask for at once, and each answer is counted at the tier it sent: settle.ts);
- * - the gateway's list they were read from (each account's `adds`, the entries its answers named): what an answer is
- *   settled and a cache refresh judged by, and the routes told to other extensions;
- * - providers.dev's answers held on disk then: what an answer's price and lifetime are read from.
- *
- * Pi calls the extension again for each session it creates in the process (`/new`, `/resume`, `/fork`) and, with the
- * module loaded afresh, on `/reload`: each call registers this same record, so kept on `globalThis`, by agent folder. A
- * list read later (`/provimux-refresh`, `/login`, the start's read that came late) is saved for the next start and
- * changes nothing here.
+ * Pi keeps copies of the model objects it is given and hands an old copy back without telling an extension.
+ * So the models, the protocol-3 gateway sources, and the held providers.dev v2 catalog are established once at start
+ * (with `--api-key` runtime rebind settling before the first turn) and stay pinned for the process.
  */
 
-import type { ListedSources } from "./gateway-list.ts";
+import type { GatewayAccount, GatewayProtocolStatus, GatewaySources } from "./gateway.ts";
 import { baseUrlFor, type PiProviderModel, resolveEndpoints } from "./lib.ts";
-import type { DataFile } from "./providers-dev.ts";
+import type { ReadingsCatalog, ReadingsClient } from "./readings/index.ts";
 
 export type StartConnection = { baseUrlInput: string; apiKey: string };
 
 export interface StartRecord {
-	/** The models registered, as loaded (each model's declaration is the forecast); none: no model was registered. */
+	/** The models registered, as loaded; none: no model was registered. */
 	models?: PiProviderModel[];
-	/** The address and key used together for this agent folder's requests. */
+	/** The address and effective key used together for this agent folder's requests. */
 	connection?: StartConnection;
-	/** The gateway's list the models were read from; none: the saved list was used, or none was read. */
-	sources?: ListedSources;
-	/** providers.dev's answers held at the start. */
-	held: DataFile;
-	/** The last list (read, or saved) listed the credentials that serve its models. */
+	/** The API key used for startup discovery before any `--api-key` runtime override. */
+	initialApiKey?: string;
+	/** The active protocol-3 gateway sources; held behind `rebind_pending` when `--api-key` is present until settled. */
+	sources?: GatewaySources;
+	/** Startup sources held aside while `--api-key` rebind is pending, released if runtime key matches startup key. */
+	startupSources?: GatewaySources;
+	/** Held providers.dev v2 catalog at start (and augmented on `--api-key` rebind if new provider shards appear). */
+	catalog: ReadingsCatalog;
+	/** Shared per-agentDir v2 readings client. */
+	readingsClient: ReadingsClient;
+	/** Whether the last list (read, or saved) listed credentials for its models. */
 	listsCredentials?: boolean;
+	/** Negotiated gateway protocol state. */
+	protocol?: GatewayProtocolStatus;
+	/** Whether the gateway supports protocol-3 Keeper pin operations. */
+	keeperPinSupported?: boolean;
 }
 
 /** One Pi process's start, for an agent folder: shared by every copy of the extension it loads. */
@@ -41,15 +40,15 @@ export interface ProcessStart {
 	record?: StartRecord;
 	/** The startup warning still needs to be shown in the UI. */
 	renameNoticePending?: boolean;
-	/** The start, while it runs: a copy called meanwhile (another SDK session) waits for it, and registers its record. */
+	/** The start, while it runs: a copy called meanwhile waits for it, and registers its record. */
 	starting?: Promise<StartRecord>;
-	/** Pi's startup request-key override, resolved once after Pi installs its runtime credential. */
+	/** Pi's startup `--api-key` runtime override & fail-closed forecast rebind, resolved once on first `session_start`. */
 	requestKeyReady?: Promise<void>;
-	/** The start's read that came late, still on its way: owned by the process, so a `/reload` meanwhile loses nothing. */
+	/** The start's read that came late, still on its way: owned by the process, so `/reload` loses nothing. */
 	pending?: { promise: Promise<boolean>; abort: () => void };
 	/** What the late read had to say, kept until a copy says it. */
 	notice?: string;
-	/** The copies running now, told when the late read comes. */
+	/** The copies running now, told when the late read or rebind updates sources. */
 	listeners: Set<() => void>;
 	/** Lists saved by hand since (`/provimux-refresh`, `/login`): a late start read never overwrites one. */
 	saves: number;
@@ -108,7 +107,6 @@ export function withStartConnection<M extends { provider: string; api?: string; 
 /** One model's change between the models in use and a list read since. */
 export interface ModelChange {
 	id: string;
-	/** The fields that differ, each as in use and as read. */
 	fields: Array<{ field: string; before: unknown; after: unknown }>;
 }
 
@@ -118,10 +116,8 @@ export interface ListChanges {
 	changed: ModelChange[];
 }
 
-/** Fields that say nothing Pi or a request uses, or that follow from another field compared. */
 const NOT_COMPARED = new Set(["lastSeenAt", "staleSince", "stale"]);
 
-/** Fields by the name a user knows them by. */
 const FIELD_NAMES: Record<string, string> = {
 	contextWindow: "window",
 	maxTokens: "output limit",
@@ -142,7 +138,6 @@ const FIELD_NAMES: Record<string, string> = {
 	name: "name",
 };
 
-/** A value stable under key order, for comparing. */
 function canonical(value: unknown): string {
 	return JSON.stringify(value, (_key, inner) =>
 		inner && typeof inner === "object" && !Array.isArray(inner)
@@ -185,7 +180,6 @@ const count = (value: number) => value.toLocaleString("en-US");
 const isRecord = (value: unknown): value is Record<string, unknown> =>
 	typeof value === "object" && value !== null && !Array.isArray(value);
 
-/** A price per million tokens, as the report shows it: "$4 in, $20 out, $0.2 cache read, $8 cache write". */
 function shownCost(value: Record<string, unknown>): string {
 	const parts = [
 		["input", "in"],
@@ -196,7 +190,6 @@ function shownCost(value: Record<string, unknown>): string {
 	return parts.length > 0 ? `${parts.join(", ")} per million` : canonical(value);
 }
 
-/** A declared cache lifetime: "3,600 s", or each tier's where they differ. */
 function shownLifetime(value: Record<string, unknown>): string {
 	const { short, long } = value as { short?: number; long?: number };
 	if (short !== undefined && short === long) return `${count(short)} s`;
@@ -205,44 +198,42 @@ function shownLifetime(value: Record<string, unknown>): string {
 		.join(", ");
 }
 
-/** The accounts of a route, as the report shows them: what each is, the entry it names, and what the gateway adds. */
-function shownRoute(value: Record<string, unknown>): string {
-	const accounts = Array.isArray(value.accounts) ? value.accounts : [];
+function shownRoute(accounts: readonly unknown[]): string {
 	if (accounts.length === 0) return "none";
 	return accounts
 		.map((account) => {
-			const row = isRecord(account) ? account : {};
-			const answered = Array.isArray(row.answered) ? (row.answered as unknown[]) : [];
+			const row = (isRecord(account) ? account : {}) as Partial<GatewayAccount>;
+			const fc = isRecord(row.forecast) ? row.forecast : null;
+			const answered = Array.isArray(fc?.answered) ? fc.answered : [];
 			const entry =
-				answered.length > 0 ? answered.join(" or ") : typeof row.expected === "string" ? row.expected : "no entry";
+				answered.length > 0 ? answered.join(" or ") : typeof fc?.expected === "string" ? fc.expected : "no entry";
 			const adds =
-				row.adds === null
+				!fc || fc.adds === null
 					? "adds unknown"
-					: isRecord(row.adds) && Object.keys(row.adds).length > 0
-						? `adds ${Object.entries(row.adds)
+					: isRecord(fc.adds) && Object.keys(fc.adds).length > 0
+						? `adds ${Object.entries(fc.adds)
 								.map(([key, added]) => `${key} ${added}`)
 								.join(", ")}`
 						: "adds nothing";
-			return `${String(row.access ?? "account")} (${entry}, ${adds})`;
+			const access = row.kind === "oauth" ? "subscription" : row.kind === "apikey" ? "key" : "account";
+			return `${access} (${entry}, ${adds})`;
 		})
 		.join("; ");
 }
 
-/** A value as the report shows it, by field: numbers grouped, prices, lifetimes and accounts in words; absent: "none". */
 function shown(field: string, value: unknown): string {
 	if (value === undefined || value === null) return "none";
 	if (typeof value === "number") return count(value);
 	if (typeof value === "string" || typeof value === "boolean") return String(value);
+	if (field === "route" && Array.isArray(value)) return shownRoute(value);
 	if (Array.isArray(value) && value.every((one) => typeof one === "string"))
 		return value.length > 0 ? value.join(", ") : "none";
 	if (isRecord(value) && (field === "cost" || field === "standardCost")) return shownCost(value);
 	if (isRecord(value) && field === "promptCache") return shownLifetime(value);
-	if (isRecord(value) && field === "route") return shownRoute(value);
 	const text = canonical(value);
 	return text.length > MAX_SHOWN ? `${text.slice(0, MAX_SHOWN - 1)}…` : text;
 }
 
-/** The report's lines of the changes: one for the models added, one for those removed, one per model changed. */
 export function changeLines(changes: ListChanges): string[] {
 	const lines: string[] = [];
 	if (changes.added.length > 0) lines.push(`Added: ${changes.added.join(", ")}.`);

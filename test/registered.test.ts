@@ -1,10 +1,11 @@
-// What pi-provimux registers in Pi for each of the gateway's models: every value from providers.dev, read by its rules,
-// for the entries the gateway names, and nothing else. providers.dev answers with its worked examples' dataset.
+// What pi-provimux registers in Pi for each of the gateway's models: every value from providers.dev v2, read by its
+// rules, for the entries the gateway names in Protocol 3, and nothing else.
 import { mkdtempSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { FastModeController } from "../extensions/fast.ts";
+import type { GatewayAccount } from "../extensions/gateway.ts";
 import {
 	applyFastMode,
 	loadMappedModels,
@@ -14,10 +15,16 @@ import {
 	requestLifetime,
 	tierPricePublished,
 } from "../extensions/lib.ts";
-import { fetchDataset } from "../extensions/providers-dev.ts";
-import { gatewayRoute, priceSizes, registeredValues } from "../extensions/registered.ts";
-import { exampleDataset, providersDevAnswer, type WorkedExamples } from "./providers-dev-fixture.ts";
-import { includeOf, served } from "./provimux-fixture.ts";
+import { CLIENT_PATH } from "../extensions/lifetimes.ts";
+import {
+	combineRoute,
+	priceSizeThresholds,
+	type Reading,
+	ReadingsClient,
+	type Ref,
+} from "../extensions/readings/index.ts";
+import { catalogOf, exampleDataset, providersDevAnswer, readingOf, type V2Dataset } from "./providers-dev-fixture.ts";
+import { hasProtocol3Header, marker, served } from "./provimux-fixture.ts";
 
 beforeEach(() => {
 	// The examples' instant: before acme/acme-large's dated change of 2027-02-01.
@@ -31,14 +38,36 @@ afterEach(() => {
 	vi.restoreAllMocks();
 });
 
-/** An account of the gateway's contract-2 list (`?include=entries`). */
+/** An account spec for the gateway's Protocol-3 list. */
 const account = (kind: "oauth" | "apikey", answered: string[], extra: Record<string, unknown> = {}) => ({
 	provider: kind === "oauth" ? "acme" : "openai-compatible-acme",
 	kind,
 	priority: 0,
-	answered: answered.map((entry) => ({ entry, on: "2027-01-09" })),
+	answered,
 	...extra,
 });
+
+function gatewayAccount(
+	kind: "oauth" | "apikey",
+	answered: Ref[],
+	extra: { expected?: Ref | null; adds?: Record<string, string> | null } = {},
+): GatewayAccount {
+	return {
+		provider: "acme",
+		kind,
+		priority: 0,
+		host: null,
+		forecast: {
+			gateway_protocol: 3,
+			account: marker(`acct-${kind}-${answered.join(",")}`),
+			model: "acme-large",
+			answered,
+			expected: extra.expected ?? null,
+			adds: extra.adds === undefined ? {} : extra.adds,
+			billing_mode: null,
+		},
+	};
+}
 
 /** The gateway's Codex-client list: what it serves and how; its limits, levels and kinds are never read as values. */
 const CODEX_LIST = {
@@ -72,7 +101,7 @@ async function load(
 	options: {
 		fast?: false | true | "ultrafast";
 		accounts?: Record<string, unknown[]> | null;
-		data?: WorkedExamples["dataset"] & { full?: Record<string, unknown> };
+		data?: V2Dataset;
 		/** providers.dev cannot be reached. */
 		unreachable?: boolean;
 		claude?: "off" | "on";
@@ -89,10 +118,9 @@ async function load(
 		const answer = providersDevAnswer(data, url, asked, 200, init);
 		if (answer) return answer;
 		if (url.includes("client_version")) return Response.json(CODEX_LIST);
-		if (includeOf(url)) {
-			// Plain CLIProxyAPI: its plain list, whatever is asked.
+		if (hasProtocol3Header(init?.headers) || url.endsWith("/v1/models")) {
+			// Plain CLIProxyAPI: its plain list, without gateway_protocol: 3.
 			if (accounts === null) return Response.json({ data: CODEX_LIST.models.map((model) => ({ id: model.slug })) });
-			// Provimux, as it serves contract 2 (include=entries): expected and adds on a row with a marker.
 			return Response.json(
 				served({
 					data: CODEX_LIST.models.map((model) => ({
@@ -125,8 +153,6 @@ describe("every value from providers.dev, for the entry the gateway names", () =
 	it("one entry: its price, window, output limit, levels and kinds of input; never the gateway's", async () => {
 		const { models } = await load();
 		const large = models["acme-large"]!;
-		// The entry's default lifetime (5m) gives the write price; above 200,000 tokens its published tier, a part the
-		// tier leaves unknown kept from below (R3). The gateway's 1,000,000 and 16,384 are not read.
 		expect(large.cost).toEqual({
 			input: 2,
 			output: 10,
@@ -138,7 +164,7 @@ describe("every value from providers.dev, for the entry the gateway names", () =
 		expect(large.maxTokens).toBe(64_000);
 		expect(large.input).toEqual(["text", "image"]);
 		expect(large.reasoning).toBe(true);
-		// The listing's levels, and no other: the gateway's "minimal" is not offered.
+		// The reading's levels, and no other: the gateway's "minimal" is not offered.
 		expect(large.thinkingLevelMap).toEqual({
 			off: null,
 			minimal: null,
@@ -162,10 +188,9 @@ describe("every value from providers.dev, for the entry the gateway names", () =
 		});
 	});
 
-	it("a login and its API fallback (R8): the smallest limits, the dearest entry's whole price", async () => {
+	it("a login and its API fallback: the smallest limits, the dearest entry's whole price", async () => {
 		const { models } = await load();
 		const pair = models["acme-pair"]!;
-		// acme-plan/acme-large (reference: acme/acme-large's price) over acme/acme-small, at every size.
 		expect(pair.cost).toEqual({
 			input: 2,
 			output: 10,
@@ -173,14 +198,11 @@ describe("every value from providers.dev, for the entry the gateway names", () =
 			cacheWrite: 2.5,
 			tiers: [{ inputTokensAbove: 200_000, input: 4, output: 15, cacheRead: 0.2, cacheWrite: 5 }],
 		});
-		// acme/acme-small's entry states no window: its listing's (R7), the smaller of the two.
 		expect(pair.contextWindow).toBe(120_000);
 		expect(pair.maxTokens).toBe(32_000);
 		expect(pair.entries).toEqual(["acme-plan/acme-large", "acme/acme-small"]);
 	});
 
-	// The review's case (R8): a named login and an eligible API account with neither answered nor expected. The key may
-	// answer, as something of which nothing is known: no smallest limit and no dearest price can be told.
 	it("a named account and one that names nothing: every value unknown, not the named account's", async () => {
 		const { models } = await load({
 			accounts: { ...ACCOUNTS, "acme-large": [account("oauth", ["acme/acme-large"]), account("apikey", [])] },
@@ -193,15 +215,16 @@ describe("every value from providers.dev, for the entry the gateway names", () =
 		expect(large.entries).toEqual(["acme/acme-large"]);
 	});
 
-	it("a subscription with no price to count it at (not_applicable): price 0; its output limit from the listing (R7)", async () => {
+	it("a subscription with no price to count it at: price 0; output limit unknown when omitted", async () => {
 		const { models } = await load();
 		const old = models["acme-old"]!;
 		expect(old.cost).toEqual({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0 });
 		expect(old.contextWindow).toBe(100_000);
 		expect(old.maxTokens).toBe(16_000);
-		// Where neither the entry nor the listing states it: unknown, 0, and no output limit sent.
 		const data = exampleDataset();
-		data.listings = data.listings.filter((one) => one.provider !== "acme-plan");
+		(
+			readingOf(data, "acme-plan/acme-old") as unknown as { limits: { max_output: number | null } }
+		).limits.max_output = null;
 		expect((await load({ data })).models["acme-old"]).toMatchObject({
 			maxTokens: 0,
 			compat: { supportsMaxOutputTokens: false },
@@ -221,7 +244,7 @@ describe("every value from providers.dev, for the entry the gateway names", () =
 		expect(unnamed.entries).toEqual([]);
 	});
 
-	it("the entry the gateway expects for an account (D2) before any answer names one", async () => {
+	it("the entry the gateway expects for an account before any answer names one", async () => {
 		const { models } = await load({
 			accounts: { ...ACCOUNTS, unnamed: [account("oauth", [], { expected: "acme/acme-large" })] },
 		});
@@ -251,7 +274,6 @@ describe("every value from providers.dev, for the entry the gateway names", () =
 		const unknown = await costOf(null);
 		expect(nothing.cacheWrite).toBe(2.5);
 		expect(hour.cacheWrite).toBe(4);
-		// The lifetime the request gets is unknown, so is its write price (0 in Pi); every other part stays.
 		expect(unknown).toEqual({
 			input: 2,
 			output: 10,
@@ -259,12 +281,20 @@ describe("every value from providers.dev, for the entry the gateway names", () =
 			cacheWrite: 0,
 			tiers: [{ inputTokensAbove: 200_000, input: 4, output: 15, cacheRead: 0.2, cacheWrite: 0 }],
 		});
-		// Pi's own 1-hour ask (PI_CACHE_RETENTION=long) does not make it known: the gateway may change it.
-		const route = gatewayRoute("acme-large", [
-			{ provider: "acme", kind: "oauth", answered: ["acme/acme-large"], adds: null },
-		]);
-		const situation = { input_tokens: 0, lifetime: "1h", service_tier: null, at: "2027-01-10T06:00:00.000Z" };
-		expect(registeredValues(exampleDataset(), route, situation).price.cache_write).toBeNull();
+		// Non-Claude request with adds: null keeps cache_write unknown even when cache_hint is supplied.
+		const route = [gatewayAccount("oauth", ["acme/acme-large"], { adds: null })];
+		const est = combineRoute(catalogOf(exampleDataset()), route, {
+			facts: {
+				api: "responses",
+				batch: false,
+				input_tokens: 0,
+				cache_hint: "1h",
+				service_tier: "standard",
+				at: "2027-01-10T06:00:00.000Z",
+			},
+			client: CLIENT_PATH,
+		});
+		expect(est.price[3]).toBeNull();
 	});
 
 	it("a gateway that names no entry (plain CLIProxyAPI): every model unknown, said by the list, and providers.dev not asked", async () => {
@@ -278,7 +308,7 @@ describe("every value from providers.dev, for the entry the gateway names", () =
 		}
 	});
 
-	it("an entry ref providers.dev has no summary for: unknown, and no other entry or name is tried", async () => {
+	it("an entry ref providers.dev has no reading for: unknown, and no other entry or name is tried", async () => {
 		const { models } = await load({
 			accounts: { ...ACCOUNTS, "acme-large": [account("oauth", ["acme/acme-large-2"])] },
 		});
@@ -294,18 +324,24 @@ describe("Fast and Ultra Fast: each tier's own published price", () => {
 		const ultra = (await load({ fast: "ultrafast" })).models["acme-fast"]!;
 		expect(standard.serviceTiers).toEqual(["priority"]);
 		expect(fast.cost).toEqual({ input: 4, output: 20, cacheRead: 0.4, cacheWrite: 5 });
-		// No ultrafast option in the entry's service_tier control: no tier is sent, so the price is the standard one.
 		expect(ultra.cost).toEqual(standard.cost);
-		// Each saved model holds every tier it offers: a change of mode reprices it without a load.
 		expect(applyFastMode({ ...emptyList(), models: [standard] }, true).models[0]!.cost).toEqual(fast.cost);
 		expect(applyFastMode({ ...emptyList(), models: [fast] }, false).models[0]!.cost).toEqual(standard.cost);
 	});
 
 	it("a tier the entry offers and publishes no price for: offered, counted 0, and marked price unknown", async () => {
 		const data = exampleDataset();
-		const summary = data.summaries.find((one) => one.ref === "acme/acme-fast")!;
-		const control = summary.request_controls.items.find((item: any) => item.id === "service_tier");
-		control.options = [...control.options, { value: "ultrafast", attributes: null, settings: null, when: null }];
+		const rd = readingOf(data, "acme/acme-fast") as unknown as {
+			controls: {
+				service_tier: { options: Array<{ value: string; when: object; profile: null; settings: unknown[] }> };
+			};
+		};
+		rd.controls.service_tier.options.push({
+			value: "ultrafast",
+			when: {},
+			profile: null,
+			settings: [{ location: "body", scope: "request", path: "/service_tier", value: "ultrafast" }],
+		});
 		const ultra = (await load({ fast: "ultrafast", data })).models["acme-fast"]!;
 		expect(ultra.serviceTiers).toEqual(["priority", "ultrafast"]);
 		expect(ultra.tierCosts?.ultrafast).toBeNull();
@@ -321,8 +357,6 @@ describe("Fast and Ultra Fast: each tier's own published price", () => {
 
 	it("the tier a model may be sent with is its entry's, not the gateway's list", async () => {
 		const { models } = await load({ fast: true });
-		// acme-large: the gateway lists no tier and its entry offers none; acme-fast: the gateway lists priority, and so
-		// does its entry. A gateway's service_tiers alone offers nothing.
 		const controller = new FastModeController(true);
 		controller.setServiceTiers(Object.values(models));
 		expect(controller.getServiceTierFor("acme-fast")).toBe("priority");
@@ -359,15 +393,14 @@ describe("the Claude Messages format", () => {
 			],
 		}));
 		try {
-			// acme-plan/acme-old's output limit is only in its listing: without the listing, none.
 			const data = exampleDataset();
-			data.listings = data.listings.filter((one) => one.provider !== "acme-plan");
+			(
+				readingOf(data, "acme-plan/acme-old") as unknown as { limits: { max_output: number | null } }
+			).limits.max_output = null;
 			const { models } = await load({ claude: "on", owners, data });
 			const large = models["acme-large"]!;
 			expect(large.api).toBe("anthropic-messages");
 			expect(large.maxTokens).toBe(64_000);
-			// Pi's value for each level, for the levels providers.dev lists only (not max).
-			// Every level Pi knows, explicitly: the listed ones with Pi's value, every other one unsupported.
 			expect(large.thinkingLevelMap).toEqual({
 				off: null,
 				minimal: null,
@@ -378,98 +411,82 @@ describe("the Claude Messages format", () => {
 				max: null,
 			});
 			expect(large.compat).toEqual({ x: 1 });
-			// acme-plan/acme-old has no output limit: it stays on the Codex format.
 			expect(models["acme-old"]!.api).toBeUndefined();
 		} finally {
 			vi.doUnmock("@earendil-works/pi-ai/providers/all");
 		}
 	});
 
-	it("the 1-hour cache Pi asks for with PI_CACHE_RETENTION=long is the lifetime the request carries (R5)", () => {
+	it("the 1-hour cache Pi asks for with PI_CACHE_RETENTION=long is the lifetime the request carries", () => {
 		expect(requestLifetime("anthropic-messages", { PI_CACHE_RETENTION: "long" })).toBe("1h");
 		expect(requestLifetime("anthropic-messages", {})).toBeNull();
 		expect(requestLifetime(undefined, { PI_CACHE_RETENTION: "long" })).toBeNull();
-		const data = exampleDataset();
-		const route = gatewayRoute("acme-large", [
-			{ provider: "acme", kind: "oauth", priority: 0, answered: ["acme/acme-large"] },
-		]);
+		const catalog = catalogOf(exampleDataset());
+		const route = [gatewayAccount("oauth", ["acme/acme-large"])];
 		const at = "2027-01-10T06:00:00.000Z";
-		expect(piCostOf(data, route, { input_tokens: 0, lifetime: "1h", service_tier: null, at }).cacheWrite).toBe(4);
-		// From the dated change on, the price from then (R4).
 		expect(
-			piCostOf(data, route, { input_tokens: 0, lifetime: null, service_tier: null, at: "2027-02-01T00:00:00Z" })
-				.input,
+			piCostOf(catalog, route, {
+				facts: { api: "messages", batch: false, input_tokens: 0, cache_hint: "1h", service_tier: "standard", at },
+			}).cacheWrite,
+		).toBe(4);
+		// From the dated change on, the price from then.
+		expect(
+			piCostOf(catalog, route, {
+				facts: {
+					api: "responses",
+					batch: false,
+					input_tokens: 0,
+					service_tier: "standard",
+					at: "2027-02-01T00:00:00Z",
+				},
+			}).input,
 		).toBe(3);
 	});
 });
 
-describe("registeredValues, the function providers.dev's check calls", () => {
-	it("keeps to what Pi has a place for: a level Pi has none for is not offered, kinds of input other than text and image neither", () => {
+describe("v2 combineRoute & priceSizeThresholds", () => {
+	it("preserves effort per API (responses vs messages)", () => {
 		const data = exampleDataset();
-		const row = data.listings
-			.find((one) => one.provider === "acme")!
-			.models.find((one: any) => one.id === "acme-large");
-		row.reasoning.levels = ["none", "default", "low", "ultra"];
-		row.input_modalities = ["text", "image", "audio"];
-		const route = gatewayRoute("acme-large", [
-			{ provider: "acme", kind: "apikey", priority: 0, answered: ["acme/acme-large"] },
-		]);
-		const values = registeredValues(data, route, {
-			input_tokens: 0,
-			lifetime: null,
-			service_tier: null,
-			at: "2027-01-10T06:00:00.000Z",
-		});
-		expect(values.reasoning_levels).toEqual(["none", "low"]);
-		expect(values.input_kinds).toEqual(["text", "image"]);
-	});
-
-	it("the effort of the format the model is sent in: responses and messages each read their own item, else the entry's", () => {
-		const data = exampleDataset();
-		const summary = data.summaries.find((one) => one.ref === "acme/acme-large") as Record<string, unknown>;
-		summary.effort = {
-			updates: null,
-			default: "high",
-			default_from: null,
-			apis: [{ api: "messages", updates: false, default: "medium", default_from: null }],
+		const rd = readingOf(data, "acme/acme-large") as unknown as {
+			apis: Record<string, { effort_updates: boolean | null; effort_default: string | null }>;
 		};
-		const route = gatewayRoute("acme-large", [
-			{ provider: "acme", kind: "apikey", priority: 0, answered: ["acme/acme-large"] },
-		]);
-		const situation = { input_tokens: 0, lifetime: null, service_tier: null, at: "2027-01-10T06:00:00.000Z" };
-		const of = (format: "responses" | "messages") => {
-			const values = registeredValues(data, route, situation, format);
-			return [values.effort_updates, values.default_effort];
+		rd.apis.responses!.effort_updates = null;
+		rd.apis.responses!.effort_default = "high";
+		rd.apis.messages!.effort_updates = false;
+		rd.apis.messages!.effort_default = "medium";
+		const catalog = catalogOf(data);
+		const route = [gatewayAccount("apikey", ["acme/acme-large"])];
+		const of = (api: "responses" | "messages") => {
+			const est = combineRoute(catalog, route, {
+				facts: { api, batch: false, input_tokens: 0, service_tier: "standard", at: "2027-01-10T06:00:00.000Z" },
+				client: CLIENT_PATH,
+			});
+			return [est.effort_updates, est.effort_default];
 		};
 		expect(of("responses")).toEqual([null, "high"]);
 		expect(of("messages")).toEqual([false, "medium"]);
 	});
 
-	it("the sizes at which a price changes are those the entries publish", () => {
-		expect(priceSizes(exampleDataset(), ["acme/acme-fast", "acme/acme-large"])).toEqual([100_000, 200_000]);
-		expect(priceSizes(exampleDataset(), [])).toEqual([]);
+	it("returns the size thresholds at which prices change", () => {
+		const catalog = catalogOf(exampleDataset());
+		const readings = (["acme/acme-fast", "acme/acme-large"] as Ref[])
+			.map((ref) => catalog.lookup(ref))
+			.filter((r): r is Reading => r !== undefined);
+		expect(priceSizeThresholds(readings)).toEqual([100_000, 200_000]);
+		expect(priceSizeThresholds([])).toEqual([]);
 	});
 });
 
-describe("providers.dev's answers, kept a day, asked again with If-None-Match", () => {
-	const path = (url: string) => url.replace("https://providers.dev/api/v1", "");
-	it("asks by provider only (the provider in full, its listing) and never by model; from disk within a day; owner-only", async () => {
+describe("providers.dev v2 answers, kept a day, asked again with If-None-Match", () => {
+	const path = (url: string) => url.replace("https://providers.dev/api/v2", "");
+	it("asks /meta and /readings/{provider} only (never by model); from disk within a day; owner-only 0600", async () => {
 		const agentDir = mkdtempSync(join(tmpdir(), "pi-provimux-data-"));
 		const first = await load({ agentDir });
-		expect(first.asked.map(path).sort()).toEqual(
-			[
-				"/meta",
-				"/providers/acme?view=full",
-				"/providers/acme-plan?view=full",
-				"/listings/acme",
-				"/listings/acme-plan",
-			].sort(),
-		);
-		expect(readdirSync(join(agentDir, "tmp"))).toEqual(["providers-dev-data.json"]);
-		// Written 0600, like the key file and the saved model list, whatever the umask.
-		expect(statSync(join(agentDir, "tmp", "providers-dev-data.json")).mode & 0o777).toBe(0o600);
-		const held = JSON.parse(readFileSync(join(agentDir, "tmp", "providers-dev-data.json"), "utf8"));
-		expect(held.meta.data.dataset_version).toBe("example000000001");
+		expect(first.asked.map(path).sort()).toEqual(["/meta", "/readings/acme", "/readings/acme-plan"].sort());
+		expect(readdirSync(join(agentDir, "tmp"))).toEqual(["providers-dev-readings-v2.json"]);
+		expect(statSync(join(agentDir, "tmp", "providers-dev-readings-v2.json")).mode & 0o777).toBe(0o600);
+		const held = JSON.parse(readFileSync(join(agentDir, "tmp", "providers-dev-readings-v2.json"), "utf8"));
+		expect(held.snapshot.dataset_version).toBe(exampleDataset().meta.dataset_version);
 		expect(held.meta.etag).toMatch(/^".+"$/);
 		const second = await load({ agentDir });
 		expect(second.asked).toEqual([]);
@@ -484,7 +501,6 @@ describe("providers.dev's answers, kept a day, asked again with If-None-Match", 
 		expect(later.asked.length).toBeGreaterThan(0);
 		expect(later.asked.every((url) => url.endsWith(" (If-None-Match)"))).toBe(true);
 		expect(later.models["acme-large"]!.contextWindow).toBe(400_000);
-		// Read again now: within the next day, nothing is asked.
 		expect((await load({ agentDir })).asked).toEqual([]);
 	});
 
@@ -493,46 +509,55 @@ describe("providers.dev's answers, kept a day, asked again with If-None-Match", 
 		await load({ agentDir });
 		vi.setSystemTime(new Date("2027-01-11T06:00:01.000Z"));
 		const data = exampleDataset();
-		data.meta = { ...(data.meta as object), dataset_version: "example000000002" };
-		data.summaries.find((one) => one.ref === "acme/acme-large")!.safe.input_window.value = 500_000;
+		data.meta = { ...data.meta, dataset_version: "example000000002", generated_at: "2027-01-11T00:00:00.000Z" };
+		(readingOf(data, "acme/acme-large") as unknown as { limits: { input_window: number } }).limits.input_window =
+			500_000;
 		const changed = await load({ agentDir, data });
 		expect(changed.models["acme-large"]!.contextWindow).toBe(500_000);
-		const held = JSON.parse(readFileSync(join(agentDir, "tmp", "providers-dev-data.json"), "utf8"));
-		expect(held.meta.data.dataset_version).toBe("example000000002");
+		const held = JSON.parse(readFileSync(join(agentDir, "tmp", "providers-dev-readings-v2.json"), "utf8"));
+		expect(held.snapshot.dataset_version).toBe("example000000002");
 	});
 
-	// The review's replay: /meta moved from dataset A to B, and the provider's answer could not be read (the listing could).
-	it("a partial outage mixes no datasets: the last complete set is used, and its dataset is said", async () => {
+	it("a partial outage mixes no datasets: the last complete set is kept, marked latest: false", async () => {
 		const agentDir = mkdtempSync(join(tmpdir(), "pi-provimux-outage-"));
 		const a = exampleDataset();
-		a.meta = { ...(a.meta as object), dataset_version: "A", generated_at: "2027-03-01T00:00:00.000Z" };
-		const refs = ["acme/acme-small", "acme/acme-large"];
-		const serve = (data: typeof a, failing: RegExp | null) =>
+		a.meta = { ...a.meta, dataset_version: "A", generated_at: "2027-03-01T00:00:00.000Z" };
+		const serve = (data: V2Dataset, failing: RegExp | null) =>
 			vi.stubGlobal("fetch", async (input: unknown, init?: { headers?: unknown }) => {
 				const url = String(input);
 				if (failing?.test(url)) throw new TypeError("fetch failed");
 				return providersDevAnswer(data, url, [], 200, init)!;
 			});
 		serve(a, null);
-		const before = await fetchDataset(agentDir, refs);
-		expect(before.held).toEqual({ dataset: "A", generatedAt: "2027-03-01T00:00:00.000Z", latest: true });
+		vi.setSystemTime(new Date("2027-03-01T00:00:00.000Z"));
+		const client1 = new ReadingsClient({ agentDir });
+		await client1.ensureProviders(["acme"]);
+		expect(client1.getCatalog().snapshot).toEqual({
+			contract_version: 2,
+			dataset_version: "A",
+			generated_at: "2027-03-01T00:00:00.000Z",
+		});
+		expect(client1.getCatalog().latest).toBe(true);
+
 		vi.setSystemTime(new Date("2027-03-04T00:00:00.000Z"));
 		const b = exampleDataset();
-		b.meta = { ...(b.meta as object), dataset_version: "B", generated_at: "2027-03-04T00:00:00.000Z" };
-		b.summaries.find((one) => one.ref === "acme/acme-large")!.safe.input_window.value = 500_000;
-		b.listings.find((one) => one.provider === "acme")!.models[0].max_output = 1;
-		serve(b, /\/providers\//);
-		const after = await fetchDataset(agentDir, refs);
-		// Dataset A whole: its summaries and its listing, not B's listing beside A's summaries; and said as not the latest.
-		expect(after.held).toEqual({ dataset: "A", generatedAt: "2027-03-01T00:00:00.000Z", latest: false });
-		expect((after.meta as { dataset_version: string }).dataset_version).toBe("A");
-		expect(after.summaries).toHaveLength(a.summaries.filter((one) => one.provider === "acme").length);
-		expect(after.listings).toEqual(a.listings.filter((one) => one.provider === "acme"));
-		// The read that brings B whole: B.
+		b.meta = { ...b.meta, dataset_version: "B", generated_at: "2027-03-04T00:00:00.000Z" };
+		(readingOf(b, "acme/acme-large") as unknown as { limits: { input_window: number } }).limits.input_window =
+			500_000;
+		serve(b, /\/readings\//);
+		const client2 = new ReadingsClient({ agentDir });
+		await client2.ensureProviders(["acme"]);
+		expect(client2.getCatalog().snapshot?.dataset_version).toBe("A");
+		expect(client2.getCatalog().latest).toBe(false);
+		expect(client2.getCatalog().lookup("acme/acme-large")?.limits.input_window).toBe(400_000);
+
 		serve(b, null);
 		vi.setSystemTime(new Date("2027-03-05T00:00:00.000Z"));
-		const whole = await fetchDataset(agentDir, refs);
-		expect(whole.held).toEqual({ dataset: "B", generatedAt: "2027-03-04T00:00:00.000Z", latest: true });
+		const client3 = new ReadingsClient({ agentDir });
+		await client3.ensureProviders(["acme"]);
+		expect(client3.getCatalog().snapshot?.dataset_version).toBe("B");
+		expect(client3.getCatalog().latest).toBe(true);
+		expect(client3.getCatalog().lookup("acme/acme-large")?.limits.input_window).toBe(500_000);
 	});
 
 	it("providers.dev not answering: the copy on disk, however old; none held: unknown", async () => {
@@ -546,23 +571,27 @@ describe("providers.dev's answers, kept a day, asked again with If-None-Match", 
 	});
 });
 
-describe("the effort switch and the default effort, as providers.dev publishes them (the summary's effort, API 1.28.0)", () => {
+describe("the effort switch and the default effort, as providers.dev v2 publishes them", () => {
 	type Effort = {
 		updates: boolean | null;
 		default: string | null;
-		apis: Array<{ api: string; updates: boolean | null; default: string | null }>;
+		apis?: Partial<Record<"responses" | "messages", { updates: boolean | null; default: string | null }>>;
 	};
-	/** The dataset with a summary's `effort` set; undefined: removed, as in a copy from before 1.28.0. */
-	const withEffort = (efforts: Record<string, Effort | undefined>, full?: Record<string, unknown>) => {
-		const data = exampleDataset() as WorkedExamples["dataset"] & { full?: Record<string, unknown> };
+	const withEffort = (efforts: Record<string, Effort>) => {
+		const data = exampleDataset();
 		for (const [ref, effort] of Object.entries(efforts)) {
-			const summary = data.summaries.find((one) => one.ref === ref) as Record<string, unknown>;
-			if (effort === undefined) delete summary.effort;
-			else summary.effort = { ...effort, default_from: null };
+			const rd = readingOf(data, ref) as unknown as {
+				apis: Record<string, { effort_updates: boolean | null; effort_default: string | null }>;
+			};
+			for (const api of ["responses", "messages"] as const) {
+				const spec = effort.apis?.[api];
+				rd.apis[api]!.effort_updates = spec ? spec.updates : effort.updates;
+				rd.apis[api]!.effort_default = spec ? spec.default : effort.default;
+			}
 		}
-		return full ? { ...data, full } : data;
+		return data;
 	};
-	const effort = (updates: boolean | null, value: string | null, apis: Effort["apis"] = []): Effort => ({
+	const effort = (updates: boolean | null, value: string | null, apis?: Effort["apis"]): Effort => ({
 		updates,
 		default: value,
 		apis,
@@ -576,53 +605,32 @@ describe("the effort switch and the default effort, as providers.dev publishes t
 		expect(loaded.effortGaps?.map((gap) => gap.id)).not.toContain("acme-large");
 	});
 
-	it("the item of effort.apis for the model's format (responses) first, then the entry's own", async () => {
+	it("uses the API-specific effort spec for responses vs messages", async () => {
 		const own = await load({
 			data: withEffort({
-				"acme/acme-large": effort(true, "high", [{ api: "responses", updates: false, default: "low" }]),
+				"acme/acme-large": effort(true, "high", { responses: { updates: false, default: "low" } }),
 			}),
 		});
 		expect(own.models["acme-large"]!.compat).toEqual({ supportsMidConvoEffort: false });
 		expect(own.models["acme-large"]!.reasoningDefault).toBe("low");
-		// An item for another format (messages) is not the model's: the entry's own.
 		const other = await load({
 			data: withEffort({
-				"acme/acme-large": effort(true, "high", [{ api: "messages", updates: false, default: "low" }]),
+				"acme/acme-large": effort(true, "high", { messages: { updates: false, default: "low" } }),
 			}),
 		});
 		expect(other.models["acme-large"]!.compat).toEqual({ supportsMidConvoEffort: true });
 		expect(other.models["acme-large"]!.reasoningDefault).toBe("high");
 	});
 
-	it("a coding plan no plan page speaks for: the full record's models.dev default (max) is not read, nothing is sent for it", async () => {
-		// The plan's entry, with levels; 105.0.15 read capabilities.reasoning.default of the entry in full and
-		// registered max. providers.dev publishes no default for it (effort null): none is registered.
-		const full = {
-			"acme-plan/acme-large": {
-				id: "acme-large",
-				capabilities: {
-					effort_updates: true,
-					reasoning: { supported: true, default: { type: "effort", value: "max" } },
-				},
-				api: {},
-			},
-		};
+	it("unknown effort leaves Pi's own behaviour untouched and reports the gap", async () => {
 		const loaded = await load({
-			data: withEffort({ "acme-plan/acme-large": effort(null, null) }, full),
+			data: withEffort({ "acme-plan/acme-large": effort(null, null) }),
 			accounts: { ...ACCOUNTS, "acme-large": [account("oauth", ["acme-plan/acme-large"])] },
 		});
 		const large = loaded.models["acme-large"]!;
 		expect(large.reasoning).toBe(true);
 		expect(large).not.toHaveProperty("reasoningDefault");
 		expect(large).not.toHaveProperty("compat");
-		expect(loaded.effortGaps).toContainEqual({ id: "acme-large", switchUnknown: true, defaultUnknown: true });
-	});
-
-	it("a copy from before 1.28.0 (no effort): unknown, Pi's own behaviour, listed for the report with what is unknown", async () => {
-		const loaded = await load({ data: withEffort({ "acme/acme-large": undefined }) });
-		const large = loaded.models["acme-large"]!;
-		expect(large).not.toHaveProperty("compat");
-		expect(large).not.toHaveProperty("reasoningDefault");
 		expect(loaded.effortGaps).toContainEqual({ id: "acme-large", switchUnknown: true, defaultUnknown: true });
 	});
 
@@ -636,8 +644,7 @@ describe("the effort switch and the default effort, as providers.dev publishes t
 		expect(noSwitch.effortGaps).toContainEqual({ id: "acme-large", switchUnknown: true, defaultUnknown: false });
 	});
 
-	it("several entries (R8): the one they all state; unknown where two differ or one states none", async () => {
-		// A login on acme-plan/acme-large, its API fallback on acme/acme-large: both list low to high.
+	it("several entries: the one they all state; unknown where two differ or one states none", async () => {
 		const pair = async (login: Effort, key: Effort) =>
 			(
 				await load({
@@ -671,7 +678,6 @@ describe("Fast with an account whose support is unknown", () => {
 		controller.setServiceTiers(Object.values(models));
 		expect(controller.getServiceTierFor("acme-fast")).toBeUndefined();
 		expect(controller.isTierSupportUnknown("acme-fast")).toBe(true);
-		// Every account named: the tier is sent, nothing unknown.
 		const named = (await load({ fast: true })).models["acme-fast"]!;
 		expect(named.serviceTiers).toEqual(["priority"]);
 		expect(named.serviceTiersUnknown).toBeUndefined();
@@ -691,8 +697,10 @@ describe("Claude's off, only where providers.dev lists none", () => {
 			expect(unlisted.api).toBe("anthropic-messages");
 			expect(unlisted.thinkingLevelMap?.off).toBeNull();
 			const data = exampleDataset();
-			for (const listing of data.listings)
-				for (const row of listing.models) if (row.reasoning?.levels) row.reasoning.levels.unshift("none");
+			const rd = readingOf(data, "acme/acme-large") as unknown as {
+				apis: Record<string, { effort_levels: string[] | null }>;
+			};
+			for (const spec of Object.values(rd.apis)) spec.effort_levels = ["none", ...(spec.effort_levels ?? [])];
 			const listed = (await load({ claude: "on", owners, data })).models["acme-large"]!;
 			expect(listed.thinkingLevelMap?.off).toBe("o");
 		} finally {
@@ -704,24 +712,25 @@ describe("Claude's off, only where providers.dev lists none", () => {
 describe("the last complete dataset is kept until a newer one is complete", () => {
 	it("A complete, then B partial, then C partial: the values are still A's", async () => {
 		const dir = mkdtempSync(join(tmpdir(), "provimux-partials-"));
-		const refs = ["acme/acme-large"];
-		const held = [];
+		const held: Array<[string | undefined, boolean, boolean]> = [];
 		for (const [i, tag] of ["A", "B", "C"].entries()) {
 			const data = exampleDataset();
-			data.meta = { dataset_version: tag, generated_at: `2027-03-0${1 + i}T00:00:00Z` } as never;
-			// After A, the provider's answer cannot be read; its listing and /meta can.
+			data.meta = { ...data.meta, dataset_version: tag, generated_at: `2027-03-0${1 + i}T00:00:00Z` };
 			vi.stubGlobal("fetch", async (input: unknown, init?: { headers?: unknown }) => {
 				const url = String(input);
-				if (i > 0 && url.includes("/providers/")) throw new TypeError("fetch failed");
+				if (i > 0 && url.includes("/readings/")) throw new TypeError("fetch failed");
 				return providersDevAnswer(data, url, [], 200, init)!;
 			});
-			const read = await fetchDataset(dir, refs, undefined, Date.UTC(2027, 2, 1) + i * 90_000_000);
-			held.push([read.held, read.summaries.length]);
+			const now = Date.UTC(2027, 2, 1) + i * 90_000_000;
+			const client = new ReadingsClient({ agentDir: dir, now: () => now });
+			await client.ensureProviders(["acme"]);
+			const cat = client.getCatalog();
+			held.push([cat.snapshot?.dataset_version, cat.latest, cat.hasProvider("acme")]);
 		}
-		// A's summaries of the provider asked: as many as the examples' dataset has.
-		const acme = exampleDataset().summaries.filter((one) => one.provider === "acme").length;
-		expect(held[0]).toEqual([{ dataset: "A", generatedAt: "2027-03-01T00:00:00Z", latest: true }, acme]);
-		expect(held[1]).toEqual([{ dataset: "A", generatedAt: "2027-03-01T00:00:00Z", latest: false }, acme]);
-		expect(held[2]).toEqual([{ dataset: "A", generatedAt: "2027-03-01T00:00:00Z", latest: false }, acme]);
+		expect(held).toEqual([
+			["A", true, true],
+			["A", false, true],
+			["A", false, true],
+		]);
 	});
 });

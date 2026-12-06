@@ -16,9 +16,9 @@ import {
 	toPiModel,
 	UNKNOWN_VALUES,
 } from "../extensions/lib.ts";
-import type { RegisteredValues } from "../extensions/registered.ts";
-import { exampleDataset, providersDevAnswer, withEntry } from "./providers-dev-fixture.ts";
-import { served } from "./provimux-fixture.ts";
+import type { RouteEstimate } from "../extensions/readings/index.ts";
+import { exampleDataset, providersDevAnswer, readingOf, withEntry } from "./providers-dev-fixture.ts";
+import { hasProtocol3Header, served } from "./provimux-fixture.ts";
 
 const CATALOG = buildClaudeFormatCatalog([
 	{
@@ -111,12 +111,12 @@ describe("toPiModel with the Claude format", () => {
 		supports_reasoning_effort_updates: true,
 	};
 	const entry = claudeFormatFor("claude-opus-5-5", new Map([["claude-opus-5-5", "anthropic"]]), CATALOG);
-	const values: RegisteredValues = {
+	const values: RouteEstimate = {
 		...UNKNOWN_VALUES,
 		entries: ["claude-subscription/claude-opus-5-5"],
-		window: 200_000,
+		input_window: 200_000,
 		max_output: 64_000,
-		reasoning_levels: ["low", "medium", "high", "max"],
+		effort_levels: ["low", "medium", "high", "max"],
 		effort_updates: true,
 	};
 
@@ -178,17 +178,20 @@ describe("loadMappedModels with claudeMessages", () => {
 			"acme/acme-fast",
 		);
 		if (!withOutputLimit) {
-			const summary = data.summaries.find((one) => one.ref === "anthropic/claude-opus-5-5")!;
-			summary.safe.max_output.value = null;
-			data.listings = data.listings.filter((one) => one.provider !== "anthropic");
+			const rd = readingOf(data, "anthropic/claude-opus-5-5") as unknown as {
+				limits: { max_output: number | null };
+				limit_notes: { max_output: { source: string | null } };
+			};
+			rd.limits.max_output = null;
+			rd.limit_notes.max_output.source = null;
 		}
 		return data;
 	};
 	function mockCpa(withOutputLimit = true) {
 		const data = dataset(withOutputLimit);
-		return vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+		return vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
 			const url = String(input);
-			const answer = providersDevAnswer(data, url);
+			const answer = providersDevAnswer(data, url, undefined, 200, init);
 			if (answer) return answer;
 			if (url.includes("client_version")) {
 				return new Response(
@@ -200,10 +203,8 @@ describe("loadMappedModels with claudeMessages", () => {
 					}),
 				);
 			}
-			if (url.endsWith("/v1/models?include=entries")) {
-				const account = (entry: string) => [
-					{ provider: "x", kind: "apikey", answered: [{ entry, on: "2027-01-09" }] },
-				];
+			if (hasProtocol3Header(init?.headers)) {
+				const account = (entry: string) => [{ provider: "x", kind: "apikey", answered: [entry] }];
 				return new Response(
 					JSON.stringify(
 						served({
@@ -262,7 +263,7 @@ describe("loadMappedModels with claudeMessages", () => {
 		const fetchMock = mockCpa();
 		const loaded = await loadMappedModels("http://cpa.invalid", "key", false, agentDir());
 		expect(loaded.models.every((m) => m.api === undefined)).toBe(true);
-		expect(fetchMock.mock.calls.filter(([input]) => String(input).includes("include=entries"))).toHaveLength(1);
+		expect(fetchMock.mock.calls.filter(([, init]) => hasProtocol3Header(init?.headers))).toHaveLength(1);
 		expect(loaded).not.toHaveProperty("claudeMessages");
 	});
 });
@@ -273,12 +274,12 @@ describe("Claude Fable 5.2 with Pi's own catalog (the review's case)", () => {
 		const entry = claudeFormatFor("claude-fable-5-2", new Map([["claude-fable-5-2", "anthropic"]]), catalog);
 		expect(entry).toBeDefined();
 		// The live listing of claude-subscription/claude-fable-5-2 on 2026-12-01.
-		const values: RegisteredValues = {
+		const values: RouteEstimate = {
 			...UNKNOWN_VALUES,
 			entries: ["claude-subscription/claude-fable-5-2"],
-			window: 1_000_000,
+			input_window: 1_000_000,
 			max_output: 128_000,
-			reasoning_levels: ["low", "medium", "high", "xhigh", "max"],
+			effort_levels: ["low", "medium", "high", "xhigh", "max"],
 		};
 		const model = toPiModel({ slug: "claude-fable-5-2" }, values, undefined, entry)!;
 		expect(getSupportedThinkingLevels(model as never)).toEqual(["low", "medium", "high", "xhigh", "max"]);

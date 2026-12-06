@@ -1,13 +1,13 @@
-// The saved model list is shared with 105.0.15 both ways: its mark is the same, so either version reads the other's
-// list (offline, on a gateway that does not answer, in a window opened before an update). The one value 105.0.15 put
-// there that this version does not use, the default effort it read from an entry's full record (models.dev's, `max` on
-// the coding plans), and the switch with it, are never taken from a saved list: they are worked out again from
-// providers.dev's answers held whenever a saved list is used.
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+// Saved model lists use v2 `VALUES_SOURCE` and Protocol-3 `route: GatewayAccount[]`.
+// Legacy v1 `provimux-models.json` files (e.g. `105.0.15` / `v105.1.1`) are ignored cleanly without
+// deleting or mutating legacy `providers-dev-data.json` on disk; v2 saved lists reprice offline from
+// `providers-dev-readings-v2.json`.
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+	loadModelsCache,
 	type MappedModels,
 	MODEL_FORMATS,
 	MODELS_CACHE_FILE_NAME,
@@ -17,9 +17,9 @@ import {
 	saveModelsCache,
 	VALUES_SOURCE,
 } from "../extensions/lib.ts";
-import { fetchDataset } from "../extensions/providers-dev.ts";
-import { gatewayRoute } from "../extensions/registered.ts";
-import { exampleDataset, providersDevAnswer, withEntry } from "./providers-dev-fixture.ts";
+import { ReadingsClient, readingsCachePath } from "../extensions/readings/index.ts";
+import { exampleDataset, providersDevAnswer, readingOf, withEntry } from "./providers-dev-fixture.ts";
+import { hasProtocol3Header, marker, provimuxList } from "./provimux-fixture.ts";
 
 const BASE = "http://127.0.0.1:18599";
 const KEY = "fixture-key";
@@ -31,27 +31,31 @@ afterEach(() => {
 	for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
 
-type Effort = { updates: boolean | null; default: string | null } | undefined;
-
-/** An agent folder with providers.dev's answers held for glm-5.3, its summary's effort as given (undefined: none, before 1.28.0). */
-async function heldWith(effort: Effort): Promise<string> {
-	const agentDir = mkdtempSync(join(tmpdir(), "pi-provimux-shared-"));
+async function heldV2Dir(effort?: { updates: boolean | null; default: string | null }): Promise<string> {
+	const agentDir = mkdtempSync(join(tmpdir(), "pi-provimux-saved-v2-"));
 	dirs.push(agentDir);
 	const data = withEntry(exampleDataset(), GLM);
-	const summary = data.summaries.find((one) => one.ref === GLM) as Record<string, unknown>;
-	if (effort) summary.effort = { ...effort, default_from: null, apis: [] };
-	else delete summary.effort;
-	vi.stubGlobal(
-		"fetch",
-		async (input: unknown) => providersDevAnswer(data, String(input)) ?? new Response("", { status: 404 }),
-	);
-	await fetchDataset(agentDir, [GLM]);
-	vi.unstubAllGlobals();
+	const rd = readingOf(data, GLM) as unknown as {
+		apis: Record<string, { effort_updates: boolean | null; effort_default: string | null }>;
+	};
+	for (const api of Object.keys(rd.apis)) {
+		rd.apis[api] = {
+			...rd.apis[api]!,
+			effort_updates: effort?.updates ?? null,
+			effort_default: effort?.default ?? null,
+		};
+	}
+	const client = new ReadingsClient({
+		agentDir,
+		fetch: (async (input, init) =>
+			providersDevAnswer(data, String(input), undefined, 200, init) ??
+			new Response("", { status: 404 })) as typeof fetch,
+	});
+	await client.ensureProviders(["zai-coding-plan"]);
 	return agentDir;
 }
 
-/** glm-5.3 as 105.0.15 saved it: models.dev's max from the full record, the switch false, a route that names it. */
-function savedBy105015(overrides: Partial<PiProviderModel> = {}): PiProviderModel {
+function savedV2Model(overrides: Partial<PiProviderModel> = {}): PiProviderModel {
 	return {
 		id: "glm-5.3",
 		name: "glm-5.3 · api.z.ai api",
@@ -60,152 +64,104 @@ function savedBy105015(overrides: Partial<PiProviderModel> = {}): PiProviderMode
 		cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
 		contextWindow: 200_000,
 		maxTokens: 64_000,
-		reasoningDefault: "max",
 		compat: { supportsMidConvoEffort: false },
 		thinkingLevelMap: { off: null, minimal: null, low: "low", medium: null, high: "high", xhigh: null, max: "max" },
-		route: gatewayRoute("glm-5.3", [
+		route: [
 			{
 				provider: "openai-compatibility",
 				kind: "apikey",
+				priority: 0,
 				host: "api.z.ai",
-				answered: [GLM],
-				expected: GLM,
-				adds: {},
+				forecast: {
+					gateway_protocol: 3,
+					account: marker("zai"),
+					model: "glm-5.3",
+					answered: [GLM],
+					expected: GLM,
+					adds: {},
+					billing_mode: null,
+				},
 			},
-		]),
+		],
 		...overrides,
-	} as PiProviderModel;
+	};
 }
 
-/** A list as 105.0.15 writes it: the same marks, its start notice's effortUnknown, no effortGaps. */
-function save105015(agentDir: string, models: PiProviderModel[]): void {
+function saveV2List(agentDir: string, models: PiProviderModel[]): void {
 	const endpoints = resolveEndpoints(BASE);
-	const list = {
+	const list: MappedModels = {
 		models,
 		fastModelIds: [],
 		inferenceBaseUrl: endpoints.inferenceBaseUrl,
 		modelsUrl: endpoints.modelsUrl,
 		claudeMessages: "off",
 		namesEntries: true,
-		effortUnknown: ["claude-opus-5-5"],
-		values: "providers.dev as published, 3",
+		values: VALUES_SOURCE,
 		formats: MODEL_FORMATS,
-	} as unknown as MappedModels;
+	};
 	saveModelsCache(agentDir, list, Date.now(), KEY);
 }
 
-const offline = (agentDir: string) => resolveMappedModels(agentDir, BASE, KEY, { offline: true });
+describe("v2 saved model list and upgrade from legacy v1 cache", () => {
+	it("uses the v2 VALUES_SOURCE marker and ignores legacy v1 saved model lists", async () => {
+		expect(VALUES_SOURCE).toBe("providers.dev readings v2, 1");
+		const agentDir = mkdtempSync(join(tmpdir(), "pi-provimux-legacy-"));
+		dirs.push(agentDir);
+		const endpoints = resolveEndpoints(BASE);
+		// Legacy v105.1.1 cache + legacy providers-dev-data.json
+		const legacyDataPath = join(agentDir, "providers-dev-data.json");
+		writeFileSync(legacyDataPath, '{"schema":1,"legacy":true}\n', "utf8");
+		saveModelsCache(
+			agentDir,
+			{
+				models: [],
+				fastModelIds: [],
+				inferenceBaseUrl: endpoints.inferenceBaseUrl,
+				modelsUrl: endpoints.modelsUrl,
+				values: "providers.dev as published, 3" as unknown as typeof VALUES_SOURCE,
+				formats: MODEL_FORMATS,
+			},
+			Date.now(),
+			KEY,
+		);
+		expect(loadModelsCache(agentDir, BASE, KEY)).toBeNull();
 
-describe("a list saved by 105.0.15, read by this version", () => {
-	it("is read as it is: its mark is this version's, unchanged", () => {
-		expect(VALUES_SOURCE).toBe("providers.dev as published, 3");
+		// Online refresh writes clean v2 cache and v2 readings file (0600) while leaving legacy providers-dev-data.json untouched.
+		const data = withEntry(exampleDataset(), GLM);
+		vi.stubGlobal("fetch", async (input: unknown, init?: RequestInit) => {
+			const url = String(input);
+			const pd = providersDevAnswer(data, url, undefined, 200, init);
+			if (pd) return pd;
+			if (url.includes("client_version")) return Response.json({ models: [{ slug: "glm-5.3" }] });
+			if (hasProtocol3Header(init?.headers)) {
+				return Response.json(
+					provimuxList([{ id: "glm-5.3", accounts: [{ provider: "zai", kind: "apikey", answered: [GLM] }] }]),
+				);
+			}
+			return new Response("", { status: 404 });
+		});
+		const { loaded, fromCache } = await resolveMappedModels(agentDir, BASE, KEY);
+		expect(fromCache).toBe(false);
+		expect(loaded.models.map((m) => m.id)).toEqual(["glm-5.3"]);
+		expect(readFileSync(legacyDataPath, "utf8")).toBe('{"schema":1,"legacy":true}\n');
+		const v2Path = readingsCachePath(agentDir);
+		expect(existsSync(v2Path)).toBe(true);
+		expect(statSync(v2Path).mode & 0o777).toBe(0o600);
 	});
 
-	it("offline: every model is registered; models.dev's max is not taken, the switch is providers.dev's", async () => {
-		const agentDir = await heldWith({ updates: false, default: null });
-		save105015(agentDir, [savedBy105015(), savedBy105015({ id: "glm-5.3-air", name: "glm-5.3-air" })]);
-		const { loaded, fromCache } = await offline(agentDir);
+	it("reads a v2 saved list offline and reprices from the held v2 readings catalog", async () => {
+		const agentDir = await heldV2Dir({ updates: false, default: null });
+		saveV2List(agentDir, [savedV2Model(), savedV2Model({ id: "glm-5.3-air", name: "glm-5.3-air" })]);
+		const { loaded, fromCache } = await resolveMappedModels(agentDir, BASE, KEY, { offline: true });
 		expect(fromCache).toBe(true);
 		expect(loaded.models.map((model) => model.id)).toEqual(["glm-5.3", "glm-5.3-air"]);
 		for (const model of loaded.models) {
-			expect(model).not.toHaveProperty("reasoningDefault");
-			expect(model.compat).toEqual({ supportsMidConvoEffort: false });
-			// Everything else as saved.
+			expect(model.cost.input).toBe(2);
+			expect(model.cost.output).toBe(10);
 			expect(model.thinkingLevelMap?.max).toBe("max");
 			expect(model.contextWindow).toBe(200_000);
 		}
-		expect(loaded.effortGaps).toEqual([
-			{ id: "glm-5.3", switchUnknown: false, defaultUnknown: true },
-			{ id: "glm-5.3-air", switchUnknown: false, defaultUnknown: true },
-		]);
-		expect(loaded).not.toHaveProperty("effortUnknown");
-	});
-
-	it("a default and a switch providers.dev publishes are set, whatever was saved", async () => {
-		const agentDir = await heldWith({ updates: true, default: "high" });
-		save105015(agentDir, [savedBy105015()]);
-		const [model] = (await offline(agentDir)).loaded.models;
-		expect(model!.reasoningDefault).toBe("high");
-		expect(model!.compat).toEqual({ supportsMidConvoEffort: true });
-	});
-
-	it("answers held from before 1.28.0 (no effort): both unknown, neither taken from the list", async () => {
-		const agentDir = await heldWith(undefined);
-		save105015(agentDir, [
-			savedBy105015({ compat: { supportsMidConvoEffort: true, supportsMaxOutputTokens: false } }),
-		]);
-		const { loaded } = await offline(agentDir);
-		const [model] = loaded.models;
-		expect(model).not.toHaveProperty("reasoningDefault");
-		// The other switches as saved.
-		expect(model!.compat).toEqual({ supportsMaxOutputTokens: false });
-		expect(loaded.effortGaps).toEqual([{ id: "glm-5.3", switchUnknown: true, defaultUnknown: true }]);
-	});
-
-	it("a model without levels carries neither", async () => {
-		const agentDir = await heldWith({ updates: true, default: "high" });
-		save105015(agentDir, [savedBy105015({ reasoning: false })]);
-		const [model] = (await offline(agentDir)).loaded.models;
-		expect(model).not.toHaveProperty("reasoningDefault");
-		expect(model).not.toHaveProperty("compat");
-	});
-
-	it("online, a model the server stops listing is kept a while: its effort too is worked out again", async () => {
-		const agentDir = await heldWith({ updates: false, default: null });
-		save105015(agentDir, [savedBy105015()]);
-		vi.stubGlobal("fetch", async (input: unknown) => {
-			const url = String(input);
-			if (url.startsWith("https://providers.dev/")) return new Response("", { status: 503 });
-			if (url.includes("include=entries"))
-				return Response.json({ contract: 2, data: [{ id: "other", accounts: [] }] });
-			return Response.json({ models: [{ slug: "other", display_name: "other" }] });
-		});
-		const { loaded } = await resolveMappedModels(agentDir, BASE, KEY, { forceRefresh: true });
-		const glm = loaded.models.find((model) => model.id === "glm-5.3");
-		expect(glm?.stale).toBe(true);
-		expect(glm).not.toHaveProperty("reasoningDefault");
-		expect(glm!.compat).toEqual({ supportsMidConvoEffort: false });
-	});
-});
-
-describe("a list saved by this version, read by 105.0.15", () => {
-	it("is written with 105.0.15's marks, and holds the effort providers.dev publishes", async () => {
-		const agentDir = await heldWith({ updates: false, default: null });
-		save105015(agentDir, [savedBy105015()]);
-		vi.stubGlobal("fetch", async (input: unknown) => {
-			const url = String(input);
-			if (url.startsWith("https://providers.dev/")) return new Response("", { status: 503 });
-			if (url.includes("include=entries"))
-				return Response.json({
-					contract: 2,
-					data: [
-						{
-							id: "glm-5.3",
-							owned_by: "zhipu",
-							accounts: [
-								{
-									provider: "openai-compatibility",
-									kind: "apikey",
-									host: "api.z.ai",
-									answered: [{ entry: GLM, on: "2026-12-03" }],
-									expected: GLM,
-									adds: {},
-								},
-							],
-						},
-					],
-				});
-			return Response.json({ models: [{ slug: "glm-5.3", display_name: "glm-5.3" }] });
-		});
-		await resolveMappedModels(agentDir, BASE, KEY, { forceRefresh: true, replaceCache: true });
-		const written = JSON.parse(readFileSync(join(agentDir, MODELS_CACHE_FILE_NAME), "utf8"));
-		// What 105.0.15's reader asks of a saved list: these marks, the URLs, the arrays and the key's fingerprint.
-		expect([written.values, written.formats]).toEqual(["providers.dev as published, 3", MODEL_FORMATS]);
-		expect(Array.isArray(written.models) && Array.isArray(written.fastModelIds)).toBe(true);
-		expect(typeof written.keyId).toBe("string");
-		const glm = written.models.find((model: PiProviderModel) => model.id === "glm-5.3");
-		expect(glm).not.toHaveProperty("reasoningDefault");
-		// This version reads it back.
-		expect((await offline(agentDir)).loaded.models.map((model) => model.id)).toEqual(["glm-5.3"]);
+		// Cache file remains valid JSON on disk.
+		expect(JSON.parse(readFileSync(join(agentDir, MODELS_CACHE_FILE_NAME), "utf8")).values).toBe(VALUES_SOURCE);
 	});
 });

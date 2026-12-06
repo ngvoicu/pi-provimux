@@ -2,6 +2,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import type { GatewayAccount } from "../extensions/gateway.ts";
 import { baseUrlFor } from "../extensions/index.ts";
 import {
 	ANTHROPIC_MESSAGES_API,
@@ -14,9 +15,8 @@ import {
 	resolveEndpoints,
 	servedByOpenAIKeysOnly,
 } from "../extensions/lib.ts";
-import type { Account } from "../extensions/sources.ts";
 import { exampleDataset, providersDevAnswer, withEntry } from "./providers-dev-fixture.ts";
-import { served } from "./provimux-fixture.ts";
+import { hasProtocol3Header, served } from "./provimux-fixture.ts";
 
 const tempDirs: string[] = [];
 function agentDir(): string {
@@ -29,8 +29,14 @@ afterEach(() => {
 	vi.restoreAllMocks();
 });
 
-const key = (host = "api.openai.com"): Account => ({ provider: "codex", kind: "apikey", host });
-const login: Account = { provider: "codex", kind: "oauth" };
+const key = (host = "api.openai.com"): GatewayAccount => ({
+	provider: "codex",
+	kind: "apikey",
+	priority: 0,
+	host,
+	forecast: null,
+});
+const login: GatewayAccount = { provider: "codex", kind: "oauth", priority: 0, host: null, forecast: null };
 
 describe("servedByOpenAIKeysOnly and openaiFormatFor", () => {
 	const catalog = buildClaudeFormatCatalog([{ id: "gpt-6.1-sol", compat: { supportsStrictMode: true } }]);
@@ -47,7 +53,9 @@ describe("servedByOpenAIKeysOnly and openaiFormatFor", () => {
 		expect(servedByOpenAIKeysOnly([login])).toBe(false);
 		expect(servedByOpenAIKeysOnly([key(), login])).toBe(false);
 		expect(
-			servedByOpenAIKeysOnly([{ provider: "openai-compatible-or", kind: "apikey", host: "openrouter.ai" }]),
+			servedByOpenAIKeysOnly([
+				{ provider: "openai-compatible-or", kind: "apikey", priority: 0, host: "openrouter.ai", forecast: null },
+			]),
 		).toBe(false);
 		expect(servedByOpenAIKeysOnly([])).toBe(false);
 		expect(servedByOpenAIKeysOnly(undefined)).toBe(false);
@@ -67,7 +75,12 @@ describe("servedByOpenAIKeysOnly and openaiFormatFor", () => {
 });
 
 describe("the route table: which format each kind of model gets", () => {
-	const account = (row: Account, entry: string) => ({ ...row, answered: [{ entry, on: "2026-12-01" }] });
+	const account = (row: Pick<GatewayAccount, "provider" | "kind"> & { host?: string | null }, entry: string) => ({
+		provider: row.provider,
+		kind: row.kind,
+		...(row.host ? { host: row.host } : {}),
+		answered: [entry],
+	});
 	/** Each model's accounts, as the gateway lists them. */
 	const rows: Record<string, { owned_by: string; accounts: unknown[] }> = {
 		// Only OpenAI API keys, in Pi's catalog: Pi's own OpenAI adapter.
@@ -109,13 +122,13 @@ describe("the route table: which format each kind of model gets", () => {
 			"anthropic/claude-opus-5-5",
 		])
 			data = withEntry(data, ref, "acme/acme-fast");
-		return vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+		return vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
 			const url = String(input);
-			const answer = providersDevAnswer(data, url);
+			const answer = providersDevAnswer(data, url, undefined, 200, init);
 			if (answer) return answer;
 			if (url.includes("client_version"))
 				return Response.json({ models: Object.keys(rows).map((slug) => ({ slug, service_tiers: ["priority"] })) });
-			if (url.endsWith("/v1/models?include=entries"))
+			if (hasProtocol3Header(init?.headers))
 				return Response.json(served({ data: Object.entries(rows).map(([id, row]) => ({ id, ...row })) }));
 			return new Response("{}");
 		});

@@ -18,7 +18,7 @@ import {
 	UNKNOWN_VALUES,
 	UNKNOWN_WINDOW,
 } from "../extensions/lib.ts";
-import type { RegisteredValues } from "../extensions/registered.ts";
+import type { RouteEstimate } from "../extensions/readings/index.ts";
 
 const LOOPBACK = "http://127.0.0.1:9";
 
@@ -71,14 +71,14 @@ function answering(sent: Array<Record<string, unknown>>): typeof fetch {
 	};
 }
 
-const known = (window: number | null, max_output: number | null): RegisteredValues => ({
+const known = (input_window: number | null, max_output: number | null): RouteEstimate => ({
 	...UNKNOWN_VALUES,
-	window,
+	input_window,
 	max_output,
 });
 
 /** The model as pi-provimux registers it, in a request format, with what Pi adds to a registered model. */
-function registered(values: RegisteredValues, api: string, format?: { api: string }): Model<Api> {
+function registered(values: RouteEstimate, api: string, format?: { api: string }): Model<Api> {
 	const model = toPiModel({ slug: "gpt-6.2-sol" }, values, undefined, format) as PiProviderModel;
 	return { ...model, api, provider: "provimux", baseUrl: LOOPBACK } as unknown as Model<Api>;
 }

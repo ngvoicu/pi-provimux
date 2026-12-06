@@ -23,10 +23,10 @@ import {
 	saveModelsCache,
 	VALUES_SOURCE,
 } from "../extensions/lib.ts";
-import { dataCachePath, fetchDataset } from "../extensions/providers-dev.ts";
+import { ReadingsClient, readingsCachePath } from "../extensions/readings/index.ts";
 import { resetStartRecords } from "../extensions/start.ts";
-import { exampleDataset, providersDevAnswer, withEntry, withServiceTiers } from "./providers-dev-fixture.ts";
-import { provimuxList, served } from "./provimux-fixture.ts";
+import { exampleDataset, providersDevAnswer, readingOf, withEntry, withServiceTiers } from "./providers-dev-fixture.ts";
+import { hasProtocol3Header, provimuxList, served } from "./provimux-fixture.ts";
 
 const ENV_NAMES = [
 	"PI_CODING_AGENT_DIR",
@@ -110,7 +110,7 @@ function savedList(baseUrl: string, ids: string[], apiKey?: string): void {
  */
 function recordFetch(
 	answer: (url: string, key: string | undefined) => Response | Promise<Response>,
-	first?: (url: string) => Response | undefined,
+	first?: (url: string, init?: RequestInit) => Response | undefined,
 ) {
 	const sent: Array<{ url: string; key?: string }> = [];
 	const spy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
@@ -119,10 +119,11 @@ function recordFetch(
 		const auth = headers.get("authorization");
 		const key = auth ? auth.replace(/^Bearer\s+/i, "") : undefined;
 		sent.push({ url, ...(key ? { key } : {}) });
-		const own = first?.(url);
+		const own = first?.(url, init);
 		if (own) return own;
 		if (/providers\.dev/.test(url)) return new Response("{}", { status: 503 });
-		if (/include=(entries|accounts)/.test(url)) return new Response(JSON.stringify({ object: "list", data: [] }));
+		if (hasProtocol3Header(init?.headers) || (url.endsWith("/v1/models") && !url.includes("client_version")))
+			return new Response(JSON.stringify({ object: "list", data: [] }));
 		return answer(url, key);
 	});
 	return { sent, spy };
@@ -276,9 +277,10 @@ describe("3. pi --offline: nothing is sent", () => {
 	it("providers.dev's answers: the copy on disk only", async () => {
 		process.env.PI_OFFLINE = "1";
 		const { sent } = recordFetch(() => new Response("{}"));
-		const data = await fetchDataset(agentDir, ["openai/gpt-x"]);
+		const client = new ReadingsClient({ agentDir, offline: () => true });
+		await client.ensureProviders(["openai"]);
 		expect(sent).toEqual([]);
-		expect(data.summaries).toEqual([]);
+		expect(client.getCatalog().lookup("openai/gpt-x")).toBeUndefined();
 	});
 });
 
@@ -461,9 +463,9 @@ describe("8. Fast pricing offline", () => {
 		};
 		recordFetch(
 			() => new Response(JSON.stringify({ models: [tiered] })),
-			(url) =>
-				providersDevAnswer(data, url) ??
-				(url.includes("include=entries") ? Response.json(served(listed)) : undefined),
+			(url, init) =>
+				providersDevAnswer(data, url, undefined, 200, init) ??
+				(hasProtocol3Header(init?.headers) ? Response.json(served(listed)) : undefined),
 		);
 		const online = await resolveMappedModels(agentDir, A, "sk-a", {
 			forceRefresh: true,
@@ -534,30 +536,30 @@ describe("9. the startup retry replaces the saved list", () => {
 });
 
 describe("10. prices at their published instant (R4), and providers.dev's copy owner-only", () => {
-	/** USD per million tokens, as price_at_publication gives a rate. */
-	const rates = (input: number, output: number) =>
-		(
-			[
-				["text.input", input],
-				["text.output", output],
-			] as const
-		).map(([meter, amount]) => ({
-			meter,
-			lifetime_s: null,
-			lifetime_value: null,
-			amount,
-			currency: "USD",
-			unit: { name: "token", quantity: 1_000_000 },
-		}));
 	/** openai-codex/gpt-6.2-sol as published: Ultra Fast at 3 times the base price ($6 in) until 2027-03-01, 6 times from then ($12). */
 	function dated() {
 		const data = withServiceTiers(exampleDataset(), "openai-codex/gpt-6.2-sol");
-		const summary = data.summaries.find((one) => one.ref === "openai-codex/gpt-6.2-sol")!;
-		const ultra = summary.price_at_publication.service_tiers.find(
-			(one: { value: string }) => one.value === "ultrafast",
-		);
-		ultra.rates = rates(6, 30);
-		ultra.next_change = { at: "2027-03-01T00:00:00.000Z", rates: rates(12, 60), tiers: [] };
+		const rd = readingOf(data, "openai-codex/gpt-6.2-sol") as unknown as {
+			pricing: { rates: { text: Array<{ when: Record<string, unknown>; value: Record<string, unknown> }> } };
+		};
+		rd.pricing.rates.text = [
+			{
+				when: { service_tier: "standard" },
+				value: { input: 2, output: 10, cache_read: 0.2, cache_write: { "*": 2.5 } },
+			},
+			{
+				when: { service_tier: "priority" },
+				value: { input: 4, output: 20, cache_read: 0.4, cache_write: { "*": 5 } },
+			},
+			{
+				when: { service_tier: "ultrafast", date_range: { from: null, until: "2027-03-01" } },
+				value: { input: 6, output: 30, cache_read: 0.6, cache_write: { "*": 7.5 } },
+			},
+			{
+				when: { service_tier: "ultrafast" },
+				value: { input: 12, output: 60, cache_read: 1.2, cache_write: { "*": 15 } },
+			},
+		];
 		return data;
 	}
 	const sol = { ...codexModel("gpt-6.2-sol"), service_tiers: [{ id: "priority" }] };
@@ -567,8 +569,9 @@ describe("10. prices at their published instant (R4), and providers.dev's copy o
 	const serve = (data: ReturnType<typeof dated>) =>
 		recordFetch(
 			() => new Response(JSON.stringify({ models: [sol] })),
-			(url) =>
-				providersDevAnswer(data, url) ?? (url.includes("include=entries") ? Response.json(listed) : undefined),
+			(url, init) =>
+				providersDevAnswer(data, url, undefined, 200, init) ??
+				(hasProtocol3Header(init?.headers) ? Response.json(listed) : undefined),
 		);
 
 	it("the review's case: registered on Feb 28 at $6, the saved list read offline on Mar 1 counts $12", async () => {
@@ -578,14 +581,12 @@ describe("10. prices at their published instant (R4), and providers.dev's copy o
 			serve(dated());
 			const before = await resolveMappedModels(agentDir, A, "sk-a", { forceRefresh: true, fastMode: "ultrafast" });
 			expect(before.loaded.models[0]?.cost.input).toBe(6);
-			expect(before.loaded.nextPriceChange).toBe("2027-03-01T00:00:00.000Z");
 			vi.restoreAllMocks();
 			vi.setSystemTime(new Date("2027-03-01T02:00:00.000Z"));
 			const { sent } = recordFetch(() => new Response("{}"));
 			const after = await resolveMappedModels(agentDir, A, "sk-a", { offline: true, fastMode: "ultrafast" });
 			expect(sent).toEqual([]);
 			expect(after.loaded.models[0]?.cost.input).toBe(12);
-			expect(after.loaded.nextPriceChange).toBeUndefined();
 		} finally {
 			vi.useRealTimers();
 		}
@@ -652,9 +653,9 @@ describe("10. prices at their published instant (R4), and providers.dev's copy o
 	it("an existing providers.dev copy group- and world-readable (0644) is made 0600 at start, offline too", async () => {
 		saveConfigFile(agentDir, { baseUrl: A, apiKey: "sk-a", apiKeyFor: A });
 		savedList(A, ["m1"], "sk-a");
-		const path = dataCachePath(agentDir);
+		const path = readingsCachePath(agentDir);
 		mkdirSync(join(agentDir, "tmp"), { recursive: true });
-		writeFileSync(path, JSON.stringify({ schema: 2, answers: {} }), { mode: 0o644 });
+		writeFileSync(path, JSON.stringify({ format: 1, meta: null, providers: {} }), { mode: 0o644 });
 		chmodSync(path, 0o644);
 		process.env.PI_OFFLINE = "1";
 		await providerExtension(piMock().pi);
@@ -664,6 +665,6 @@ describe("10. prices at their published instant (R4), and providers.dev's copy o
 	it("providers.dev's copy is written 0600 under umask 022, like the key file and the saved list", async () => {
 		serve(dated());
 		await resolveMappedModels(agentDir, A, "sk-a", { forceRefresh: true });
-		expect(mode(dataCachePath(agentDir))).toBe(0o600);
+		expect(mode(readingsCachePath(agentDir))).toBe(0o600);
 	});
 });

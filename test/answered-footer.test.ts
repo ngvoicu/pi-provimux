@@ -7,9 +7,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { answeredStatus, isAnswer } from "../extensions/answered-footer.ts";
+import { answerLabel, sourceLabel } from "../extensions/gateway.ts";
 import { resolveAnsweredDefault } from "../extensions/lib.ts";
-import { answerLabel, sourceLabel } from "../extensions/sources.ts";
-import { type AnswerCallbacks, answeredStream, answerOf } from "../extensions/upstreams.ts";
+import {
+	type CodexWsAttemptHooks,
+	confirmedAttemptOf,
+	wrapStreamWithProtocol3,
+} from "../extensions/protocol3-transport.ts";
 
 const tempDirs: string[] = [];
 afterEach(() => {
@@ -27,17 +31,19 @@ describe("the footer's words for what answered", () => {
 
 	it("the same words as the model names (sourceLabel), whatever the letter case", () => {
 		const cases = [
-			{ provider: "claude", kind: "oauth" },
-			{ provider: "claude", kind: "apikey" },
-			{ provider: "codex", kind: "oauth" },
-			{ provider: "codex", kind: "apikey", host: "api.openai.com" },
-			{ provider: "antigravity", kind: "oauth" },
-			{ provider: "openai-compatible-openrouter", kind: "apikey" },
-			{ provider: "openai-compatible-acme", kind: "apikey", host: "api.acme.test" },
-			{ provider: "kimi", kind: "oauth" },
+			{ provider: "claude", kind: "oauth" as const },
+			{ provider: "claude", kind: "apikey" as const },
+			{ provider: "codex", kind: "oauth" as const },
+			{ provider: "codex", kind: "apikey" as const, host: "api.openai.com" },
+			{ provider: "antigravity", kind: "oauth" as const },
+			{ provider: "openai-compatible-openrouter", kind: "apikey" as const },
+			{ provider: "openai-compatible-acme", kind: "apikey" as const, host: "api.acme.test" },
+			{ provider: "kimi", kind: "oauth" as const },
 		];
 		for (const credential of cases)
-			expect(answerLabel(credential)).toBe(sourceLabel([{ ...credential, priority: 0 }]));
+			expect(answerLabel(credential)).toBe(
+				sourceLabel([{ ...credential, priority: 0, host: credential.host ?? null }]),
+			);
 		expect(answeredStatus({ provider: "Claude", kind: "OAuth", host: undefined }, false)).toBe(
 			"answered: Anthropic sub",
 		);
@@ -56,7 +62,9 @@ describe("the footer's words for what answered", () => {
 
 	it("a kind without a provider names nobody", () => {
 		expect(answeredStatus({ kind: "oauth", provider: undefined, host: undefined }, true)).toBe("answered: unknown");
-		expect(answeredStatus({ kind: "apikey", provider: 42, host: undefined }, false)).toBeUndefined();
+		expect(
+			answeredStatus({ kind: "apikey", provider: 42 as unknown as string, host: undefined }, false),
+		).toBeUndefined();
 	});
 });
 
@@ -78,16 +86,27 @@ describe("an answer the user sees", () => {
 	});
 });
 
-describe("what answered, carried by the message", () => {
-	/** One request through `answeredStream`: `events` play the provider's part; resolves with its message. */
-	type Callbacks = Required<AnswerCallbacks<unknown>>;
-	async function request(events: (options: Callbacks) => void, responseId?: string) {
-		const message = { role: "assistant", content: [], ...(responseId ? { responseId } : {}) };
-		const stream = answeredStream((_model: unknown, _context: unknown, options: Callbacks) => {
-			events(options);
-			return { result: () => Promise.resolve(message) };
-		});
-		await stream({}, {}, { onResponse: () => {}, onProviderStreamEvent: () => {} }).result();
+describe("what answered, carried by the message (Protocol 3 ConfirmedAttempt)", () => {
+	interface MockCallbacks {
+		onResponse: (r: { status: number; headers: Record<string, string> }, m: unknown) => void;
+		onProviderStreamEvent: (d: unknown, m: unknown) => void;
+		__pmxWsHooks?: CodexWsAttemptHooks;
+	}
+
+	async function request(events: (options: MockCallbacks) => void, responseId?: string) {
+		const message = { role: "assistant", stopReason: "stop", content: [], ...(responseId ? { responseId } : {}) };
+		const stream = wrapStreamWithProtocol3(
+			(_model: { provider: string; id: string; api: string }, _context: unknown, options?: MockCallbacks) => {
+				events(options!);
+				return { result: () => Promise.resolve(message) };
+			},
+			{ providerId: "provimux", isProtocol3: () => true, isCodex: true },
+		);
+		await stream(
+			{ provider: "provimux", id: "m1", api: "provimux-codex-responses" },
+			{},
+			{ onResponse: () => {}, onProviderStreamEvent: () => {} },
+		).result();
 		await Promise.resolve();
 		return message;
 	}
@@ -98,13 +117,13 @@ describe("what answered, carried by the message", () => {
 				{ status: 200, headers: { "X-CPA-AUTH-KIND": "oauth", "X-CPA-AUTH-PROVIDER": "devin" } },
 				{},
 			);
-			options.onProviderStreamEvent({ type: "message_start" }, {});
+			options.onProviderStreamEvent({ type: "message_stop" }, {});
 		});
-		const said = { kind: "oauth", provider: "devin", host: undefined };
-		expect(answerOf(message)).toEqual(said);
-		expect(answerOf({ ...message })).toEqual(said);
-		expect(answerOf(JSON.parse(JSON.stringify(message)))).toBeUndefined();
-		expect(answerOf({ role: "assistant" })).toBeUndefined();
+		const said = { kind: "oauth", provider: "devin" };
+		expect(confirmedAttemptOf(message)?.auth).toEqual(said);
+		expect(confirmedAttemptOf({ ...message })?.auth).toEqual(said);
+		expect(confirmedAttemptOf(JSON.parse(JSON.stringify(message)))).toBeUndefined();
+		expect(confirmedAttemptOf({ role: "assistant" })).toBeUndefined();
 	});
 
 	it("a retried request: the last response's headers", async () => {
@@ -119,29 +138,34 @@ describe("what answered, carried by the message", () => {
 				"x-cpa-auth-host": "api.anthropic.com",
 			};
 			options.onResponse({ status: 200, headers: named }, {});
-			options.onProviderStreamEvent({ type: "message_start" }, {});
+			options.onProviderStreamEvent({ type: "message_stop" }, {});
 		});
-		expect(answerOf(message)).toEqual({ kind: "apikey", provider: "claude", host: "api.anthropic.com" });
+		expect(confirmedAttemptOf(message)?.auth).toEqual({
+			kind: "apikey",
+			provider: "claude",
+			host: "api.anthropic.com",
+		});
 	});
 
 	it("a WebSocket replay: the last response.created's fields", async () => {
 		const message = await request((options) => {
-			options.onProviderStreamEvent(
-				{ type: "response.created", cpa_auth_kind: "oauth", cpa_auth_provider: "devin" },
-				{},
-			);
+			options.__pmxWsHooks?.onWsTurnStart({
+				requestId: "req-1",
+				responseId: "res-1",
+				auth: { kind: "oauth", provider: "devin" },
+			});
 			options.onProviderStreamEvent({ type: "response.failed" }, {});
+			options.__pmxWsHooks?.onWsTurnStart({
+				requestId: "req-2",
+				responseId: "res-2",
+				auth: { kind: "apikey", provider: "openai-compatible-openrouter", host: "openrouter.ai" },
+			});
 			options.onProviderStreamEvent(
-				{
-					type: "response.created",
-					cpa_auth_kind: "apikey",
-					cpa_auth_provider: "openai-compatible-openrouter",
-					cpa_auth_host: "openrouter.ai",
-				},
+				{ type: "response.completed", response: { id: "res-2", status: "completed" } },
 				{},
 			);
 		});
-		expect(answerOf(message)).toEqual({
+		expect(confirmedAttemptOf(message)?.auth).toEqual({
 			kind: "apikey",
 			provider: "openai-compatible-openrouter",
 			host: "openrouter.ai",
@@ -150,44 +174,67 @@ describe("what answered, carried by the message", () => {
 });
 
 describe("each attempt names its own route, or none (Codex WebSocket)", () => {
-	type Callbacks = Required<AnswerCallbacks<unknown>>;
-	async function request(events: Array<Record<string, unknown>>, responseId?: string) {
-		const message = { role: "assistant", content: [], ...(responseId ? { responseId } : {}) };
-		const stream = answeredStream((_model: unknown, _context: unknown, options: Callbacks) => {
-			for (const event of events) options.onProviderStreamEvent(event, {});
-			return { result: () => Promise.resolve(message) };
-		});
-		await stream({}, {}, { onResponse: () => {}, onProviderStreamEvent: () => {} }).result();
-		await Promise.resolve();
-		return answerOf(message);
+	interface MockCallbacks {
+		onResponse: (r: { status: number; headers: Record<string, string> }, m: unknown) => void;
+		onProviderStreamEvent: (d: unknown, m: unknown) => void;
+		__pmxWsHooks?: CodexWsAttemptHooks;
 	}
-	const devin = { cpa_auth_kind: "oauth", cpa_auth_provider: "devin" };
-	const unnamed = { kind: undefined, provider: undefined, host: undefined };
+
+	async function runWs(play: (options: MockCallbacks) => void, responseId?: string) {
+		const message = { role: "assistant", stopReason: "stop", content: [], ...(responseId ? { responseId } : {}) };
+		const stream = wrapStreamWithProtocol3(
+			(_model: { provider: string; id: string; api: string }, _context: unknown, options?: MockCallbacks) => {
+				play(options!);
+				return { result: () => Promise.resolve(message) };
+			},
+			{ providerId: "provimux", isProtocol3: () => true, isCodex: true },
+		);
+		await stream(
+			{ provider: "provimux", id: "m1", api: "provimux-codex-responses" },
+			{},
+			{ onResponse: () => {}, onProviderStreamEvent: () => {} },
+		).result();
+		await Promise.resolve();
+		return confirmedAttemptOf(message);
+	}
+
+	const devin = { kind: "oauth", provider: "devin" };
 	const output = { type: "response.output_text.delta", delta: "ok" };
 	const completed = (id: string) => ({ type: "response.completed", response: { id, status: "completed" } });
 
-	it("a failed attempt Devin opened, replayed without response.created: unnamed", async () => {
-		const lost = { type: "response.created", response: { id: "lost" }, ...devin };
-		const failed = { type: "response.failed", response: { id: "lost", status: "failed" } };
-		expect(await request([lost, failed, output, completed("replay")], "replay")).toEqual(unnamed);
-		// Without pi's response id on the message, the failure alone ends what Devin said.
-		expect(await request([lost, failed, output, completed("replay")])).toEqual(unnamed);
+	it("a failed attempt Devin opened, replayed without response.created: auth is null", async () => {
+		const attempt = await runWs((options) => {
+			options.__pmxWsHooks?.onWsTurnStart({ requestId: "req-1", responseId: "lost", auth: devin });
+			options.onProviderStreamEvent({ type: "response.failed", response: { id: "lost", status: "failed" } }, {});
+			options.onProviderStreamEvent(output, {});
+			options.onProviderStreamEvent(completed("replay"), {});
+		}, "replay");
+		expect(attempt?.auth).toBeNull();
 	});
 
-	it("a response.created of another response than the message's says nothing of it", async () => {
-		const other = { type: "response.created", response: { id: "other" }, ...devin };
-		expect(await request([other, output, completed("mine")], "mine")).toEqual(unnamed);
-		const mine = { type: "response.created", response: { id: "mine" }, ...devin };
-		expect(await request([mine, output, completed("mine")], "mine")).toEqual({
-			kind: "oauth",
-			provider: "devin",
-			host: undefined,
-		});
+	it("a response.created of another response than response.completed fails closed (0 commits)", async () => {
+		const mismatched = await runWs((options) => {
+			options.__pmxWsHooks?.onWsTurnStart({ requestId: "req-other", responseId: "other", auth: devin });
+			options.onProviderStreamEvent(output, {});
+			options.onProviderStreamEvent(completed("mine"), {});
+		}, "mine");
+		expect(mismatched).toBeUndefined();
+
+		const matched = await runWs((options) => {
+			options.__pmxWsHooks?.onWsTurnStart({ requestId: "req-mine", responseId: "mine", auth: devin });
+			options.onProviderStreamEvent(output, {});
+			options.onProviderStreamEvent(completed("mine"), {});
+		}, "mine");
+		expect(matched?.auth).toEqual(devin);
 	});
 
-	it("an answer with no response.created at all: unnamed; nothing heard: nothing", async () => {
-		expect(await request([output, completed("single")], "single")).toEqual(unnamed);
-		expect(await request([])).toBeUndefined();
+	it("an answer with no response.created has null auth; an answer with no terminal frame does not commit", async () => {
+		const single = await runWs((options) => {
+			options.onProviderStreamEvent(output, {});
+			options.onProviderStreamEvent(completed("single"), {});
+		}, "single");
+		expect(single?.auth).toBeNull();
+		expect(await runWs(() => {})).toBeUndefined();
 	});
 });
 

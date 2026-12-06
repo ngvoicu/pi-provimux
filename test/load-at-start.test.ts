@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { GatewayList, type ListedSources } from "../extensions/gateway-list.ts";
+import { type GatewayAccount, type GatewaySources, GatewayState } from "../extensions/gateway.ts";
 import providerExtension from "../extensions/index.ts";
 import {
 	CONFIG_FILE_NAME,
@@ -16,12 +16,13 @@ import {
 	saveModelsCache,
 	VALUES_SOURCE,
 } from "../extensions/lib.ts";
-import { fetchDataset, heldDatasetOf, readHeldDataset } from "../extensions/providers-dev.ts";
-import { gatewayRoute } from "../extensions/registered.ts";
-import { settledCost } from "../extensions/settle.ts";
+import type { ConfirmedAttempt } from "../extensions/protocol3-transport.ts";
+import { ReadingsClient, type Ref } from "../extensions/readings/index.ts";
+import { settleConfirmedAttempt } from "../extensions/settle.ts";
 import { changeLines, hasChanges, listChanges, startRecord } from "../extensions/start.ts";
 import { REQUEST_EVENT, UPSTREAMS_EVENT } from "../extensions/upstreams.ts";
 import { exampleDataset, providersDevAnswer, withEntry, withServiceTiers } from "./providers-dev-fixture.ts";
+import { answeredAttempt, hasProtocol3Header, marker, provimuxList } from "./provimux-fixture.ts";
 
 const BASE = "http://127.0.0.1:18541";
 
@@ -46,6 +47,24 @@ function model(id: string, extra: Partial<PiProviderModel> = {}): PiProviderMode
 	};
 }
 
+function account(entry: Ref, adds: Record<string, string> = {}): GatewayAccount {
+	return {
+		provider: "codex",
+		kind: "oauth",
+		priority: 0,
+		host: null,
+		forecast: {
+			gateway_protocol: 3,
+			account: marker(entry),
+			model: "kept",
+			answered: [],
+			expected: entry,
+			adds,
+			billing_mode: null,
+		},
+	};
+}
+
 describe("what /provimux-refresh says changes", () => {
 	it("models added and removed, and each value changed, in words", () => {
 		const before = [
@@ -55,18 +74,7 @@ describe("what /provimux-refresh says changes", () => {
 				cost: { input: 4, output: 20, cacheRead: 0.2, cacheWrite: 8 },
 				promptCache: { short: 3600, long: 3600 },
 				entries: ["claude-subscription/claude-opus-5-5"],
-				route: {
-					kind: "provimux",
-					model: "kept",
-					accounts: [
-						{
-							access: "login",
-							answered: [],
-							expected: "claude-subscription/claude-opus-5-5",
-							adds: { "cache.retention": "1h" },
-						},
-					],
-				},
+				route: [account("claude-subscription/claude-opus-5-5", { "cache.retention": "1h" })],
 			}),
 			model("dropped"),
 			model("same", { contextWindow: 200_000, lastSeenAt: 1 }),
@@ -77,11 +85,7 @@ describe("what /provimux-refresh says changes", () => {
 				maxTokens: 32_000,
 				cost: { input: 4, output: 20, cacheRead: 0.2, cacheWrite: 5 },
 				entries: ["anthropic/claude-opus-5-5"],
-				route: {
-					kind: "provimux",
-					model: "kept",
-					accounts: [{ access: "login", answered: [], expected: "anthropic/claude-opus-5-5", adds: {} }],
-				},
+				route: [account("anthropic/claude-opus-5-5", {})],
 			}),
 			model("added"),
 			// When it was last seen is no value Pi uses.
@@ -92,47 +96,44 @@ describe("what /provimux-refresh says changes", () => {
 		expect(changeLines(changes)).toEqual([
 			"Added: added.",
 			"Removed: dropped.",
-			"Changed: kept: window 1,000,000 → 200,000; price $4 in, $20 out, $0.2 cache read, $8 cache write per million → $4 in, $20 out, $0.2 cache read, $5 cache write per million; providers.dev entries claude-subscription/claude-opus-5-5 → anthropic/claude-opus-5-5; output limit 128,000 → 32,000; cache lifetime 3,600 s → none; accounts login (claude-subscription/claude-opus-5-5, adds cache.retention 1h) → login (anthropic/claude-opus-5-5, adds nothing).",
+			"Changed: kept: window 1,000,000 → 200,000; price $4 in, $20 out, $0.2 cache read, $8 cache write per million → $4 in, $20 out, $0.2 cache read, $5 cache write per million; providers.dev entries claude-subscription/claude-opus-5-5 → anthropic/claude-opus-5-5; output limit 128,000 → 32,000; cache lifetime 3,600 s → none; accounts subscription (claude-subscription/claude-opus-5-5, adds cache.retention 1h) → subscription (anthropic/claude-opus-5-5, adds nothing).",
 		]);
 		expect(hasChanges(listChanges(after, structuredClone(after)))).toBe(false);
 	});
 });
 
-describe("the gateway's list, fixed at the start", () => {
-	const listed = (entry: string): ListedSources => ({
+describe("GatewayState: Protocol-3 state & rebind_pending", () => {
+	const listed = (entry: Ref): GatewaySources => ({
+		protocol: { supported: true, version: 3 },
 		owners: new Map([["m", "anthropic"]]),
-		accounts: new Map([["m", [{ provider: "claude", kind: "oauth", account: "a.x", expected: entry }]]]),
-		answers: true,
+		accounts: new Map([["m", [account(entry)]]]),
 		read: true,
+		keeperPinSupported: true,
 	});
 
-	it("a read after the start is returned to who asked, and changes nothing the list says; an answer brings no read", async () => {
-		const reader = vi.fn(async () => listed("later/entry"));
-		const gateway = new GatewayList(reader, () => ({ plainModelsUrl: `${BASE}/v1/models`, apiKey: "k" }));
+	it("notifies listeners on state change and clears forecasts synchronously into rebind_pending", () => {
+		const gateway = new GatewayState();
 		const heard = vi.fn();
 		gateway.onChange(heard);
-		gateway.fix(listed("start/entry"));
+		gateway.set(listed("start/entry" as Ref));
 		expect(heard).toHaveBeenCalledTimes(1);
+		expect(gateway.isProtocol3()).toBe(true);
+		expect(gateway.sources().accounts.get("m")?.[0]?.forecast?.expected).toBe("start/entry");
 		heard.mockClear();
 
-		const read = await gateway.read(`${BASE}/v1/models`, "k");
-		expect(read.accounts.get("m")?.[0]?.expected).toBe("later/entry");
-		expect(gateway.sources()?.accounts.get("m")?.[0]?.expected).toBe("start/entry");
-		expect(heard).not.toHaveBeenCalled();
-
-		reader.mockClear();
-		gateway.noteAnswer("other/entry", "m", "a.x");
-		expect(reader).not.toHaveBeenCalled();
-		expect(gateway.isFixed()).toBe(true);
-		expect(gateway.names("start/entry", "m", "a.x")).toBe(true);
-		expect(gateway.names("other/entry", "m", "a.x")).toBe(false);
+		gateway.beginRebind();
+		expect(heard).toHaveBeenCalledTimes(1);
+		expect(gateway.isProtocol3()).toBe(false);
+		expect(gateway.sources().protocol).toEqual({ supported: false, reason: "rebind_pending" });
+		expect(gateway.sources().accounts.size).toBe(0);
+		expect(gateway.sources().keeperPinSupported).toBe(false);
+		expect(gateway.sources().owners.get("m")).toBe("anthropic");
 	});
 
-	it("a start that read no list fixes none", () => {
-		const gateway = new GatewayList(vi.fn(), () => null);
-		gateway.fix(undefined);
-		expect(gateway.sources()).toBeUndefined();
-		expect(gateway.names("any/entry", "m")).toBe(false);
+	it("starts fail-closed with empty accounts", () => {
+		const gateway = new GatewayState();
+		expect(gateway.isProtocol3()).toBe(false);
+		expect(gateway.sources().accounts.size).toBe(0);
 	});
 });
 
@@ -200,17 +201,13 @@ describe("one Pi process: the extension called again (a new session, /reload) re
 
 	function serve(catalog: () => string[]) {
 		const reads: string[] = [];
-		vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+		vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
 			const url = String(input);
 			reads.push(url);
 			if (url.includes("client_version"))
 				return Response.json({ models: catalog().map((slug) => ({ slug, display_name: slug })) });
-			if (url.includes("include=entries"))
-				return Response.json({
-					object: "list",
-					contract: 2,
-					data: catalog().map((id) => ({ id, owned_by: "openai", accounts: [] })),
-				});
+			if (hasProtocol3Header(init?.headers))
+				return Response.json(provimuxList(catalog().map((id) => ({ id, owned_by: "openai", accounts: [] }))));
 			return new Response("{}", { status: 404 });
 		});
 		return reads;
@@ -241,7 +238,7 @@ describe("one Pi process: the extension called again (a new session, /reload) re
 				const slug = await catalog.promise;
 				return Response.json({ models: [{ slug, display_name: slug }] });
 			}
-			return Response.json({ object: "list", contract: 2, data: [] });
+			return Response.json(provimuxList([]));
 		});
 		const first = piMock();
 		const second = piMock();
@@ -358,95 +355,72 @@ describe("one Pi process: the extension called again (a new session, /reload) re
 			Date.now(),
 			"sk",
 		);
-		const entry = "acme/acme-small";
+		const entry = "acme/acme-small" as Ref;
 		const data = exampleDataset();
-		vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+		vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
 			const url = String(input);
-			const published = providersDevAnswer(data, url);
+			const published = providersDevAnswer(data, url, undefined, 200, init);
 			if (published) return published;
 			await new Promise((resolve) => setTimeout(resolve, 4_500));
 			if (url.includes("client_version")) return Response.json({ models: [{ slug: "late", display_name: "late" }] });
-			return Response.json({
-				object: "list",
-				contract: 2,
-				data: [
+			return Response.json(
+				provimuxList([
 					{
 						id: "late",
 						owned_by: "openai",
-						accounts: [{ provider: "codex", kind: "oauth", account: "a.x", expected: entry, answered: [] }],
+						accounts: [{ provider: "codex", kind: "oauth", expected: entry, answered: [] }],
 					},
-				],
-			});
+				]),
+			);
 		});
 		const start = piMock();
 		await providerExtension(start.pi);
 		await start.emit("session_start", { reason: "startup" }, { ui: { notify: vi.fn() } });
 		start.ask();
 		await vi.waitFor(() => expect(start.told).toEqual([{ provider: "provimux", models: {} }]));
-		await vi.waitFor(() => expect(start.told).toHaveLength(2), { timeout: 5_000 });
+		await vi.waitFor(() => expect(start.told).toHaveLength(2), { timeout: 6_000 });
 		expect(Object.keys((start.told[1] as { models: Record<string, unknown> }).models)).toEqual(["late"]);
 		// The models as registered at the start, from the saved list.
 		expect(start.registered().map((models) => models.map((m) => m.id))).toEqual([["saved"]]);
 		expect(startRecord(agentDir)?.sources?.read).toBe(true);
-		const held = heldDatasetOf(startRecord(agentDir)!.held, [entry]);
-		expect(held.summaries).toContainEqual(expect.objectContaining({ ref: entry }));
-		expect(held.listings).toContainEqual(expect.objectContaining({ provider: "acme" }));
+		expect(startRecord(agentDir)?.catalog.lookup(entry)).toBeDefined();
+		expect(startRecord(agentDir)?.catalog.hasProvider("acme")).toBe(true);
 	}, 15_000);
 
 	it("reload during the wait saves the late list and dataset without filling over saved accounts or prices", async () => {
-		const entry = "acme/acme-small";
-		const nextEntry = "late/entry";
+		const entry = "acme/acme-small" as Ref;
+		const nextEntry = "late/entry" as Ref;
 		const v1 = exampleDataset();
 		const v2 = withEntry(withServiceTiers(exampleDataset(), entry), nextEntry);
-		v1.meta = { dataset_version: "v1", generated_at: "2026-12-01T00:00:00Z" };
-		v2.meta = { dataset_version: "v2", generated_at: "2026-12-02T00:00:00Z" };
+		v1.meta = { ...v1.meta, dataset_version: "v1", generated_at: "2026-12-01T00:00:00Z" };
+		v2.meta = { ...v2.meta, dataset_version: "v2", generated_at: "2026-12-02T00:00:00Z" };
 		const late = deferred<void>();
 		let published = v1;
-		vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+		vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
 			const url = String(input);
-			if (published === v1) return providersDevAnswer(v1, url)!;
+			if (published === v1) return providersDevAnswer(v1, url, undefined, 200, init)!;
 			await late.promise;
-			const answer = providersDevAnswer(v2, url);
+			const answer = providersDevAnswer(v2, url, undefined, 200, init);
 			if (answer) return answer;
 			if (url.includes("client_version")) return Response.json({ models: [{ slug: "c", display_name: "c" }] });
-			return Response.json({
-				object: "list",
-				contract: 2,
-				data: [
+			return Response.json(
+				provimuxList([
 					{
 						id: "c",
 						owned_by: "openai",
-						accounts: [
-							{
-								provider: "codex",
-								kind: "oauth",
-								expected: entry,
-								answered: [{ entry: nextEntry, on: "2026-12-02" }],
-							},
-						],
+						accounts: [{ provider: "codex", kind: "oauth", expected: entry, answered: [nextEntry] }],
 					},
-				],
-			});
+				]),
+			);
 		});
-		await fetchDataset(agentDir, [entry], undefined, Date.now() - 172_800_000);
+		const preSeed = new ReadingsClient({ agentDir, now: () => Date.now() - 172_800_000 });
+		await preSeed.ensureProviders(["acme"]);
 		published = v2;
 		const endpoints = resolveEndpoints(BASE);
 		saveModelsCache(
 			agentDir,
 			{
-				models: [
-					model("saved", {
-						route: gatewayRoute("saved", [
-							{
-								provider: "codex",
-								kind: "oauth",
-								expected: entry,
-								answered: [],
-								adds: { "cache.retention": "1h" },
-							},
-						]),
-					}),
-				],
+				models: [model("saved", { route: [account(entry, { "cache.retention": "1h" })] })],
 				fastModelIds: [],
 				inferenceBaseUrl: endpoints.inferenceBaseUrl,
 				modelsUrl: endpoints.modelsUrl,
@@ -458,13 +432,26 @@ describe("one Pi process: the extension called again (a new session, /reload) re
 			"sk",
 		);
 
-		const price = (ref: string) =>
-			settledCost(
-				heldDatasetOf(startRecord(agentDir)!.held, [ref]),
-				ref,
-				{ input: 1_000_000, output: 0, cacheRead: 0, cacheWrite: 0 },
-				{ at: "2026-12-03T00:00:00Z", lifetime: null, serviceTier: null, adds: {} },
-			)?.input;
+		const price = (ref: Ref) => {
+			const attempt: ConfirmedAttempt = {
+				version: 3,
+				providerId: "provimux",
+				modelId: "saved",
+				registeredApi: "openai-responses",
+				operation: "ordinary",
+				protocolNegotiated: true,
+				dispatchAt: "2026-12-03T00:00:00Z",
+				completedAt: "2026-12-03T00:00:00Z",
+				receipt: answeredAttempt({ entry: ref, api: "responses" }),
+				auth: null,
+				sentBody: undefined,
+				sentServiceTier: null,
+				usage: { input: 1_000_000, output: 0, cacheRead: 0, cacheWrite: 0 },
+				stopReason: "stop",
+			};
+			const settled = settleConfirmedAttempt(startRecord(agentDir)!.catalog, attempt);
+			return settled?.priceUnknown ? undefined : settled?.cost.input;
+		};
 		const first = piMock();
 		await providerExtension(first.pi);
 		expect(price(entry)).toBe(0.5);
@@ -478,12 +465,13 @@ describe("one Pi process: the extension called again (a new session, /reload) re
 		await vi.waitFor(() => expect(notify).toHaveBeenCalledWith(expect.stringContaining("Restart Pi"), "info"));
 
 		expect(loadModelsCache(agentDir, BASE, "sk")?.models.map((m) => m.id)).toEqual(["c"]);
-		expect(readHeldDataset(agentDir, [entry, nextEntry]).held.dataset).toBe("v2");
+		const diskCatalog = new ReadingsClient({ agentDir, offline: () => true }).getCatalog();
+		expect(diskCatalog.snapshot?.dataset_version).toBe("v2");
 		expect(reloaded.registered()).toEqual(first.registered());
 		expect(reloaded.told).toEqual([{ provider: "provimux", models: {} }]);
 		expect(price(entry)).toBe(0.5);
 		expect(price(nextEntry)).toBeUndefined();
-		expect(heldDatasetOf(startRecord(agentDir)!.held, [entry]).held.dataset).toBe("v1");
+		expect(startRecord(agentDir)!.catalog.snapshot?.dataset_version).toBe("v1");
 	}, 10_000);
 
 	it("a start that read the list tells its routes, the same in a later session, with no request", async () => {

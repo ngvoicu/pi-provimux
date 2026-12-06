@@ -16,8 +16,8 @@
  */
 import { calculateCost } from "@earendil-works/pi-ai";
 import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
+import { answerLabel } from "./gateway.ts";
 import { ANTHROPIC_MESSAGES_API, resolveEndpoints } from "./lib.ts";
-import { answerLabel } from "./sources.ts";
 import type { StartConnection } from "./start.ts";
 
 export const ROUTE_COMMAND = "provimux-route";

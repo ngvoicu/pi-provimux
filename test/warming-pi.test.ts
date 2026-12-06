@@ -17,17 +17,30 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import providerExtension from "../extensions/index.ts";
-import type { Dataset } from "../extensions/reading.ts";
+import type { Ref } from "../extensions/readings/index.ts";
 import { resetStartRecords } from "../extensions/start.ts";
-import { providersDevAnswer } from "./providers-dev-fixture.ts";
+import { exampleDataset, providersDevAnswer, readingOf } from "./providers-dev-fixture.ts";
+import { answeredAttempt, served, sseAnsweredFrame } from "./provimux-fixture.ts";
 
 const ID = "claude-opus-5-5";
-const LOGIN_ENTRY = `claude-subscription/${ID}`;
-const KEY_ENTRY = `anthropic/${ID}`;
+const LOGIN_ENTRY = `claude-subscription/${ID}` as Ref;
+const KEY_ENTRY = `anthropic/${ID}` as Ref;
 const GATEWAY = "http://127.0.0.1:18567";
 const PROMPT = 275_000;
-const PUBLISHED = (await import("./fixtures/providers-dev-cache-entries.json", { with: { type: "json" } })).default
-	.dataset as unknown as Dataset;
+const PUBLISHED = (() => {
+	const data = exampleDataset();
+	// Give anthropic/claude-opus-5-5 region-independent standard rates so Pi's cache warmer has known economics on [l, k].
+	const keyRd = readingOf(data, KEY_ENTRY) as unknown as {
+		pricing: { rates: { text: Array<{ when: Record<string, unknown>; value: Record<string, unknown> }> } };
+	};
+	keyRd.pricing.rates.text = [
+		{
+			when: { service_tier: "standard", batch: false },
+			value: { input: 4, output: 20, cache_read: 0.2, cache_write: { "5m": 5, "1h": 8 } },
+		},
+	];
+	return data;
+})();
 
 interface Row {
 	provider: string;
@@ -82,18 +95,18 @@ function answer(input: string | URL | Request, init?: RequestInit): Promise<Resp
 	const url = new URL(input instanceof Request ? input.url : String(input));
 	if (url.hostname === "providers.dev")
 		return Promise.resolve(
-			providersDevAnswer(structuredClone(PUBLISHED) as never, url.href) ?? Response.json({}, { status: 404 }),
+			providersDevAnswer(PUBLISHED, url.href, undefined, 200, init) ?? Response.json({}, { status: 404 }),
 		);
 	if (url.origin !== GATEWAY) return Promise.reject(new Error(`refused: ${url.href}`));
 	if (url.pathname === "/v1/models") {
 		if (url.searchParams.has("client_version"))
 			return Promise.resolve(Response.json({ models: [{ slug: ID, display_name: ID }] }));
 		return Promise.resolve(
-			Response.json({
-				object: "list",
-				contract: 2,
-				data: [{ id: ID, object: "model", created: 0, owned_by: "anthropic", accounts: structuredClone(rows) }],
-			}),
+			Response.json(
+				served({
+					data: [{ id: ID, object: "model", created: 0, owned_by: "anthropic", accounts: structuredClone(rows) }],
+				}),
+			),
 		);
 	}
 	if (url.pathname !== "/v1/messages") return Promise.reject(new Error(`unexpected ${url.href}`));
@@ -114,13 +127,25 @@ function answer(input: string | URL | Request, init?: RequestInit): Promise<Resp
 		cache_creation_input_tokens: written,
 		output_tokens: 1,
 	};
-	if (plan.report === "hour" || plan.report === "five" || plan.report === "tenth")
+	const hasSplit = plan.report === "hour" || plan.report === "five" || plan.report === "tenth";
+	if (hasSplit)
 		usage.cache_creation = {
 			ephemeral_1h_input_tokens: plan.report === "five" ? 0 : written,
 			ephemeral_5m_input_tokens: plan.report === "five" ? written : 0,
 		};
-	const frames: unknown[] = [
-		{
+	const reqId = `warm-pi-${posts.length}`;
+	const receipt = answeredAttempt({
+		request_id: reqId,
+		account: plan.row.account,
+		entry: plan.noEntry ? null : ((plan.entry ?? plan.row.expected) as Ref),
+		api: "messages",
+		block_ttls: null,
+		write_tokens: hasSplit
+			? { "5m": plan.report === "five" ? written : 0, "1h": plan.report === "five" ? 0 : written }
+			: null,
+	});
+	const frames: string[] = [
+		`event: message_start\ndata: ${JSON.stringify({
 			type: "message_start",
 			message: {
 				id: `msg_${posts.length}`,
@@ -131,24 +156,29 @@ function answer(input: string | URL | Request, init?: RequestInit): Promise<Resp
 				stop_reason: null,
 				usage,
 			},
-		},
+		})}\n\n`,
 		...(plan.fail
-			? [{ type: "error", error: { type: "invalid_request_error", message: "stand-in: failed after usage" } }]
+			? [
+					`event: error\ndata: ${JSON.stringify({
+						type: "error",
+						error: { type: "invalid_request_error", message: "stand-in: failed after usage" },
+					})}\n\n`,
+				]
 			: [
-					{ type: "content_block_start", index: 0, content_block: { type: "text", text: "" } },
-					{ type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "ok" } },
-					{ type: "content_block_stop", index: 0 },
-					{ type: "message_delta", delta: { stop_reason: "end_turn" }, usage: { output_tokens: 1 } },
-					{ type: "message_stop" },
+					sseAnsweredFrame(receipt),
+					`event: content_block_start\ndata: ${JSON.stringify({ type: "content_block_start", index: 0, content_block: { type: "text", text: "" } })}\n\n`,
+					`event: content_block_delta\ndata: ${JSON.stringify({ type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "ok" } })}\n\n`,
+					`event: content_block_stop\ndata: ${JSON.stringify({ type: "content_block_stop", index: 0 })}\n\n`,
+					`event: message_delta\ndata: ${JSON.stringify({ type: "message_delta", delta: { stop_reason: "end_turn" }, usage: { output_tokens: 1 } })}\n\n`,
+					`event: message_stop\ndata: ${JSON.stringify({ type: "message_stop" })}\n\n`,
 				]),
 	];
-	const encode = (frame: unknown) =>
-		new TextEncoder().encode(`event: ${(frame as { type: string }).type}\ndata: ${JSON.stringify(frame)}\n\n`);
+	const enc = new TextEncoder();
 	const stream = new ReadableStream({
 		start(controller) {
-			controller.enqueue(encode(frames[0]));
+			controller.enqueue(enc.encode(frames[0]));
 			const finish = () => {
-				for (const frame of frames.slice(1)) controller.enqueue(encode(frame));
+				for (const frame of frames.slice(1)) controller.enqueue(enc.encode(frame));
 				controller.close();
 			};
 			if (plan.hold) release = finish;
@@ -161,8 +191,7 @@ function answer(input: string | URL | Request, init?: RequestInit): Promise<Resp
 				"content-type": "text/event-stream",
 				"x-cpa-auth-kind": plan.row.kind,
 				"x-cpa-auth-provider": "claude",
-				"x-provimux-account": plan.row.account,
-				...(plan.noEntry ? {} : { "x-provimux-entry": plan.entry ?? plan.row.expected }),
+				"x-provimux-request-id": reqId,
 			},
 		}),
 	);

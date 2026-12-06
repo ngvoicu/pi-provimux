@@ -32,12 +32,23 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { ANSWERED_STATUS_KEY } from "../extensions/answered-footer.ts";
 import providerExtension from "../extensions/index.ts";
 import { MODELS_CACHE_FILE_NAME, resolveMappedModels } from "../extensions/lib.ts";
-import { dataCachePath } from "../extensions/providers-dev.ts";
-import type { Account } from "../extensions/sources.ts";
+import { type ClaudeTtl, type Reading, type Ref, readingsCachePath } from "../extensions/readings/index.ts";
 import { resetStartRecords } from "../extensions/start.ts";
 import { ANSWERED_EVENT, REQUEST_EVENT, UPSTREAMS_EVENT } from "../extensions/upstreams.ts";
-import { exampleDataset, providersDevAnswer, withEntry as withExampleEntry } from "./providers-dev-fixture.ts";
-import { marker as accountMarker, served } from "./provimux-fixture.ts";
+import {
+	exampleDataset,
+	providersDevAnswer,
+	readingOf,
+	withEntry as withExampleEntry,
+} from "./providers-dev-fixture.ts";
+import {
+	marker as accountMarker,
+	answeredAttempt,
+	type RowSpec,
+	served,
+	sseAnsweredFrame,
+	wsAnsweredFrame,
+} from "./provimux-fixture.ts";
 import { acceptWebSocket } from "./websocket-fixture.ts";
 
 const PROVIDER = "provimux";
@@ -62,6 +73,8 @@ async function until(what: string, ready: () => boolean, ms = 8_000) {
 interface Plan {
 	headers?: Record<string, string>;
 	created?: Record<string, string>;
+	/** Explicit Protocol-3 receipt override; `false` omits receipt completely. */
+	receipt?: { account?: string; entry?: Ref | null; blockTtls?: readonly (ClaudeTtl | null)[] | null } | false;
 	/** Codex WebSocket: the answer (or a replay's answer) comes without response.created, as a relayed upstream may send it. */
 	noCreated?: boolean;
 	/** Claude: the cache writes the answer reports (`cache_creation_input_tokens`), with no 5-minute/1-hour split. */
@@ -83,7 +96,7 @@ interface Held {
  * The providers.dev entry the fixture proxy names with each credential it names (`X-Provimux-Entry`,
  * `provimux_entry`), as Provimux does; a credential it has no entry for: none.
  */
-function entryOf(kind: unknown, provider: unknown, host?: unknown): string | undefined {
+function entryOf(kind: unknown, provider: unknown, host?: unknown): Ref | undefined {
 	const named = `${String(kind)} ${String(provider).toLowerCase()}`;
 	if (named === "oauth claude") return "claude-subscription/claude-opus-5-5";
 	if (named === "apikey claude") return "anthropic/claude-opus-5-5";
@@ -94,16 +107,24 @@ function entryOf(kind: unknown, provider: unknown, host?: unknown): string | und
 		return "openrouter/openai/gpt-6.1-sol";
 	return undefined;
 }
-/** Headers that name a credential, with its entry. */
-function withEntry(headers: Record<string, string> | undefined): Record<string, string> {
-	const entry =
-		headers && entryOf(headers["X-CPA-AUTH-KIND"], headers["X-CPA-AUTH-PROVIDER"], headers["X-CPA-AUTH-HOST"]);
-	return { ...headers, ...(entry && !headers?.["X-Provimux-Entry"] ? { "X-Provimux-Entry": entry } : {}) };
-}
-/** Fields of a response.created that name a credential, with its entry. */
-function createdWithEntry(created: Record<string, unknown>): Record<string, unknown> {
-	const entry = entryOf(created.cpa_auth_kind, created.cpa_auth_provider, created.cpa_auth_host);
-	return { ...created, ...(entry && created.provimux_entry === undefined ? { provimux_entry: entry } : {}) };
+function receiptForPlan(
+	reqId: string,
+	api: "messages" | "responses",
+	plan: Plan,
+	auth?: { kind?: unknown; provider?: unknown; host?: unknown },
+) {
+	if (plan.receipt === false) return undefined;
+	const inferred = auth ? entryOf(auth.kind, auth.provider, auth.host) : undefined;
+	const entry = plan.receipt?.entry !== undefined ? plan.receipt.entry : inferred;
+	if (entry === undefined) return undefined;
+	const defaultAcct = accountMarker(`${api}/${String(auth?.provider ?? "x")}/${String(auth?.kind ?? "x")}`);
+	return answeredAttempt({
+		request_id: reqId,
+		account: plan.receipt?.account ?? defaultAcct,
+		entry,
+		api,
+		block_ttls: plan.receipt?.blockTtls ?? null,
+	});
 }
 
 const login = (provider: string) => ({ "X-CPA-AUTH-KIND": "oauth", "X-CPA-AUTH-PROVIDER": provider });
@@ -256,8 +277,7 @@ function serveHttp(req: IncomingMessage, res: ServerResponse) {
 	req.on("data", (chunk: Buffer) => chunks.push(chunk));
 	req.on("end", () => {
 		const url = new URL(req.url ?? "/", "http://fixture");
-		const include = url.searchParams.get("include");
-		if (req.method === "GET" && url.pathname === "/v1/models" && include === "entries") {
+		if (req.method === "GET" && url.pathname === "/v1/models" && req.headers["x-provimux-protocol"] === "3") {
 			// The credential lookup, as the test lets it: held, or failing with a status.
 			void (async () => {
 				listHits++;
@@ -327,12 +347,22 @@ function serveHttp(req: IncomingMessage, res: ServerResponse) {
 			res.writeHead(id === "refused" ? 400 : 429, {
 				"content-type": "application/json",
 				...(id === "refused" ? {} : { "retry-after-ms": "1" }),
-				...withEntry(login("devin")),
+				...login("devin"),
 			});
 			res.end(JSON.stringify({ error: { message: `fixture: ${id}` } }));
 			return;
 		}
-		const frames =
+		const p3 = req.headers["x-provimux-protocol"] === "3";
+		const reqId = `sse-${id}-${count}`;
+		const auth = plan.headers
+			? {
+					kind: plan.headers["X-CPA-AUTH-KIND"],
+					provider: plan.headers["X-CPA-AUTH-PROVIDER"],
+					host: plan.headers["X-CPA-AUTH-HOST"],
+				}
+			: undefined;
+		const receipt = p3 ? receiptForPlan(reqId, claude ? "messages" : "responses", plan, auth) : undefined;
+		const baseFrames =
 			id === "failedstream"
 				? // Opened, named, then failed without a word of answer.
 					[
@@ -348,6 +378,12 @@ function serveHttp(req: IncomingMessage, res: ServerResponse) {
 					: claude
 						? claudeFrames(id, plan.cacheWrite)
 						: codexFrames(id, INNER_GATEWAY);
+		const rawSseFrames: string[] = baseFrames.map(
+			(frame) => `event: ${(frame as { type: string }).type}\ndata: ${JSON.stringify(frame)}\n\n`,
+		);
+		if (receipt && id !== "failedstream") {
+			rawSseFrames.splice(rawSseFrames.length - 1, 0, sseAnsweredFrame(receipt));
+		}
 		hold({
 			id,
 			kind: claude ? "claude" : "codex-sse",
@@ -356,13 +392,14 @@ function serveHttp(req: IncomingMessage, res: ServerResponse) {
 					"content-type": "text/event-stream",
 					"cache-control": "no-cache",
 					"x-fixture-request": id,
-					...withEntry(plan.headers),
+					...(p3 ? { "X-Provimux-Request-Id": reqId } : {}),
+					...(plan.headers ?? {}),
 				});
 				res.flushHeaders();
 			},
 			...framer(
-				frames,
-				(frame) => res.write(`event: ${(frame as { type: string }).type}\ndata: ${JSON.stringify(frame)}\n\n`),
+				rawSseFrames,
+				(frame) => res.write(String(frame)),
 				() => res.end(),
 			),
 		});
@@ -378,6 +415,7 @@ beforeAll(async () => {
 	server.on("upgrade", (req: IncomingMessage, socket: Socket) => {
 		upgraded.add(socket);
 		socket.on("close", () => upgraded.delete(socket));
+		const wsP3 = req.headers["x-provimux-protocol"] === "3";
 		acceptWebSocket(req, socket, (send, text) => {
 			const id = idOf(text);
 			const count = attempt(id);
@@ -390,11 +428,23 @@ beforeAll(async () => {
 					JSON.stringify({
 						type: "response.created",
 						response,
+						...(wsP3 ? { provimux_request_id: "ws-lost-1" } : {}),
 						cpa_auth_kind: "oauth",
 						cpa_auth_provider: "devin",
-						provimux_entry: "devin/gpt-6.1-sol",
 					}),
 				);
+				if (wsP3) {
+					send(
+						wsAnsweredFrame(
+							answeredAttempt({
+								request_id: "ws-lost-1",
+								account: accountMarker("ws-devin-lost"),
+								entry: "devin/gpt-6.1-sol",
+								api: "responses",
+							}),
+						),
+					);
+				}
 				send(
 					JSON.stringify({
 						type: "response.failed",
@@ -407,15 +457,26 @@ beforeAll(async () => {
 				);
 				return;
 			}
-			const plan = plans.get(id);
-			const frames = codexFrames(id, createdWithEntry(plan?.created ?? {}));
+			const plan = plans.get(id) ?? {};
+			const reqId = `ws-${id}-${count}`;
+			const created = { ...(plan.created ?? {}), ...(wsP3 ? { provimux_request_id: reqId } : {}) };
+			const auth = plan.created
+				? {
+						kind: plan.created.cpa_auth_kind,
+						provider: plan.created.cpa_auth_provider,
+						host: plan.created.cpa_auth_host,
+					}
+				: undefined;
+			const receipt = wsP3 && !plan.noCreated ? receiptForPlan(reqId, "responses", plan, auth) : undefined;
+			const baseFrames = codexFrames(id, created).map((f) => JSON.stringify(f));
+			if (receipt) baseFrames.splice(baseFrames.length - 1, 0, wsAnsweredFrame(receipt));
 			hold({
 				id,
 				kind: "codex-ws",
 				sendHeaders: () => {},
 				...framer(
-					plan?.noCreated ? frames.slice(1) : frames,
-					(frame) => send(JSON.stringify(frame)),
+					plan.noCreated ? baseFrames.slice(1) : baseFrames,
+					(frame) => send(String(frame)),
 					() => {},
 				),
 			});
@@ -788,7 +849,8 @@ describe("what answered, when requests overlap", { timeout: 20_000 }, () => {
 			await until("the refresh's first event", () => pi.firstEvents.includes("fg-warm"));
 			heldRequest("fg").sendBody();
 			await turn;
-			expect(pi.reports).toEqual([report(CLAUDE, [CLAUDE_LOGIN]), report(CLAUDE, [CLAUDE_KEY])]);
+			// Built-in warm refresh (max_tokens: 1) never emits ordinary ANSWERED_EVENT; foreground turn reports its own entry cleanly.
+			expect(pi.reports).toEqual([report(CLAUDE, [CLAUDE_LOGIN])]);
 		} finally {
 			await pi.dispose();
 		}
@@ -1042,7 +1104,7 @@ describe("the footer says which route answered the session's turn", { timeout: 2
 			[key("openai-compatible-acme", "api.acme.test"), "api.acme.test api"],
 			[oauth("MysteryLab"), "MysteryLab sub"],
 		];
-		const account = (provider: string, kind: string, priority: number, host?: string): Account => ({
+		const account = (provider: string, kind: "oauth" | "apikey", priority: number, host?: string): RowSpec => ({
 			provider,
 			kind,
 			priority,
@@ -1428,10 +1490,9 @@ describe("the footer only ever shows the route that produced the answer the user
 		try {
 			await turn(pi, CLAUDE, "copied", { headers: login("claude") });
 			expect(pi.reports).toEqual([report(CLAUDE, [CLAUDE_LOGIN])]);
-			// An entry the start's list does not name for the model (devin/gpt-6.1-sol): told as none, its values not the
-			// start's (start.ts); the footer still says what answered.
+			// Protocol 3 reports the confirmed entry directly; the footer still says what answered.
 			await turn(pi, CLAUDE, "copieddevin", { headers: devinLogin() });
-			expect(pi.reports.at(-1)).toEqual(report(CLAUDE, []));
+			expect(pi.reports.at(-1)).toEqual(report(CLAUDE, [named_("devin/gpt-6.1-sol", true)]));
 			expect(footer(pi)).toBe("answered: Devin sub");
 			await turn(pi, GPT, "copiedgpt", { headers: openRouterKey() });
 			expect(footer(pi)).toBe("answered: OpenRouter api");
@@ -1506,12 +1567,16 @@ describe("the footer only ever shows the route that produced the answer the user
 	// (openai-codex/gpt-6.1-sol, $2 in, $10 out); the key answers, as openai/gpt-6.1-sol at $1 in, $3 out. Its 3 input
 	// and 1 output tokens cost $0.000006, not the $0.000016 Pi counted before the answer.
 	it("an answer is counted at the price of the entry that answered, not the dearest candidate's", async () => {
-		const cheaper = PROVIDERS_DEV.summaries.find((one) => one.ref === "openai/gpt-6.1-sol")!;
-		const saved = structuredClone(cheaper.price_at_publication);
-		for (const rate of cheaper.price_at_publication.rates) {
-			if (rate.meter === "text.input") rate.amount = 1;
-			if (rate.meter === "text.output") rate.amount = 3;
-		}
+		const cheaper = readingOf(PROVIDERS_DEV, "openai/gpt-6.1-sol") as unknown as {
+			pricing: { rates: { text: Reading["pricing"]["rates"]["text"] } };
+		};
+		const saved = structuredClone(cheaper.pricing.rates.text);
+		cheaper.pricing.rates.text = [
+			{
+				when: { service_tier: "standard" },
+				value: { input: 1, output: 3, cache_read: 0.2, cache_write: { "*": 2.5 } },
+			},
+		];
 		try {
 			const pi = await startPi({ ask: false, transport: "sse" });
 			try {
@@ -1539,7 +1604,7 @@ describe("the footer only ever shows the route that produced the answer the user
 				await pi.dispose();
 			}
 		} finally {
-			cheaper.price_at_publication = saved;
+			cheaper.pricing.rates.text = saved;
 		}
 	});
 
@@ -1691,71 +1756,68 @@ describe("the Claude Messages wrap, as sessions load, reload and quit", { timeou
 });
 
 describe("each answer settled from what its request sent and the data held", { timeout: 20_000 }, () => {
-	const summary = (ref: string) => PROVIDERS_DEV.summaries.find((one) => one.ref === ref)!;
-	const usd = (meter: string, amount: number, lifetime_s: number | null = null) => ({
-		meter,
-		lifetime_s,
-		lifetime_value: null,
-		amount,
-		currency: "USD",
-		unit: { name: "token", quantity: 1_000_000 },
-	});
+	const reading = (ref: string) =>
+		readingOf(PROVIDERS_DEV, ref) as unknown as {
+			pricing: { rates: { text: Reading["pricing"]["rates"]["text"] } };
+			controls: { service_tier: Reading["controls"]["service_tier"] };
+		};
 
 	it("the tier the request sent (priority, set by another extension, Fast off) is the tier it is settled at: $0.000032", async () => {
-		const entry = summary("openai-codex/gpt-6.1-sol");
-		const saved = entry.price_at_publication;
-		// acme/acme-fast: priority at $4 in, $20 out.
-		entry.price_at_publication = structuredClone(summary("acme/acme-fast").price_at_publication);
+		const entry = reading("openai-codex/gpt-6.1-sol");
+		const savedRates = structuredClone(entry.pricing.rates.text);
+		const savedCtrl = structuredClone(entry.controls.service_tier);
+		const fast = reading("acme/acme-fast");
+		entry.pricing.rates.text = structuredClone(fast.pricing.rates.text);
+		entry.controls.service_tier = structuredClone(fast.controls.service_tier);
 		const pi = await startPi({ ask: false, transport: "sse", sentTier: "priority" });
 		try {
 			await turn(pi, GPT, "sentpriority", { headers: login("codex") });
 			const usage = (pi.session.messages.at(-1) as any).usage;
 			expect(usage.cost.total).toBeCloseTo((3 * 4 + 1 * 20) / 1e6, 12);
 		} finally {
-			entry.price_at_publication = saved;
+			entry.pricing.rates.text = savedRates;
+			entry.controls.service_tier = savedCtrl;
 			await pi.dispose();
 		}
 	});
 
-	it("cache writes at the lifetime the request stated (ttl 1h), never Pi's 5-minute/1-hour split: 1,000 writes $0.016", async () => {
-		const entry = summary("claude-subscription/claude-opus-5-5");
-		const saved = entry.price_at_publication;
-		entry.price_at_publication = {
-			rates: [
-				usd("text.input", 8),
-				usd("text.output", 40),
-				usd("text.cache_read", 0.8),
-				usd("text.cache_write", 10, 300),
-				usd("text.cache_write", 16, 3600),
-			],
-			next_change: null,
-			tiers: [],
-			service_tiers: [],
-		};
+	it("Claude cache writes settled from Protocol-3 block_ttls (1h -> $0.016, mixed/null -> 0)", async () => {
+		const entry = reading("claude-subscription/claude-opus-5-5");
+		const saved = structuredClone(entry.pricing.rates.text);
+		entry.pricing.rates.text = [
+			{
+				when: { service_tier: "standard" },
+				value: { input: 8, output: 40, cache_read: 0.8, cache_write: { "5m": 10, "1h": 16 } },
+			},
+		];
 		const retention = process.env.PI_CACHE_RETENTION;
 		setEnv("PI_CACHE_RETENTION", "long");
 		const pi = await startPi({ ask: false, transport: "sse" });
 		try {
-			// The login the list holds names itself, as Provimux's every answer does.
-			const listed = { ...login("claude"), "X-Provimux-Account": accountMarker(`${CLAUDE}#0/claude/oauth`) };
-			await turn(pi, CLAUDE, "statedhour", { headers: listed, cacheWrite: 1000 });
-			const usage = (pi.session.messages.at(-1) as any).usage;
-			// Pi reports no split as all 5 minutes.
-			expect(usage.cacheWrite1h).toBe(0);
-			expect(usage.cost.cacheWrite).toBeCloseTo(0.016, 12);
-			// An account the held list has no row for: what the gateway adds there is unknown, so is the lifetime
-			// written and its price: 0, never the hour's or the default's; the rest of the answer is still priced.
-			await turn(pi, CLAUDE, "unlistedhour", {
-				headers: { ...login("claude"), "X-Provimux-Account": accountMarker("not-listed") },
+			await turn(pi, CLAUDE, "statedhour", {
+				headers: login("claude"),
+				receipt: { account: accountMarker(`${CLAUDE}#0/claude/oauth`), blockTtls: ["1h"] },
 				cacheWrite: 1000,
 			});
-			const unlisted = (pi.session.messages.at(-1) as any).usage.cost;
-			expect(unlisted.cacheWrite).toBe(0);
-			// An answer that names no account: the same.
-			await turn(pi, CLAUDE, "anonymoushour", { headers: login("claude"), cacheWrite: 1000 });
+			const usage = (pi.session.messages.at(-1) as any).usage;
+			expect(usage.cacheWrite1h).toBe(0);
+			expect(usage.cost.cacheWrite).toBeCloseTo(0.016, 12);
+			// Mixed unsplit block_ttls -> cache write settles unknown (0).
+			await turn(pi, CLAUDE, "mixedhour", {
+				headers: login("claude"),
+				receipt: { account: accountMarker(`${CLAUDE}#0/claude/oauth`), blockTtls: ["5m", "1h"] },
+				cacheWrite: 1000,
+			});
+			expect((pi.session.messages.at(-1) as any).usage.cost.cacheWrite).toBe(0);
+			// Null block_ttls -> cache write settles unknown (0).
+			await turn(pi, CLAUDE, "nullhour", {
+				headers: login("claude"),
+				receipt: { account: accountMarker(`${CLAUDE}#0/claude/oauth`), blockTtls: null },
+				cacheWrite: 1000,
+			});
 			expect((pi.session.messages.at(-1) as any).usage.cost.cacheWrite).toBe(0);
 		} finally {
-			entry.price_at_publication = saved;
+			entry.pricing.rates.text = saved;
 			setEnv("PI_CACHE_RETENTION", retention);
 			await pi.dispose();
 		}
@@ -1765,7 +1827,8 @@ describe("each answer settled from what its request sent and the data held", { t
 		const pi = await startPi({ ask: false, transport: "sse" });
 		try {
 			await turn(pi, GPT, "unpublished", {
-				headers: { ...login("codex"), "X-Provimux-Entry": "openai-codex/unpublished-model" },
+				headers: login("codex"),
+				receipt: { entry: "openai-codex/unpublished-model" as Ref },
 			});
 			expect((pi.session.messages.at(-1) as any).usage.cost).toMatchObject({ total: 0, input: 0, output: 0 });
 			await turn(pi, GPT, "published", { headers: login("codex") });
@@ -1779,9 +1842,9 @@ describe("each answer settled from what its request sent and the data held", { t
 		const pi = await startPi({ ask: false, transport: "sse" });
 		const fixtureFetch = globalThis.fetch;
 		try {
-			const path = dataCachePath(process.env.PI_CODING_AGENT_DIR);
+			const path = readingsCachePath(process.env.PI_CODING_AGENT_DIR);
 			const held = JSON.parse(readFileSync(path, "utf8"));
-			for (const resource of [held.meta, ...Object.values(held.answers)] as any[]) resource.fetchedAt = 0;
+			held.checked_at = "2020-01-01T00:00:00.000Z";
 			writeFileSync(path, JSON.stringify(held));
 			let asked = 0;
 			// providers.dev hangs until the request gives up.
@@ -1814,7 +1877,6 @@ describe("a fresh /login loads as the configured start does", { timeout: 20_000 
 		listing = { claude: [{ provider: "claude", kind: "oauth", priority: 0 }], codex: DEFAULT_LISTING.codex };
 		const pi = await startPi({ ask: false, transport: "sse", freshLogin: true });
 		try {
-			// The running Pi had no Provimux model: the login's list is registered now (start.ts).
 			await until("the models", () => !!pi.session.modelRuntime.getModel(PROVIDER, CLAUDE));
 			expect(pi.model(CLAUDE).contextWindow).toBe(0);
 			listing = {
@@ -1822,7 +1884,8 @@ describe("a fresh /login loads as the configured start does", { timeout: 20_000 
 				claude: [{ provider: "codex", kind: "oauth", priority: 0, ...named("openai-codex/gpt-6.1-sol") }],
 			};
 			await turn(pi, CLAUDE, "freshalias", {
-				headers: { ...login("codex"), "X-Provimux-Account": accountMarker(`${CLAUDE}#0/codex/oauth`) },
+				headers: login("codex"),
+				receipt: { account: accountMarker(`${CLAUDE}#0/codex/oauth`) },
 			});
 			await pause(300);
 			expect(pi.model(CLAUDE).contextWindow).toBe(0);

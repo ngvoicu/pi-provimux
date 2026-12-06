@@ -1,22 +1,29 @@
-import { mkdtempSync, readFileSync } from "node:fs";
+import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { fetchGatewaySources, type GatewayAccount, parseGatewayAccounts, sourceLabel } from "../extensions/gateway.ts";
 import { fetchModelSources, loadMappedModels, toPiModel } from "../extensions/lib.ts";
-import { gatewayRoute } from "../extensions/registered.ts";
-import { type Account, parseAccounts, sourceLabel } from "../extensions/sources.ts";
-import { includeOf, provimuxList } from "./provimux-fixture.ts";
+import { hasProtocol3Header, marker, provimuxList, served } from "./provimux-fixture.ts";
 
-const login = (provider: string, priority = 0): Account => ({ provider, kind: "oauth", priority });
-const key = (provider: string, priority = 0, host?: string): Account => ({
+const login = (provider: string, priority = 0): GatewayAccount => ({
+	provider,
+	kind: "oauth",
+	priority,
+	host: null,
+	forecast: null,
+});
+const key = (provider: string, priority = 0, host: string | null = null): GatewayAccount => ({
 	provider,
 	kind: "apikey",
 	priority,
-	...(host ? { host } : {}),
+	host,
+	forecast: null,
 });
 
 afterEach(() => {
 	vi.restoreAllMocks();
+	vi.unstubAllGlobals();
 });
 
 describe("where a model comes from, in words", () => {
@@ -65,28 +72,73 @@ describe("where a model comes from, in words", () => {
 		expect(sourceLabel([login("somelab")])).toBe("somelab sub");
 	});
 
-	it("keeps a kind it does not know as CLIProxyAPI wrote it", () => {
-		expect(sourceLabel([{ provider: "claude", kind: "token", priority: 0 }])).toBe("Anthropic token");
+	it("keeps unknown kinds cleanly", () => {
+		expect(sourceLabel([{ provider: "claude", kind: "unknown", priority: 0, host: null }])).toBe("Anthropic unknown");
 	});
 });
 
-describe("parseAccounts", () => {
-	it("reads the credentials of a model list entry and skips what is not one", () => {
+describe("parseGatewayAccounts", () => {
+	it("parses protocol-3 rows and preserves forecast: null candidate rows instead of dropping malformed routes", () => {
+		const accountId = marker("opus-login");
 		expect(
-			parseAccounts([
-				{ provider: "claude", kind: "oauth", priority: 5 },
-				{ provider: "codex", kind: "apikey", host: "API.OpenAI.com" },
-				{ provider: "claude" },
-				"x",
-				null,
-			]),
+			parseGatewayAccounts(
+				[
+					{
+						provider: "claude",
+						kind: "oauth",
+						priority: 5,
+						host: null,
+						forecast: {
+							gateway_protocol: 3,
+							account: accountId,
+							model: "opus",
+							answered: ["claude-subscription/claude-opus-5-5"],
+							expected: "claude-subscription/claude-opus-5-5",
+							adds: { "cache.retention": "1h" },
+							billing_mode: "included",
+						},
+					},
+					{ provider: "codex", kind: "apikey", host: "API.OpenAI.com", forecast: null },
+					{
+						provider: "claude",
+						kind: "oauth",
+						forecast: {
+							gateway_protocol: 3,
+							account: "not-a-live-marker",
+							model: "opus",
+							answered: [],
+							expected: null,
+							adds: {},
+							billing_mode: null,
+						},
+					},
+					null,
+				],
+				"opus",
+			),
 		).toEqual([
-			{ provider: "claude", kind: "oauth", priority: 5 },
-			// No priority given: none told (CLIProxyAPI routes it as 0, priorityOf).
-			{ provider: "codex", kind: "apikey", host: "api.openai.com" },
+			{
+				provider: "claude",
+				kind: "oauth",
+				priority: 5,
+				host: null,
+				forecast: {
+					gateway_protocol: 3,
+					account: accountId,
+					model: "opus",
+					answered: ["claude-subscription/claude-opus-5-5"],
+					expected: "claude-subscription/claude-opus-5-5",
+					adds: { "cache.retention": "1h" },
+					billing_mode: "included",
+				},
+			},
+			{ provider: "codex", kind: "apikey", priority: 0, host: "api.openai.com", forecast: null },
+			// Invalid live marker fails closed to forecast: null while preserving the candidate row!
+			{ provider: "claude", kind: "oauth", priority: 0, host: null, forecast: null },
+			{ provider: "unknown", kind: "unknown", priority: 0, host: null, forecast: null },
 		]);
-		expect(parseAccounts(undefined)).toEqual([]);
-		expect(parseAccounts({})).toEqual([]);
+		expect(parseGatewayAccounts(undefined)).toEqual([]);
+		expect(parseGatewayAccounts({})).toEqual([]);
 	});
 });
 
@@ -105,11 +157,11 @@ describe("toPiModel with a source", () => {
 	});
 });
 
-describe("model names from a gateway that lists its credentials (contract 2)", () => {
+describe("model names from a gateway speaking Protocol 3", () => {
 	const agentDir = () => mkdtempSync(join(tmpdir(), "pi-cpa-sources-"));
 
 	function mockCpa(plainList: unknown, status = 200) {
-		return vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+		return vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
 			const url = String(input);
 			if (url.includes("client_version")) {
 				return new Response(
@@ -121,36 +173,40 @@ describe("model names from a gateway that lists its credentials (contract 2)", (
 					}),
 				);
 			}
-			if (url.endsWith("/v1/models?include=entries")) {
+			if (url.endsWith("/v1/models") && hasProtocol3Header(init?.headers)) {
 				return new Response(JSON.stringify(plainList), { status });
+			}
+			if (url.endsWith("/v1/models")) {
+				return new Response(JSON.stringify(plainList), { status: status === 406 ? 200 : status });
 			}
 			return new Response("{}");
 		});
 	}
 
 	it("carry where each model comes from, whatever the Claude format setting", async () => {
-		mockCpa({
-			contract: 2,
-			data: [
-				{
-					id: "model-a",
-					owned_by: "anthropic",
-					accounts: [
-						{ provider: "claude", kind: "oauth", priority: 5 },
-						{ provider: "claude", kind: "apikey", priority: 1 },
-					],
-				},
-				{ id: "model-b", owned_by: "openai" },
-			],
-		});
+		mockCpa(
+			served({
+				data: [
+					{
+						id: "model-a",
+						owned_by: "anthropic",
+						accounts: [
+							{ provider: "claude", kind: "oauth", priority: 5 },
+							{ provider: "claude", kind: "apikey", priority: 1 },
+						],
+					},
+					{ id: "model-b", owned_by: "openai" },
+				],
+			}),
+		);
 		const loaded = await loadMappedModels("http://127.0.0.1:8317", "key", false, agentDir());
 		expect(loaded.models.find((m) => m.id === "model-a")?.name).toBe("Model A · Anthropic sub, fallback api");
 		expect(loaded.models.find((m) => m.id === "model-b")?.name).toBe("Model B");
 	});
 
-	it("stay as they are when the gateway does not serve contract 2 (plain CLIProxyAPI, Provimux before pmx.4)", async () => {
-		// Even with accounts on its rows: a list that is not contract 2 is read for its models only.
+	it("stay as they are when the gateway does not serve protocol 3 (plain CLIProxyAPI or legacy contract 2)", async () => {
 		mockCpa({
+			contract: 2,
 			data: [
 				{ id: "model-a", owned_by: "anthropic", accounts: [{ provider: "claude", kind: "oauth", priority: 5 }] },
 				{ id: "model-b", owned_by: "openai" },
@@ -167,85 +223,80 @@ describe("model names from a gateway that lists its credentials (contract 2)", (
 	});
 });
 
-describe("fetchModelSources", () => {
-	it("asks for the credentials and reads owners and accounts", async () => {
+describe("fetchModelSources / fetchGatewaySources", () => {
+	it("negotiates with X-Provimux-Protocol: 3 (zero query params) and reads owners and accounts", async () => {
+		const accountId = marker("model-a#0");
 		const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValue(
-			new Response(
-				JSON.stringify({
-					contract: 2,
-					data: [
-						{
-							id: "model-a",
-							owned_by: "Anthropic",
-							accounts: [{ provider: "claude", kind: "oauth", priority: 5 }],
-						},
-						{ id: "model-b", owned_by: "openai" },
-					],
-				}),
+			Response.json(
+				provimuxList([
+					{
+						id: "model-a",
+						owned_by: "Anthropic",
+						accounts: [{ provider: "claude", kind: "oauth", priority: 5, account: accountId }],
+					},
+					{ id: "model-b", owned_by: "openai" },
+				]),
 			),
 		);
 		const sources = await fetchModelSources("http://cpa/v1/models", "key");
-		expect(fetchMock.mock.calls.map((call) => String(call[0]))).toEqual(["http://cpa/v1/models?include=entries"]);
+		expect(fetchMock.mock.calls.map((call) => String(call[0]))).toEqual(["http://cpa/v1/models"]);
+		expect(hasProtocol3Header(fetchMock.mock.calls[0]?.[1]?.headers)).toBe(true);
+		expect(sources.protocol).toEqual({ supported: true, version: 3 });
+		expect(sources.keeperPinSupported).toBe(true);
 		expect(sources.owners.get("model-a")).toBe("anthropic");
 		expect(sources.owners.get("model-b")).toBe("openai");
-		expect(sources.accounts.get("model-a")).toEqual([{ provider: "claude", kind: "oauth", priority: 5 }]);
+		expect(sources.accounts.get("model-a")).toEqual([
+			{
+				provider: "claude",
+				kind: "oauth",
+				priority: 5,
+				host: null,
+				forecast: {
+					gateway_protocol: 3,
+					account: accountId,
+					model: "model-a",
+					answered: [],
+					expected: null,
+					adds: {},
+					billing_mode: null,
+				},
+			},
+		]);
 		expect(sources.accounts.has("model-b")).toBe(false);
+	});
+
+	it("fails closed on HTTP 406 and falls back to plain /v1/models for owners only", async () => {
+		const calls: Array<{ url: string; p3: boolean }> = [];
+		vi.stubGlobal("fetch", async (input: unknown, init?: { headers?: unknown }) => {
+			const url = String(input);
+			const p3 = hasProtocol3Header(init?.headers);
+			calls.push({ url, p3 });
+			if (p3) return new Response("Not Acceptable", { status: 406 });
+			return Response.json({ object: "list", data: [{ id: "opus", owned_by: "Anthropic" }] });
+		});
+		const sources = await fetchGatewaySources("http://gw/v1/models", "k");
+		expect(calls).toEqual([
+			{ url: "http://gw/v1/models", p3: true },
+			{ url: "http://gw/v1/models", p3: false },
+		]);
+		expect(sources.protocol).toEqual({ supported: false, reason: "http_406" });
+		expect(sources.keeperPinSupported).toBe(false);
+		expect(sources.owners.get("opus")).toBe("anthropic");
+		expect(sources.accounts.size).toBe(0);
 	});
 
 	it("is empty on any failure", async () => {
 		vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("down"));
 		const sources = await fetchModelSources("http://cpa/v1/models", "key");
+		expect(sources.protocol).toEqual({ supported: false, reason: "unreachable" });
 		expect(sources.owners.size).toBe(0);
 		expect(sources.accounts.size).toBe(0);
 	});
 });
 
-describe("Provimux's contract 2, as it is landed (prices-and-cache.md 5.2)", () => {
-	const example = JSON.parse(
-		readFileSync(new URL("./fixtures/provimux-contract-2.json", import.meta.url), "utf8"),
-	) as ReturnType<typeof provimuxList>;
-
-	it("reads the design's own example: the entries named, the entry expected and what is added, per account", async () => {
-		const asked: string[] = [];
-		vi.stubGlobal("fetch", async (input: unknown) => {
-			asked.push(String(input));
-			return Response.json(example);
-		});
-		const sources = await fetchModelSources("http://gw/v1/models", "k");
-		expect(asked).toEqual(["http://gw/v1/models?include=entries"]);
-		const accounts = sources.accounts.get("opus")!;
-		expect(accounts).toEqual([
-			{
-				provider: "claude",
-				kind: "oauth",
-				priority: 5,
-				account: "a.jvwtubr4vdp5dfnhj7jm",
-				answered: ["claude-subscription/claude-opus-5-5"],
-				expected: "claude-subscription/claude-opus-5-5",
-				adds: { "cache.retention": "1h" },
-				addsStated: true,
-			},
-			// adds {}: nothing added, as stated.
-			{ provider: "devin", kind: "oauth", priority: 1, account: "a.vymubsbmffkad6cmardq", addsStated: true },
-		]);
-		// The route the reader gets: the login named and expected, with the hour it adds; Devin's login names nothing
-		// (expected null: its variant is chosen per request), a candidate of which nothing is known (R8).
-		expect(gatewayRoute("opus", accounts)).toEqual({
-			kind: "provimux",
-			model: "opus",
-			accounts: [
-				{
-					access: "login",
-					answered: ["claude-subscription/claude-opus-5-5"],
-					expected: "claude-subscription/claude-opus-5-5",
-					adds: { "cache.retention": "1h" },
-				},
-				{ access: "login", answered: [], expected: null, adds: {} },
-			],
-		});
-	});
-
-	it("the test fixture serves that shape: every marked row with answered, expected and adds", () => {
+describe("Provimux Protocol 3 model discovery", () => {
+	it("decodes answered, expected, adds, billing_mode, and preserves forecast: null candidate rows", async () => {
+		const claudeId = marker("opus-claude");
 		const list = provimuxList([
 			{
 				id: "opus",
@@ -253,39 +304,61 @@ describe("Provimux's contract 2, as it is landed (prices-and-cache.md 5.2)", () 
 				accounts: [
 					{
 						provider: "claude",
+						kind: "oauth",
+						priority: 5,
+						account: claudeId,
 						answered: ["claude-subscription/claude-opus-5-5"],
+						expected: "claude-subscription/claude-opus-5-5",
 						adds: { "cache.retention": "1h" },
+						billing_mode: "included",
 					},
-					{ provider: "devin" },
-					{ provider: "claude", account: null },
+					{ provider: "devin", kind: "oauth", priority: 1, account: null },
 				],
 			},
 		]);
-		expect(Object.keys(list)).toEqual(["object", "contract", "data"]);
-		const [login, devin, unmarked] = list.data[0]!.accounts as Array<Record<string, unknown>>;
-		expect(Object.keys(login!).sort()).toEqual(Object.keys(example.data[0]!.accounts[0]!).sort());
-		expect(login!.account).toMatch(/^[as]\.[a-z2-7]{20}$/);
-		expect(login!.answered).toEqual([{ entry: "claude-subscription/claude-opus-5-5", on: "2026-12-01" }]);
-		expect(devin).toMatchObject({ answered: [], expected: null, adds: {} });
-		expect(unmarked).toEqual({ provider: "claude", kind: "oauth", priority: 0 });
-		expect(includeOf("http://gw/v1/models?include=Models,ENTRIES")).toBe("entries");
+		const asked: Array<{ url: string; p3: boolean }> = [];
+		vi.stubGlobal("fetch", async (input: unknown, init?: { headers?: unknown }) => {
+			asked.push({ url: String(input), p3: hasProtocol3Header(init?.headers) });
+			return Response.json(list);
+		});
+		const sources = await fetchGatewaySources("http://gw/v1/models", "k");
+		expect(asked).toEqual([{ url: "http://gw/v1/models", p3: true }]);
+		expect(sources.protocol).toEqual({ supported: true, version: 3 });
+		expect(sources.accounts.get("opus")).toEqual([
+			{
+				provider: "claude",
+				kind: "oauth",
+				priority: 5,
+				host: null,
+				forecast: {
+					gateway_protocol: 3,
+					account: claudeId,
+					model: "opus",
+					answered: ["claude-subscription/claude-opus-5-5"],
+					expected: "claude-subscription/claude-opus-5-5",
+					adds: { "cache.retention": "1h" },
+					billing_mode: "included",
+				},
+			},
+			{ provider: "devin", kind: "oauth", priority: 1, host: null, forecast: null },
+		]);
 	});
 
-	it("an answer to include=entries that is not contract 2 is read for its models only: no account, nothing else asked", async () => {
+	it("discards accounts when a gateway omits gateway_protocol: 3 (even if accounts are present)", async () => {
 		const asked: string[] = [];
 		vi.stubGlobal("fetch", async (input: unknown) => {
 			asked.push(String(input));
-			// An older Provimux: its rows' accounts, named entries and all, without `contract: 2`.
-			const { contract: _contract, ...older } = provimuxList([
+			const { gateway_protocol: _gp, ...older } = provimuxList([
 				{ id: "opus", owned_by: "anthropic", accounts: [{ provider: "claude", answered: ["anthropic/x"] }] },
 			]);
 			return Response.json(older);
 		});
-		const sources = await fetchModelSources("http://gw/v1/models", "k");
-		expect(asked).toEqual(["http://gw/v1/models?include=entries"]);
+		const sources = await fetchGatewaySources("http://gw/v1/models", "k");
+		expect(asked).toEqual(["http://gw/v1/models"]);
 		expect(sources.read).toBe(true);
+		expect(sources.protocol).toEqual({ supported: false, reason: "not_protocol_3" });
+		expect(sources.keeperPinSupported).toBe(false);
 		expect(sources.owners.get("opus")).toBe("anthropic");
 		expect(sources.accounts.size).toBe(0);
-		expect(sources.answers).toBeUndefined();
 	});
 });

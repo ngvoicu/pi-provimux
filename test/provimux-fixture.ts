@@ -1,27 +1,29 @@
 /**
- * Provimux's model list in contract 2 (`GET /v1/models?include=entries`), as Provimux serves it (provimux
- * `.github/provimux/design/prices-and-cache.md` 5.2, schema `prices-and-cache/openapi.yaml`: ModelList.contract,
- * Account.expected, Account.adds): `"contract": 2` on the list; on each row with an `account` marker, `answered`
- * (newest first, at most four, `{ entry, on }`), `expected` (an entry or null, never a guess) and `adds` (`{}` where it
- * adds nothing, null where what it adds is unknown). No price, lifetime or limit anywhere.
+ * Provimux Protocol 3 test fixture helpers:
+ * - `GET /v1/models` with `X-Provimux-Protocol: 3` -> `{ object: "list", gateway_protocol: 3, data: [...] }`
+ * - Each account row carries `{ provider, kind, priority, host, forecast }` (with `forecast: null` when disclosure is withheld)
+ * - Protocol-3 `AnsweredAttempt` payload, SSE frame, and WebSocket sideband frame helpers.
  */
+import type { AnsweredAttempt, ClaudeTtl, Ref, WriteTokens } from "../extensions/readings/types.ts";
 
 /** A row as a test states it: the entries its answers named (newest first), and what else the row says. */
 export interface RowSpec {
 	provider?: string;
-	kind?: "oauth" | "apikey";
+	kind?: "oauth" | "apikey" | "unknown";
 	priority?: number;
-	host?: string;
-	/** The marker; left out (`null`) where the operator turned the statement off: then no answered, expected or adds. */
+	host?: string | null;
+	/** The marker; `null` where disclosure is withheld (`forecast: null`). */
 	account?: string | null;
-	/** The entries the answers named, newest first; `null`: an answer that named the account and no entry. */
+	/** The entries the answers named, newest first. */
 	answered?: Array<string | null>;
 	expected?: string | null;
-	/** What it adds; null: unknown (a payload rule can reach the request's cache fields). */
+	/** What it adds; `null` when unknown (gateway payload rule can reach cache fields). */
 	adds?: Record<string, string> | null;
+	/** Account billing mode for forecasts (`"included"`, `"usage_credits"`, or `null`). */
+	billing_mode?: string | null;
 }
 
-/** A marker of the form Provimux gives one (`a.` and 20 base-32 letters), different for every seed. */
+/** A marker of the form Provimux emits (`a.` and 20 base-32 chars), deterministic for every seed. */
 export function marker(seed: string): string {
 	const letters = "abcdefghijklmnopqrstuvwxyz234567";
 	let hash = 2166136261;
@@ -33,18 +35,36 @@ export function marker(seed: string): string {
 	return `a.${out}`;
 }
 
-/** One account row as Provimux serves it in contract 2. */
-export function accountRow(spec: RowSpec, seed = "row") {
+/** One account row as Provimux serves it in Protocol 3. */
+export function accountRow(spec: RowSpec, seed = "row", model = "test-model") {
 	const kind = spec.kind ?? "oauth";
 	const provider = spec.provider ?? (kind === "oauth" ? "codex" : "openai-compatible");
-	const row: Record<string, unknown> = { provider, kind, priority: spec.priority ?? 0 };
-	if (spec.host) row.host = spec.host;
-	if (spec.account === null) return row;
-	row.account = spec.account ?? marker(`${seed}/${provider}/${kind}/${spec.host ?? ""}`);
-	row.answered = (spec.answered ?? []).slice(0, 4).map((entry) => ({ entry, on: "2026-12-01" }));
-	row.expected = spec.expected ?? null;
-	row.adds = spec.adds === null ? null : { ...(spec.adds ?? {}) };
-	return row;
+	const base = {
+		provider,
+		kind,
+		priority: spec.priority ?? 0,
+		host: spec.host ?? null,
+	};
+	if (spec.account === null) return { ...base, forecast: null };
+	const answered = (spec.answered ?? []).filter(
+		(entry): entry is string => typeof entry === "string" && entry.includes("/"),
+	);
+	const adds =
+		spec.adds === null
+			? null
+			: Object.fromEntries(Object.entries(spec.adds ?? {}).filter(([, v]) => v === "5m" || v === "1h"));
+	return {
+		...base,
+		forecast: {
+			gateway_protocol: 3,
+			account: spec.account ?? marker(`${seed}/${provider}/${kind}/${spec.host ?? ""}`),
+			model,
+			answered,
+			expected: spec.expected ?? null,
+			adds,
+			billing_mode: spec.billing_mode ?? null,
+		},
+	};
 }
 
 /** A model of the list: its id, owner and account rows. */
@@ -54,74 +74,129 @@ export interface ModelSpec {
 	accounts?: RowSpec[];
 }
 
-/** The whole list as Provimux answers `/v1/models?include=entries`. */
+/** The whole list as Provimux answers `GET /v1/models` with `X-Provimux-Protocol: 3`. */
 export function provimuxList(models: ModelSpec[]) {
 	return {
 		object: "list",
-		contract: 2,
+		gateway_protocol: 3,
 		data: models.map((model) => ({
 			id: model.id,
 			object: "model",
 			created: 0,
 			owned_by: model.owned_by ?? "openai",
-			accounts: (model.accounts ?? []).map((row, index) => accountRow(row, `${model.id}#${index}`)),
+			accounts: (model.accounts ?? []).map((row, index) => accountRow(row, `${model.id}#${index}`, model.id)),
 		})),
 	};
 }
 
-/** Whether a `/v1/models?include=…` URL asks for contract 2 (`entries`); case-insensitive, combinable. */
-export function includeOf(url: string): "entries" | undefined {
-	const query = url.split("?")[1];
-	if (!query || !/\/v1\/models\?/.test(url)) return undefined;
-	const values = new URLSearchParams(query)
-		.getAll("include")
-		.flatMap((value) => value.split(","))
-		.map((value) => value.trim().toLowerCase());
-	return values.includes("entries") ? "entries" : undefined;
-}
-
-/**
- * A row a test wrote in the wire's own words, completed to what Provimux serves in contract 2: a marker where it has
- * none (`account: null` on the row: the statement turned off, no answered/expected/adds), `priority`, `answered` (`[]`),
- * `expected` (`null`) and `adds` (`{}`) where missing.
- */
-export function servedRow(row: unknown, seed: string): Record<string, unknown> {
-	const { expected, adds, account, ...rest } = row as Record<string, unknown>;
-	const served: Record<string, unknown> = { priority: 0, ...rest };
-	if (account === null) {
-		delete served.answered;
-		return served;
+/** Whether an HTTP request carried `X-Provimux-Protocol: 3`. */
+export function hasProtocol3Header(headers: unknown): boolean {
+	if (!headers) return false;
+	if (headers instanceof Headers) return headers.get("x-provimux-protocol")?.trim() === "3";
+	if (typeof headers === "object") {
+		for (const [k, v] of Object.entries(headers as Record<string, unknown>)) {
+			if (k.toLowerCase() === "x-provimux-protocol") {
+				const raw = Array.isArray(v) ? v[0] : v;
+				return String(raw ?? "").trim() === "3";
+			}
+		}
 	}
-	served.account =
-		typeof account === "string" ? account : marker(`${seed}/${String(rest.provider)}/${String(rest.kind)}`);
-	served.answered = Array.isArray(rest.answered) ? rest.answered : [];
-	served.expected = expected ?? null;
-	served.adds = adds === undefined ? {} : adds;
-	return served;
+	return false;
 }
 
-/** Rows a test wrote, as served (see `servedRow`). */
-export const servedRows = (rows: readonly unknown[], seed: string) =>
-	rows.map((row, index) => servedRow(row, `${seed}#${index}`));
-
 /**
- * A list a test wrote loosely, as Provimux serves it in contract 2: `object` on the list and on each model, `contract: 2`,
- * and each model's rows completed by `servedRow`.
+ * Convert shorthand test account rows (either already Protocol 3 `{ forecast }` or shorthand `RowSpec`) into valid Protocol 3.
  */
+export function servedRow(row: unknown, seed: string, model = "test-model"): Record<string, unknown> {
+	const rec = row as Record<string, unknown>;
+	if (Object.hasOwn(rec, "forecast")) {
+		return {
+			priority: 0,
+			host: null,
+			...rec,
+		};
+	}
+	const answeredRaw = Array.isArray(rec.answered)
+		? rec.answered.map((item) =>
+				typeof item === "string"
+					? item
+					: item && typeof item === "object" && typeof (item as { entry?: unknown }).entry === "string"
+						? (item as { entry: string }).entry
+						: null,
+			)
+		: [];
+	return accountRow(
+		{
+			provider: typeof rec.provider === "string" ? rec.provider : undefined,
+			kind: rec.kind === "oauth" || rec.kind === "apikey" || rec.kind === "unknown" ? rec.kind : undefined,
+			priority: typeof rec.priority === "number" ? rec.priority : undefined,
+			host: typeof rec.host === "string" ? rec.host : null,
+			account: rec.account === null ? null : typeof rec.account === "string" ? rec.account : undefined,
+			answered: answeredRaw,
+			expected: typeof rec.expected === "string" ? rec.expected : null,
+			adds: rec.adds === null ? null : (rec.adds as Record<string, string> | undefined),
+			billing_mode: typeof rec.billing_mode === "string" ? rec.billing_mode : null,
+		},
+		seed,
+		model,
+	);
+}
+
+export const servedRows = (rows: readonly unknown[], seed: string, model = "test-model") =>
+	rows.map((row, index) => servedRow(row, `${seed}#${index}`, model));
+
+/** Convert a shorthand model list into a valid Protocol 3 `GET /v1/models` body. */
 export function served(list: { data: unknown[]; [key: string]: unknown }) {
-	const { contract: _contract, object: _object, data, ...rest } = list;
+	const { contract: _contract, gateway_protocol: _gp, object: _object, data, ...rest } = list;
 	return {
 		object: "list",
 		...rest,
-		contract: 2,
+		gateway_protocol: 3,
 		data: data.map((item) => {
 			if (typeof item !== "object" || item === null) return item;
 			const model = item as Record<string, unknown>;
+			const id = String(model.id ?? "test-model");
 			return {
 				object: "model",
 				...model,
-				...(Array.isArray(model.accounts) ? { accounts: servedRows(model.accounts, String(model.id)) } : {}),
+				...(Array.isArray(model.accounts) ? { accounts: servedRows(model.accounts, id, id) } : {}),
 			};
 		}),
 	};
+}
+
+/** Build a valid Protocol 3 `AnsweredAttempt` receipt payload. */
+export function answeredAttempt(
+	overrides: Partial<{
+		request_id: string;
+		attempt_id: string;
+		account: string;
+		entry: Ref | null;
+		api: string | null;
+		billing_mode: string | null;
+		block_ttls: readonly (ClaudeTtl | null)[] | null;
+		write_tokens: WriteTokens | null;
+	}> = {},
+): AnsweredAttempt {
+	return {
+		gateway_protocol: 3,
+		request_id: overrides.request_id ?? "req-1",
+		attempt_id: overrides.attempt_id ?? "att-1",
+		account: overrides.account ?? marker("default-account"),
+		entry: overrides.entry === undefined ? ("anthropic/claude-fable-5-2" as Ref) : overrides.entry,
+		api: overrides.api === undefined ? "messages" : overrides.api,
+		billing_mode: overrides.billing_mode === undefined ? null : overrides.billing_mode,
+		block_ttls: overrides.block_ttls === undefined ? null : overrides.block_ttls,
+		write_tokens: overrides.write_tokens === undefined ? null : overrides.write_tokens,
+	};
+}
+
+/** Format an SSE `event: provimux.answered_attempt` frame. */
+export function sseAnsweredFrame(attempt: unknown): string {
+	return `event: provimux.answered_attempt\ndata: ${JSON.stringify(attempt)}\n\n`;
+}
+
+/** Format a Codex WebSocket `{"type":"provimux.answered_attempt","data":...}` frame. */
+export function wsAnsweredFrame(attempt: unknown): string {
+	return JSON.stringify({ type: "provimux.answered_attempt", data: attempt });
 }

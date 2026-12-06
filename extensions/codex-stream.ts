@@ -14,7 +14,7 @@
  * upstream protocol fixes without vendoring 1200+ lines.
  */
 
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { createRequire, isBuiltin } from "node:module";
 import { homedir, tmpdir } from "node:os";
@@ -23,6 +23,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import type { Api, AssistantMessageEventStream, Context, Model, SimpleStreamOptions } from "@earendil-works/pi-ai";
 import { getPackageDir } from "@earendil-works/pi-coding-agent";
 import type { FastServiceTier } from "./fast.ts";
+import { canonicalDir } from "./readings/cache.ts";
 import { withSupportedEfforts, withSupportedLevel } from "./thinking-levels.ts";
 
 export const PROVIMUX_CODEX_API = "provimux-codex-responses" as const;
@@ -34,6 +35,55 @@ export type ProvimuxCodexStreamSimple = (
 ) => AssistantMessageEventStream;
 
 export type CloseCodexWebSocketSessions = (sessionId?: string) => void;
+export type CloseScopedCodexWebSocketSessions = (instanceId: string, sessionId?: string) => void;
+
+export interface CodexPartitionKeyInput {
+	instanceId: string;
+	canonicalAgentDir: string;
+	wsUrl: string;
+	effectiveApiKey: string;
+	jwtAccountId: string;
+}
+
+export function computeCodexPartitionKey(input: CodexPartitionKeyInput): string {
+	const digest = createHash("sha256")
+		.update(JSON.stringify([input.canonicalAgentDir, input.wsUrl, input.effectiveApiKey, input.jwtAccountId]))
+		.digest("hex")
+		.slice(0, 32);
+	return `pmx:${input.instanceId}:${digest}`;
+}
+
+function resolveCodexWebSocketUrlForKey(baseUrl?: string): string {
+	const raw = baseUrl && baseUrl.trim().length > 0 ? baseUrl : "https://chatgpt.com/backend-api";
+	const normalized = raw.replace(/\/+$/, "");
+	const httpUrl = normalized.endsWith("/codex/responses")
+		? normalized
+		: normalized.endsWith("/codex")
+			? `${normalized}/responses`
+			: `${normalized}/codex/responses`;
+	try {
+		const url = new URL(httpUrl);
+		if (url.protocol === "https:") url.protocol = "wss:";
+		if (url.protocol === "http:") url.protocol = "ws:";
+		return url.toString();
+	} catch {
+		return httpUrl;
+	}
+}
+
+function extractJwtAccountId(token: string): string {
+	try {
+		const parts = token.split(".");
+		if (parts.length !== 3) return "";
+		const payload = JSON.parse(Buffer.from(parts[1], "base64url").toString("utf8")) as Record<string, unknown>;
+		const claim = payload["https://api.openai.com/auth"] as { chatgpt_account_id?: unknown } | undefined;
+		return typeof claim?.chatgpt_account_id === "string" && claim.chatgpt_account_id.trim()
+			? claim.chatgpt_account_id
+			: "";
+	} catch {
+		return "";
+	}
+}
 
 export type ProvimuxCodexStreams = {
 	streamSimple: ProvimuxCodexStreamSimple;
@@ -41,11 +91,16 @@ export type ProvimuxCodexStreams = {
 	rawStreamSimple: ProvimuxCodexStreamSimple;
 	rawStream: ProvimuxCodexStreamSimple;
 	api: typeof PROVIMUX_CODEX_API;
+	instanceId: string;
 	closeOpenAICodexWebSocketSessions: CloseCodexWebSocketSessions;
+	closeScopedCodexWebSocketSessions: CloseScopedCodexWebSocketSessions;
+	getWebSocketDebugStats: (sessionId: string) => Record<string, unknown> | undefined;
 };
 
 export interface ProvimuxCodexStreamOptions {
 	resolveServiceTier?: (model: Model<Api>) => FastServiceTier | undefined;
+	instanceId?: string;
+	agentDir?: string;
 }
 
 type PayloadHook = NonNullable<SimpleStreamOptions["onPayload"]>;
@@ -619,6 +674,180 @@ function patchWebSocketTransport(source: string): string {
 		);
 }
 
+function patchProtocol3AndSocketIsolation(source: string): string {
+	let src = source;
+
+	// 1. Remove process-global cleanup registration and export per-instance scoped helpers.
+	const globalCleanupCall = "registerSessionResourceCleanup(closeOpenAICodexWebSocketSessions);";
+	if (!src.includes(globalCleanupCall)) {
+		throw new Error("openai-codex-responses source no longer registers closeOpenAICodexWebSocketSessions");
+	}
+	src = src.replace(/^import \{ registerSessionResourceCleanup \} from [^\n]+\n/m, "");
+	src = src.replace(
+		globalCleanupCall,
+		`function matchesScopedCodexKey(key, instanceId, sessionId) {
+    if (typeof key !== "string") return false;
+    const sep = key.indexOf("\\0");
+    if (sep === -1) return false;
+    const part = key.slice(0, sep);
+    const sid = key.slice(sep + 1);
+    if (!part.startsWith(\`pmx:\${instanceId}:\`)) return false;
+    return sessionId === undefined ? true : sid === sessionId;
+}
+export function closeScopedCodexWebSocketSessions(instanceId, sessionId) {
+    const closeEntry = (entry) => {
+        if (entry.idleTimer) clearTimeout(entry.idleTimer);
+        closeWebSocketSilently(entry.socket, 1000, "debug_close");
+    };
+    for (const [key, accountEntries] of [...websocketSessionCache.entries()]) {
+        if (!matchesScopedCodexKey(key, instanceId, sessionId)) continue;
+        for (const entry of accountEntries.values()) closeEntry(entry);
+        websocketSessionCache.delete(key);
+    }
+    for (const key of [...websocketSseFallbackSessions]) {
+        if (matchesScopedCodexKey(key, instanceId, sessionId)) websocketSseFallbackSessions.delete(key);
+    }
+    for (const key of [...websocketDebugStats.keys()]) {
+        if (matchesScopedCodexKey(key, instanceId, sessionId)) websocketDebugStats.delete(key);
+    }
+}
+export function getScopedCodexWebSocketDebugStats(instanceId, sessionId) {
+    if (!sessionId) return undefined;
+    for (const [key, stats] of websocketDebugStats.entries()) {
+        if (matchesScopedCodexKey(key, instanceId, sessionId)) return { ...stats };
+    }
+    return undefined;
+}`,
+	);
+
+	// 2. Forward internal partition key and WS attempt hooks through streamSimple -> stream.
+	const streamSimpleCall = /return stream\(model, context, \{\s*\.\.\.base,\s*reasoningEffort,\s*\}\);/;
+	if (!streamSimpleCall.test(src)) {
+		throw new Error("openai-codex-responses source no longer has expected streamSimple -> stream call");
+	}
+	src = src.replace(
+		streamSimpleCall,
+		`return stream(model, context, {
+        ...base,
+        reasoningEffort,
+        ...(options?.__pmxPartitionKey !== undefined ? { __pmxPartitionKey: options.__pmxPartitionKey } : {}),
+        ...(options?.__pmxWsHooks !== undefined ? { __pmxWsHooks: options.__pmxWsHooks } : {}),
+    });`,
+	);
+
+	// 3. Partition internal WebSocket session/continuation/fallback/debug maps without altering wire headers/body.
+	const codexSessionLine = "const codexSessionId = clampOpenAIPromptCacheKey(cacheSessionId);";
+	if (!src.includes(codexSessionLine)) {
+		throw new Error("openai-codex-responses source no longer defines codexSessionId");
+	}
+	src = src.replace(
+		codexSessionLine,
+		`${codexSessionLine}
+            const pmxPartKey = typeof options?.__pmxPartitionKey === "string" && options.__pmxPartitionKey ? options.__pmxPartitionKey : "";
+            const socketPartitionKey = pmxPartKey || accountId;
+            const scopedSessionKey = cacheSessionId ? (pmxPartKey ? \`\${pmxPartKey}\\0\${cacheSessionId}\` : cacheSessionId) : undefined;`,
+	);
+
+	const fallbackCheck = "isWebSocketSseFallbackActive(cacheSessionId)";
+	const wsCallArgs = ", cacheSessionId, accountId, grammarToolInputProperties, options);";
+	if (!src.includes(fallbackCheck) || !src.includes(wsCallArgs)) {
+		throw new Error("openai-codex-responses source no longer supports WebSocket session partitioning");
+	}
+	src = src
+		.replaceAll("isWebSocketSseFallbackActive(cacheSessionId)", "isWebSocketSseFallbackActive(scopedSessionKey)")
+		.replaceAll("recordWebSocketSseFallback(cacheSessionId)", "recordWebSocketSseFallback(scopedSessionKey)")
+		.replaceAll("recordWebSocketFailure(cacheSessionId, error)", "recordWebSocketFailure(scopedSessionKey, error)")
+		.replace(wsCallArgs, ", scopedSessionKey, socketPartitionKey, grammarToolInputProperties, options);");
+
+	// Reset provisional WS attempt state on any WS failure before retry or SSE fallback.
+	const wsCatchMarker =
+		/catch \(error\) \{\s*const aborted = options\?\.signal\?\.aborted;\s*const connectionLimitBeforeStart =/;
+	if (!wsCatchMarker.test(src)) {
+		throw new Error("openai-codex-responses source no longer has expected WebSocket catch block");
+	}
+	src = src.replace(
+		wsCatchMarker,
+		`catch (error) {
+                        options?.__pmxWsHooks?.onAttemptReset?.();
+                        const aborted = options?.signal?.aborted;
+                        const connectionLimitBeforeStart =`,
+	);
+
+	// 4. Strip protocol-3 sideband frames and provimux_request_id in parseWebSocket before native processing.
+	const parseWsSig = "async function* parseWebSocket(socket, signal, idleTimeoutMs) {";
+	const parseWsCall = "parseWebSocket(socket, options?.signal, idleTimeoutMs)";
+	const parseWsType = 'const type = typeof parsed.type === "string" ? parsed.type : "";';
+	const parseWsCatch =
+		"failed = new CodexProtocolError(`Invalid Codex WebSocket JSON: $" + "{formatThrownValue(cause)}`, {";
+	const parseWsOnError = "const onError = (event) => {\n        failed = extractWebSocketError(event);";
+	const parseWsOnClose = "if (!failed) {\n            failed = extractWebSocketCloseError(event);";
+	const parseWsOnAbort = 'const onAbort = () => {\n        failed = new Error("Request was aborted");';
+	const parseWsIdleTimeout = "const error = new Error(`WebSocket idle timeout after $" + "{idleTimeoutMs}ms`);";
+
+	for (const marker of [
+		parseWsSig,
+		parseWsCall,
+		parseWsType,
+		parseWsCatch,
+		parseWsOnError,
+		parseWsOnClose,
+		parseWsOnAbort,
+		parseWsIdleTimeout,
+	]) {
+		if (!src.includes(marker)) {
+			throw new Error(
+				`openai-codex-responses source missing expected parseWebSocket marker: ${marker.slice(0, 60)}`,
+			);
+		}
+	}
+
+	src = src
+		.replace(parseWsSig, "async function* parseWebSocket(socket, signal, idleTimeoutMs, wsHooks) {")
+		.replace(parseWsCall, "parseWebSocket(socket, options?.signal, idleTimeoutMs, options?.__pmxWsHooks)")
+		.replace(
+			parseWsType,
+			`${parseWsType}
+                if (type === "provimux.answered_attempt") {
+                    wsHooks?.onProvisionalReceipt?.(parsed.data);
+                    return;
+                }
+                if (type === "response.created") {
+                    wsHooks?.onWsTurnStart?.({
+                        socket,
+                        requestId: parsed.provimux_request_id,
+                        auth: {
+                            kind: parsed.cpa_auth_kind,
+                            provider: parsed.cpa_auth_provider,
+                            host: parsed.cpa_auth_host,
+                        },
+                        responseId: parsed.response?.id,
+                    });
+                    if ("provimux_request_id" in parsed) {
+                        delete parsed.provimux_request_id;
+                    }
+                }
+                else if (type === "response.failed" || type === "response.incomplete" || type === "error") {
+                    wsHooks?.onAttemptReset?.();
+                }`,
+		)
+		.replace(parseWsCatch, `wsHooks?.onAttemptReset?.();\n                ${parseWsCatch}`)
+		.replace(
+			parseWsOnError,
+			"const onError = (event) => {\n        wsHooks?.onAttemptReset?.();\n        failed = extractWebSocketError(event);",
+		)
+		.replace(
+			parseWsOnClose,
+			"wsHooks?.onAttemptReset?.();\n        if (!failed) {\n            failed = extractWebSocketCloseError(event);",
+		)
+		.replace(
+			parseWsOnAbort,
+			'const onAbort = () => {\n        wsHooks?.onAttemptReset?.();\n        failed = new Error("Request was aborted");',
+		)
+		.replace(parseWsIdleTimeout, `wsHooks?.onAttemptReset?.();\n                        ${parseWsIdleTimeout}`);
+
+	return src;
+}
+
 export function patchCodexSource(source: string, providerIds: string[]): string {
 	let src = source;
 
@@ -669,6 +898,9 @@ export function patchCodexSource(source: string, providerIds: string[]): string 
 	// CLIProxyAPI prefers a persistent WebSocket transport. Reconnect before the
 	// response starts, and gracefully fall back to SSE if retries are exhausted.
 	src = patchWebSocketTransport(src);
+
+	// Strip protocol-3 WebSocket sideband frames/request IDs and isolate WebSocket state per authenticated instance.
+	src = patchProtocol3AndSocketIsolation(src);
 
 	// The generated module lives outside the original source map directory.
 	src = src.replace(/^\/\/# sourceMappingURL=.*$/gm, "");
@@ -791,7 +1023,7 @@ export function computePatchedModuleCachePath(
 	cacheDir: string = join(tmpdir(), "pi-provimux"),
 ): string {
 	const hash = createHash("sha1")
-		.update("resolved-imports-v2\n")
+		.update("resolved-imports-v3\n")
 		.update(originalPath)
 		.update("\n")
 		.update(patchedSource)
@@ -946,45 +1178,67 @@ export async function loadProvimuxCodexStreams(
 		streamSimple: ProvimuxCodexStreamSimple;
 		stream: ProvimuxCodexStreamSimple;
 		closeOpenAICodexWebSocketSessions: CloseCodexWebSocketSessions;
+		closeScopedCodexWebSocketSessions: CloseScopedCodexWebSocketSessions;
+		getScopedCodexWebSocketDebugStats: (instanceId: string, sessionId: string) => Record<string, unknown> | undefined;
 	};
 
 	if (
 		typeof mod.streamSimple !== "function" ||
 		typeof mod.stream !== "function" ||
-		typeof mod.closeOpenAICodexWebSocketSessions !== "function"
+		typeof mod.closeScopedCodexWebSocketSessions !== "function"
 	) {
 		throw new Error(
-			"patched openai-codex-responses module missing streamSimple/stream/closeOpenAICodexWebSocketSessions exports",
+			"patched openai-codex-responses module missing streamSimple/stream/closeScopedCodexWebSocketSessions exports",
 		);
 	}
 
-	// Must come from the patched module: its WebSocket cache is a separate Map
-	// from the stock @earendil-works/pi-ai openai-codex-responses instance.
-	const closeOpenAICodexWebSocketSessions = mod.closeOpenAICodexWebSocketSessions;
+	const instanceId = options.instanceId?.trim() || randomUUID();
+	const canonicalAgentDir = options.agentDir ? canonicalDir(options.agentDir) : "";
 
-	const adaptOptions = (model: Model<Api>, streamOptions?: SimpleStreamOptions): SimpleStreamOptions => ({
-		...streamOptions,
-		onPayload: async (payload, payloadModel) => {
-			const nextPayload = await streamOptions?.onPayload?.(payload, payloadModel);
-			const effective = nextPayload === undefined ? payload : nextPayload;
-			if (!effective || typeof effective !== "object" || Array.isArray(effective)) return effective;
+	// Must come from the patched module and be scoped strictly to this instance so closing or
+	// releasing one session/folder never tears down another instance's persistent WebSockets.
+	const closeOpenAICodexWebSocketSessions: CloseCodexWebSocketSessions = (sessionId) => {
+		mod.closeScopedCodexWebSocketSessions(instanceId, sessionId);
+	};
 
-			// pi's own configuration_update items are moved to the documented placement. The efforts recovered from the
-			// history (the first turn's at the request level, later turns' in configuration_update items) are checked
-			// against the model as it is now: a level the catalog no longer has is moved, as pi moves it, and never sent.
-			// The model's default effort as providers.dev publishes it (registered as reasoningDefault), where it does.
-			const stated = (model as unknown as { reasoningDefault?: unknown }).reasoningDefault;
-			const reshaped = withSupportedEfforts(
-				model,
-				reshapeConfigurationUpdates(
-					effective as Record<string, unknown>,
-					typeof stated === "string" ? stated : undefined,
-				),
-			);
-			// Prefix the final full body before either transport, including WebSocket delta detection.
-			return moveGptInstructionsToInput(reshaped);
-		},
-	});
+	const adaptOptions = (model: Model<Api>, streamOptions?: SimpleStreamOptions): SimpleStreamOptions => {
+		const raw = (streamOptions ?? {}) as SimpleStreamOptions & { __pmxPartitionKey?: string };
+		const effectiveApiKey = typeof raw.apiKey === "string" ? raw.apiKey : "";
+		const partitionKey =
+			typeof raw.__pmxPartitionKey === "string" && raw.__pmxPartitionKey
+				? raw.__pmxPartitionKey
+				: computeCodexPartitionKey({
+						instanceId,
+						canonicalAgentDir,
+						wsUrl: resolveCodexWebSocketUrlForKey(model.baseUrl),
+						effectiveApiKey,
+						jwtAccountId: extractJwtAccountId(effectiveApiKey),
+					});
+		return {
+			...raw,
+			__pmxPartitionKey: partitionKey,
+			onPayload: async (payload, payloadModel) => {
+				const nextPayload = await streamOptions?.onPayload?.(payload, payloadModel);
+				const effective = nextPayload === undefined ? payload : nextPayload;
+				if (!effective || typeof effective !== "object" || Array.isArray(effective)) return effective;
+
+				// pi's own configuration_update items are moved to the documented placement. The efforts recovered from the
+				// history (the first turn's at the request level, later turns' in configuration_update items) are checked
+				// against the model as it is now: a level the catalog no longer has is moved, as pi moves it, and never sent.
+				// The model's default effort as providers.dev publishes it (registered as reasoningDefault), where it does.
+				const stated = (model as unknown as { reasoningDefault?: unknown }).reasoningDefault;
+				const reshaped = withSupportedEfforts(
+					model,
+					reshapeConfigurationUpdates(
+						effective as Record<string, unknown>,
+						typeof stated === "string" ? stated : undefined,
+					),
+				);
+				// Prefix the final full body before either transport, including WebSocket delta detection.
+				return moveGptInstructionsToInput(reshaped);
+			},
+		} as SimpleStreamOptions;
+	};
 
 	// A level the model lacks never reaches the proxy, which would pick a variant of its own: it is moved first.
 	const adaptedStreamSimple: ProvimuxCodexStreamSimple = (model, context, streamOptions) => {
@@ -1001,10 +1255,13 @@ export async function loadProvimuxCodexStreams(
 
 	return {
 		api: PROVIMUX_CODEX_API,
+		instanceId,
 		streamSimple,
 		stream,
 		rawStreamSimple: adaptedStreamSimple,
 		rawStream: adaptedStream,
 		closeOpenAICodexWebSocketSessions,
+		closeScopedCodexWebSocketSessions: mod.closeScopedCodexWebSocketSessions,
+		getWebSocketDebugStats: (sessionId: string) => mod.getScopedCodexWebSocketDebugStats(instanceId, sessionId),
 	};
 }

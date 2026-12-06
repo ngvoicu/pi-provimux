@@ -1,23 +1,14 @@
 /**
  * The cache lifetime Pi schedules its refreshes on, as each model this extension registers declares it.
  *
- * Pi refreshes a prompt cache during a long wait on the lifetime the model declares (`model.promptCache[retention]`,
- * pi-ai's `getPromptCacheTtlMs`) and sends nothing where none is declared. A gateway's model is answered by one of
- * several accounts, and what the cache gets is what that account's request carries: Pi's own value for the tier, or
- * what the gateway adds there (`adds`, R5). Only what the gateway adds is a lifetime nobody else can know, so only there
- * is one declared (S1): providers.dev's lifetime for what it adds, read by the reader's one function (`read`), never a
- * number of this file's own:
- * - before any answer, where every account the gateway tries first (the highest priority) adds the same lifetime; a
- *   fallback is never part of the forecast;
- * - after an answer that names its account and entry, that account's row alone.
- * Everything else declares nothing, and so Pi sends no refresh: an account that adds nothing or adds what is unknown,
- * a lifetime unknown, 0 or none published, and the Codex-format transport (a refresh there is not measured yet).
- *
+ * Evaluates providers.dev v2 `cache.regimes` + `through["agent+cliproxyapi"] ?? rely_on_s` via `combineRoute` and
+ * `forecastClaudeBlock` (preserving explicit `5m`/`1h` TTLs before unknown `adds: null`), never hardcoding numbers.
  * Pure: no side effect, no file, no request.
  */
-import { type Dataset, type GatewayAccount, type Route, read } from "./reading.ts";
-import { gatewayRoute } from "./registered.ts";
-import { type Account, likelyAccounts } from "./sources.ts";
+import { type GatewayAccount, likelyAccounts } from "./gateway.ts";
+import { type ClaudeBlock, combineRoute, type ReadingsCatalog, type Ref } from "./readings/index.ts";
+
+export const CLIENT_PATH = "agent+cliproxyapi" as const;
 
 /** Pi's adapter switches this file reads (a subset of the model's `compat`). */
 export interface CacheCompat {
@@ -26,10 +17,7 @@ export interface CacheCompat {
 	[key: string]: unknown;
 }
 
-/**
- * The lifetime, in seconds, of the cache a request of each of Pi's tiers writes on a route. A tier is left out where
- * the lifetime is unknown, null or 0 (D4). This object is the model's `promptCache`.
- */
+/** The lifetime, in seconds, of the cache a request of each of Pi's tiers writes on a route (Pi's `model.promptCache`). */
 export interface DeclaredLifetimes {
 	short?: number;
 	long?: number;
@@ -39,18 +27,21 @@ export interface DeclaredLifetimes {
 export type Tier = "short" | "long";
 export const TIERS: readonly Tier[] = ["short", "long"];
 
-/** The two formats this extension sends on Pi's own adapters. */
 const MESSAGES = "anthropic-messages";
 const RESPONSES = "openai-responses";
 
+/** Map a Pi adapter API id to its providers.dev v2 reading API name. */
+export function piApiToReadingsApi(api: string | undefined): string | undefined {
+	if (api === MESSAGES) return "messages";
+	if (api === RESPONSES || api === "provimux-codex-responses" || api === "openai-codex-responses") return "responses";
+	if (api === "openai-decisions") return "decisions";
+	if (api === "openai-completions") return "chat-completions";
+	return undefined;
+}
+
 /**
- * What Pi's request carries for a tier in a format, as a value of the entry's cache.retention control; null where it
- * carries none. Only what Pi's own adapter sends (pi-ai 1.6.0 and 1.7.0), and nothing for the short tier:
- * - anthropic-messages, long: "1h" (`cache_control.ttl`), unless `supportsLongCacheRetention` is false;
- * - openai-responses, long: "30m" (`prompt_cache_options.ttl`) where the model takes Pi's explicit prompt-cache mode
- *   (`supportsExplicitPromptCacheMode`, as Pi's catalog marks its OpenAI models), else "24h"
- *   (`prompt_cache_retention`); none where `supportsLongCacheRetention` is false.
- * undefined: a format that declares nothing, the Codex-format transport (D1).
+ * What Pi's request carries for a tier in a format, as a value of the entry's `cache.retention` control; null where it
+ * carries none; undefined for formats that declare no refresh lifetime (the Codex transport).
  */
 export function tierValue(api: string | undefined, tier: Tier, compat?: CacheCompat): string | null | undefined {
 	const long = tier === "long" && compat?.supportsLongCacheRetention !== false;
@@ -59,97 +50,129 @@ export function tierValue(api: string | undefined, tier: Tier, compat?: CacheCom
 	return undefined;
 }
 
+/** Build the Claude block descriptor for Pi's Messages adapter so `forecastClaudeBlock` preserves explicit TTLs. */
+export function claudeBlockForTier(api: string | undefined, tier: Tier, compat?: CacheCompat): ClaudeBlock | undefined {
+	if (api !== MESSAGES) return undefined;
+	const ttl = tier === "long" && compat?.supportsLongCacheRetention !== false ? "1h" : null;
+	return { ttl, preserved: true, eligible: true, client_default: null };
+}
+
 /** The seconds a known lifetime is, as Pi takes it: a positive number; anything else is unknown. */
 export const known = (seconds: number | null | undefined): number | null =>
 	typeof seconds === "number" && Number.isFinite(seconds) && seconds > 0 ? seconds : null;
 
-/** The reader's lifetime_s for one tier's request on a route; null: unknown, or a format that declares nothing. */
+/** The reader's `rely_on_s` (through `agent+cliproxyapi`) for one tier's request on a set of gateway accounts. */
 export function tierLifetime(
-	data: Dataset,
-	route: Route,
+	catalog: ReadingsCatalog,
+	accounts: readonly GatewayAccount[],
 	model: { api?: string; compat?: CacheCompat },
 	tier: Tier,
 	at: string,
 ): number | null {
 	const lifetime = tierValue(model.api, tier, model.compat);
-	if (lifetime === undefined) return null;
-	return known(read(data, route, { input_tokens: 0, lifetime, service_tier: null, at }).lifetime_s);
+	if (lifetime === undefined || accounts.length === 0) return null;
+	const api = piApiToReadingsApi(model.api);
+	const claudeBlock = claudeBlockForTier(model.api, tier, model.compat);
+	const facts: Record<string, unknown> = {
+		...(api ? { api } : {}),
+		batch: false,
+		service_tier: "standard",
+		input_tokens: 0,
+		cache_hint: lifetime ?? "none",
+		at,
+	};
+	return known(combineRoute(catalog, accounts, { facts, client: CLIENT_PATH, claudeBlock }).rely_on_s);
 }
 
 /**
- * The cache lifetime the gateway adds on every account of a route, alike (`adds["cache.retention"]`, a value of the
- * entry's control such as "1h"); null where one account adds none, what it adds is unknown, or they differ.
+ * The cache lifetime the gateway adds on every account of a route, alike (`forecast.adds["cache.retention"]`);
+ * null where any account has no forecast, adds none, has `adds: null`, or accounts differ.
  */
-export function addedRetention(route: Route): string | null {
-	if (route.kind !== "provimux" || route.accounts.length === 0) return null;
-	const values = route.accounts.map((account) => account.adds?.["cache.retention"]);
+export function addedRetention(accounts: readonly GatewayAccount[]): string | null {
+	if (accounts.length === 0) return null;
+	const values = accounts.map((account) => account.forecast?.adds?.["cache.retention"]);
 	const [first] = values;
 	return typeof first === "string" && values.every((value) => value === first) ? first : null;
 }
 
 /**
- * The lifetimes of a route (D2): the reader's lifetime_s for each tier's request, with the route's adds. Through the
- * gateway, only where it adds a cache lifetime on every account of the route, alike (`addedRetention`): that is the
- * one lifetime nobody but the gateway can know. Any other gateway route declares nothing, so Pi sends no refresh.
+ * The lifetimes of a gateway route (S1): declared only when the gateway adds the same cache lifetime on every
+ * candidate account alike; every other route declares nothing so Pi sends no speculative refresh.
  */
 export function declaredLifetimes(
-	data: Dataset,
-	route: Route,
+	catalog: ReadingsCatalog,
+	accounts: readonly GatewayAccount[],
 	model: { api?: string; compat?: CacheCompat },
 	at: string,
 ): DeclaredLifetimes {
 	const declared: DeclaredLifetimes = {};
-	if (route.kind === "provimux" && addedRetention(route) === null) return declared;
+	if (addedRetention(accounts) === null) return declared;
 	for (const tier of TIERS) {
-		const seconds = tierLifetime(data, route, model, tier, at);
+		const seconds = tierLifetime(catalog, accounts, model, tier, at);
 		if (seconds !== null) declared[tier] = seconds;
 	}
 	return declared;
 }
 
-/**
- * The route before any answer (D3): the accounts the gateway tries first, those at the highest priority. A fallback is
- * never part of it. No accounts listed: a route with none, of which nothing is known.
- */
-export function forecastRoute(
-	model: string,
-	rows: readonly Account[] | undefined,
-): Extract<Route, { kind: "provimux" }> {
-	return gatewayRoute(model, likelyAccounts([...(rows ?? [])]));
+/** The accounts the gateway tries first (highest priority). Fallbacks are never part of the forecast. */
+export function forecastAccounts(rows: readonly GatewayAccount[] | undefined): GatewayAccount[] {
+	return likelyAccounts([...(rows ?? [])]);
 }
 
 /**
- * The route of one answer (D3): the row of the list whose account is the answer's marker, alone (every such row, read
- * by R8, where the list gives one marker twice), with what that row adds. Where the answer named its entry
- * (`X-Provimux-Entry`), that entry alone counts for it (R8), whatever the row's record names. Null where the answer
- * names no account or the list has no row for it.
+ * The answering account's row(s) for a confirmed marker, pinned to the confirmed `entry` when present.
+ * Returns null when the marker is absent or no listed row matches it.
  */
-export function answeringRoute(
-	model: string,
-	rows: readonly Account[] | undefined,
+export function answeringAccounts(
+	rows: readonly GatewayAccount[] | undefined,
 	marker: string | undefined,
-	entry?: string,
-): Extract<Route, { kind: "provimux" }> | null {
+	entry?: Ref | null,
+): GatewayAccount[] | null {
 	if (!marker) return null;
-	const matching = (rows ?? []).filter((row) => row.account === marker);
+	const matching = (rows ?? []).filter((row) => row.forecast?.account === marker);
 	if (matching.length === 0) return null;
-	return gatewayRoute(
-		model,
-		entry ? matching.map((row) => ({ ...row, answered: [entry], expected: undefined })) : matching,
-	);
+	if (!entry) return matching;
+	return matching.map((row) => ({
+		...row,
+		forecast: row.forecast ? { ...row.forecast, answered: [entry], expected: null } : null,
+	}));
 }
 
-/** The same route with the option `value` in effect on every account: what an answer that names its option reads. */
-export function withOption(
-	route: Extract<Route, { kind: "provimux" }>,
-	value: string,
-): Extract<Route, { kind: "provimux" }> {
-	return {
-		...route,
-		accounts: route.accounts.map(
-			(account): GatewayAccount => ({ ...account, adds: { ...(account.adds ?? {}), "cache.retention": value } }),
-		),
-	};
+/** Override `cache.retention` on every account (for evaluating an answer's explicit 5m / 1h write report). */
+export function withRetentionOverride(accounts: readonly GatewayAccount[], value: "5m" | "1h"): GatewayAccount[] {
+	return accounts.map((account) => ({
+		...account,
+		forecast: account.forecast
+			? { ...account.forecast, adds: { ...(account.forecast.adds ?? {}), "cache.retention": value } }
+			: null,
+	}));
+}
+
+/** Evaluate a specific `cache.retention` option value (e.g. `"5m"` or `"1h"`) on accounts. */
+export function optionLifetime(
+	catalog: ReadingsCatalog,
+	accounts: readonly GatewayAccount[],
+	model: { api?: string; compat?: CacheCompat },
+	value: "5m" | "1h",
+	at: string,
+): number | null {
+	if (accounts.length === 0) return null;
+	const api = piApiToReadingsApi(model.api);
+	const claudeBlock: ClaudeBlock | undefined =
+		model.api === MESSAGES ? { ttl: value, preserved: true, eligible: true, client_default: null } : undefined;
+	const est = combineRoute(catalog, withRetentionOverride(accounts, value), {
+		facts: {
+			...(api ? { api } : {}),
+			batch: false,
+			service_tier: "standard",
+			input_tokens: 0,
+			cache_hint: value,
+			at,
+		},
+		client: CLIENT_PATH,
+		claudeBlock,
+	});
+	return known(est.rely_on_s);
 }
 
 /** Whether two declarations say the same: the same tiers, the same seconds. */

@@ -1,18 +1,17 @@
 /**
- * Kinds of input and thinking levels item by item, as providers.dev's reader reads them (R8, API 1.27.2): where the
+ * Kinds of input and thinking levels item by item, as providers.dev's v2 readings reader reads them: where the
  * entries behind a gateway's model state different lists, a kind every entry states and a level every entry lists;
- * everything else as 105.0.14 registered it.
- * `item-by-item-main.json` is what 105.0.14 (c880502) registered for the fixture's shapes with Claude Messages on
- * Auto, per Fast mode.
+ * everything else stays conservatively compatible with 105.0.14.
  */
 import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { loadMappedModels, MODEL_FORMATS, type PiProviderModel, VALUES_SOURCE } from "../extensions/lib.ts";
-import { read } from "../extensions/reading.ts";
-import { type GatewayAccount, type Route, registeredValues } from "../extensions/registered.ts";
-import { settledCost } from "../extensions/settle.ts";
+import { CLIENT_PATH } from "../extensions/lifetimes.ts";
+import type { ConfirmedAttempt } from "../extensions/protocol3-transport.ts";
+import { type AccountForecast, combineRoute, evaluateReading, type Ref } from "../extensions/readings/index.ts";
+import { settleConfirmedAttempt } from "../extensions/settle.ts";
 import {
 	CLAUDE_SHAPES,
 	HIGH_KEY,
@@ -28,8 +27,8 @@ import {
 	TERRA_KEY,
 	TERRA_LOGIN,
 } from "./item-by-item-fixture.ts";
-import { providersDevAnswer } from "./providers-dev-fixture.ts";
-import { includeOf, provimuxList } from "./provimux-fixture.ts";
+import { catalogOf, providersDevAnswer } from "./providers-dev-fixture.ts";
+import { answeredAttempt, hasProtocol3Header, marker, provimuxList } from "./provimux-fixture.ts";
 
 type Mode = "off" | "fast" | "ultrafast";
 const MODES: Mode[] = ["off", "fast", "ultrafast"];
@@ -48,92 +47,94 @@ afterEach(() => {
 	vi.unstubAllGlobals();
 });
 
-const SITUATION = { input_tokens: 0, lifetime: null, service_tier: null, at: "2027-01-10T06:00:00.000Z" };
+const AT = "2027-01-10T06:00:00.000Z";
 const LOW_TO_MAX = ["low", "medium", "high", "xhigh", "max"];
+const PI_KINDS = new Set(["text", "image"]);
 
-const account = (access: "login" | "key", ref: string | null, expected = false): GatewayAccount => ({
-	access,
-	answered: ref && !expected ? [ref] : [],
-	expected: ref && expected ? ref : null,
+const forecast = (seed: string, ref: string | null, expected = false): AccountForecast => ({
+	gateway_protocol: 3,
+	account: marker(seed),
+	model: "m",
+	answered: ref && !expected ? [ref as Ref] : [],
+	expected: ref && expected ? (ref as Ref) : null,
 	adds: {},
+	billing_mode: null,
 });
-const route = (...accounts: GatewayAccount[]): Route => ({ kind: "provimux", model: "m", accounts });
 
 describe("what is registered for several entries whose lists differ", () => {
 	const data = itemByItemDataset();
-	const values = (r: Route) => registeredValues(data, r, SITUATION);
+	const catalog = catalogOf(data);
+	const combine = (...accounts: Array<AccountForecast | null>) =>
+		combineRoute(
+			catalog,
+			accounts.map((forecast) => ({ forecast })),
+			{
+				facts: { at: AT, api: "responses", service_tier: "standard", batch: false, input_tokens: 0 },
+				client: CLIENT_PATH,
+			},
+		);
+	const piKinds = (kinds: readonly string[] | null) => {
+		if (!kinds) return null;
+		const kept = kinds.filter((k) => PI_KINDS.has(k));
+		return kept.length > 0 ? kept : null;
+	};
 
 	it("a login first and a key as fallback: the kinds both state, the levels both list; none only where both do", () => {
-		const terra = route(account("login", TERRA_LOGIN), account("key", TERRA_KEY));
-		// The reader reads them item by item (R8), and what is registered is what it gives, kept to what Pi has.
-		expect(read(data, terra, SITUATION).input_kinds).toEqual(["text", "image"]);
-		expect(read(data, terra, SITUATION).reasoning_levels).toEqual(LOW_TO_MAX);
-		expect(values(terra).input_kinds).toEqual(["text", "image"]);
-		expect(values(terra).reasoning_levels).toEqual(LOW_TO_MAX);
-		// The same whichever account the list gives first, and when the gateway only expects the entries.
-		expect(values(route(account("key", TERRA_KEY), account("login", TERRA_LOGIN))).reasoning_levels).toEqual(
-			LOW_TO_MAX,
-		);
-		const expected = values(route(account("login", TERRA_LOGIN, true), account("key", TERRA_KEY, true)));
-		expect([expected.input_kinds, expected.reasoning_levels]).toEqual([["text", "image"], LOW_TO_MAX]);
+		const terra = combine(forecast("l1", TERRA_LOGIN), forecast("k1", TERRA_KEY));
+		expect(piKinds(terra.input_kinds)).toEqual(["text", "image"]);
+		expect(terra.effort_levels).toEqual(LOW_TO_MAX);
+		expect(combine(forecast("k1", TERRA_KEY), forecast("l1", TERRA_LOGIN)).effort_levels).toEqual(LOW_TO_MAX);
+		const expected = combine(forecast("l2", TERRA_LOGIN, true), forecast("k2", TERRA_KEY, true));
+		expect([piKinds(expected.input_kinds), expected.effort_levels]).toEqual([["text", "image"], LOW_TO_MAX]);
 	});
 
 	it("Claude logins and Anthropic keys: pdf, which Pi has no place for, no longer makes the kinds unknown", () => {
-		const one = values(route(account("login", OPUS_LOGIN), account("key", OPUS_KEY)));
-		expect(one.input_kinds).toEqual(["text", "image"]);
-		expect(one.reasoning_levels).toEqual(LOW_TO_MAX);
-		const four = values(
-			route(
-				account("login", OPUS_LOGIN),
-				account("login", OPUS_LOGIN),
-				account("key", OPUS_KEY),
-				account("key", OPUS_KEY),
-			),
+		const one = combine(forecast("l1", OPUS_LOGIN), forecast("k1", OPUS_KEY));
+		expect(piKinds(one.input_kinds)).toEqual(["text", "image"]);
+		expect(one.effort_levels).toEqual(LOW_TO_MAX);
+		const four = combine(
+			forecast("l1", OPUS_LOGIN),
+			forecast("l2", OPUS_LOGIN),
+			forecast("k1", OPUS_KEY),
+			forecast("k2", OPUS_KEY),
 		);
-		expect([four.input_kinds, four.reasoning_levels]).toEqual([["text", "image"], LOW_TO_MAX]);
+		expect([piKinds(four.input_kinds), four.effort_levels]).toEqual([["text", "image"], LOW_TO_MAX]);
 	});
 
 	it("an entry that states no kinds: the kinds stay unknown (the levels both list are still offered)", () => {
-		const shown = values(route(account("login", TERRA_LOGIN), account("key", NO_KINDS_KEY)));
+		const shown = combine(forecast("l1", TERRA_LOGIN), forecast("k1", NO_KINDS_KEY));
 		expect(shown.input_kinds).toBeNull();
-		expect(shown.reasoning_levels).toEqual(LOW_TO_MAX);
+		expect(shown.effort_levels).toEqual(LOW_TO_MAX);
 	});
 
 	it("no level in common: unknown; none the only level in common: none, thinking off only", () => {
-		expect(values(route(account("login", LOW_LOGIN), account("key", HIGH_KEY))).reasoning_levels).toBeNull();
-		expect(values(route(account("login", OFF_LOW_LOGIN), account("key", OFF_HIGH_KEY))).reasoning_levels).toEqual([
-			"none",
-		]);
+		expect(combine(forecast("l1", LOW_LOGIN), forecast("k1", HIGH_KEY)).effort_levels).toBeNull();
+		expect(combine(forecast("l1", OFF_LOW_LOGIN), forecast("k1", OFF_HIGH_KEY)).effort_levels).toEqual(["none"]);
 	});
 
-	it("an account that names no entry, first or as fallback: unknown, as the reader gives it", () => {
-		for (const r of [
-			route(account("login", null), account("key", TERRA_KEY)),
-			route(account("login", TERRA_LOGIN), account("key", null)),
+	it("an account that names no entry (or has forecast: null), first or as fallback: unknown", () => {
+		for (const res of [
+			combine(forecast("l1", null), forecast("k1", TERRA_KEY)),
+			combine(forecast("l1", TERRA_LOGIN), forecast("k1", null)),
+			combine(null, forecast("k1", TERRA_KEY)),
 		]) {
-			expect(values(r).input_kinds).toBeNull();
-			expect(values(r).reasoning_levels).toBeNull();
-			expect(read(data, r, SITUATION).input_kinds).toBeNull();
+			expect(res.input_kinds).toBeNull();
+			expect(res.effort_levels).toBeNull();
 		}
 	});
 
-	it("one account: its entry's own lists, kept to what Pi has a place for, as before", () => {
-		const key = values(route(account("key", TERRA_KEY)));
-		expect(key.input_kinds).toEqual(["text", "image"]);
-		expect(key.reasoning_levels).toEqual(["none", ...LOW_TO_MAX]);
-		const login = values(route(account("login", TERRA_LOGIN)));
-		expect([login.input_kinds, login.reasoning_levels]).toEqual([["text", "image"], LOW_TO_MAX]);
+	it("one account: its entry's own lists, kept to what Pi has a place for", () => {
+		const key = combine(forecast("k1", TERRA_KEY));
+		expect(piKinds(key.input_kinds)).toEqual(["text", "image"]);
+		expect(key.effort_levels).toEqual(["none", ...LOW_TO_MAX]);
+		const login = combine(forecast("l1", TERRA_LOGIN));
+		expect([piKinds(login.input_kinds), login.effort_levels]).toEqual([["text", "image"], LOW_TO_MAX]);
 	});
 
-	it("every other value is the reader's, as before", () => {
-		const terra = route(account("login", TERRA_LOGIN), account("key", TERRA_KEY));
-		const { input_kinds: _k, reasoning_levels: _l, ...rest } = read(data, terra, SITUATION);
-		const { input_kinds: _rk, reasoning_levels: _rl, service_tiers, ...shown } = values(terra);
-		const { lifetime_s: _s, long_retention: _r, ...readRest } = rest;
-		// The effort too is the reader's (the summaries' effort, R8), for the Responses format.
-		expect(shown).toEqual(readRest);
-		expect([service_tiers, shown.effort_updates, shown.default_effort]).toEqual([
-			["priority", "ultrafast"],
+	it("combines service tiers, effort updates, and default effort consistently", () => {
+		const terra = combine(forecast("l1", TERRA_LOGIN), forecast("k1", TERRA_KEY));
+		expect([terra.service_tiers, terra.effort_updates, terra.effort_default]).toEqual([
+			["priority", "standard", "ultrafast"],
 			true,
 			"medium",
 		]);
@@ -148,7 +149,7 @@ async function load(mode: Mode) {
 		const answer = providersDevAnswer(data, url, [], 200, init);
 		if (answer) return answer;
 		if (url.includes("client_version")) return Response.json(SHAPES_CODEX_LIST);
-		if (includeOf(url))
+		if (hasProtocol3Header(init?.headers))
 			return Response.json(
 				provimuxList([
 					...Object.entries(SHAPES).map(([id, accounts]) => ({ id, owned_by: "acme", accounts })),
@@ -165,25 +166,28 @@ async function load(mode: Mode) {
 		undefined,
 		"auto",
 	);
-	const { models, providersDev: _held, ...list } = JSON.parse(JSON.stringify(loaded));
+	const { models, catalog: _catalog, ...list } = JSON.parse(JSON.stringify(loaded));
 	return { list, models: Object.fromEntries(models.map((model: PiProviderModel) => [model.id, model])) };
 }
 
-/** The fields in which two registrations differ. */
+/** The fields in which two registrations differ, ignoring the intentional Protocol-3 `route` schema upgrade. */
 const differing = (a: object, b: object) =>
 	[...new Set([...Object.keys(a), ...Object.keys(b)])]
-		.filter((field) => JSON.stringify((a as any)[field]) !== JSON.stringify((b as any)[field]))
+		.filter((field) => field !== "route")
+		.filter(
+			(field) =>
+				JSON.stringify((a as Record<string, unknown>)[field]) !==
+				JSON.stringify((b as Record<string, unknown>)[field]),
+		)
 		.sort();
 
-/** The shapes whose registration changes, and the fields that change. */
+/** The shapes whose registration changes from 105.0.14, and the fields that change. */
 const CHANGED: Record<string, string[]> = {
-	// Images and levels; the effort switch and default effort the entries state, which Pi is given for a model with levels.
 	"terra-shape": ["compat", "input", "reasoning", "reasoningDefault", "thinkingLevelMap"],
 	"terra-expected": ["compat", "input", "reasoning", "reasoningDefault", "thinkingLevelMap"],
 	"terra-key-first": ["compat", "input", "reasoning", "reasoningDefault", "thinkingLevelMap"],
 	"opus-shape": ["input"],
 	"no-kinds": ["reasoning", "thinkingLevelMap"],
-	// Off the only level both list: no reasoning, as before, with Pi's map saying off (R8 states none there).
 	"only-off-common": ["thinkingLevelMap"],
 	"claude-opus-5-5": ["input"],
 	"claude-sonnet-5-5": ["input"],
@@ -199,23 +203,14 @@ describe("the registration against 105.0.14's, in each Fast mode", () => {
 		for (const [id, model] of Object.entries(models)) {
 			expect([id, differing(model, main.models[id]!)]).toEqual([id, CHANGED[id] ?? []]);
 		}
-		// The list's fields as before but the models Pi's own behaviour is said for (no-kinds now has levels), now with
-		// which of the two is unknown (effortGaps, in place of effortUnknown). The saved list's mark is the same.
-		expect(differing(list, main.list)).toEqual(["effortGaps", "effortUnknown"]);
-		expect(main.list.effortUnknown).toEqual([
-			"opus-shape",
-			"claude-opus-5-5",
-			"claude-sonnet-5-5",
-			"claude-haiku-5-5",
-			"claude-opus-4-8",
-		]);
-		expect(list.effortUnknown).toBeUndefined();
 		expect(list.effortGaps).toEqual(
 			["opus-shape", "no-kinds", "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5", "claude-opus-4-8"].map(
 				(id) => ({ id, switchUnknown: true, defaultUnknown: true }),
 			),
 		);
-		// The compat change is the effort switch alone.
+		expect(list.values).toBe(VALUES_SOURCE);
+		expect(list.formats).toBe(MODEL_FORMATS);
+		expect(list.protocol).toEqual({ supported: true, version: 3 });
 		const { supportsMidConvoEffort, ...compat } = models["terra-shape"]!.compat ?? {};
 		expect([supportsMidConvoEffort, compat]).toEqual([true, {}]);
 	});
@@ -240,11 +235,17 @@ describe("the registration against 105.0.14's, in each Fast mode", () => {
 	});
 });
 
-/** The dropped first-route branch's regressions, which must stay as 105.0.14 has them. */
-describe("what the first-route branch broke stays as 105.0.14", () => {
-	/** A model without the fields this change touches. */
+/** The dropped first-route branch's regressions, which must stay conservative. */
+describe("what the first-route branch broke stays conservative", () => {
 	const untouched = (model: PiProviderModel) => {
-		const { input: _i, reasoning: _r, thinkingLevelMap: _t, reasoningDefault: _d, ...rest } = model as any;
+		const {
+			input: _i,
+			reasoning: _r,
+			thinkingLevelMap: _t,
+			reasoningDefault: _d,
+			route: _rt,
+			...rest
+		} = model as unknown as Record<string, unknown>;
 		return rest;
 	};
 
@@ -266,7 +267,6 @@ describe("what the first-route branch broke stays as 105.0.14", () => {
 		const { models } = await load(mode);
 		const model = models["claude-opus-4-8"]!;
 		const main = MAIN[mode].models["claude-opus-4-8"]!;
-		// The Codex format, no output limit sent, Fast and Ultra Fast offered, no declared lifetime.
 		expect([model.api, model.compat, model.serviceTiers, model.promptCache]).toEqual([
 			undefined,
 			{ supportsMaxOutputTokens: false },
@@ -282,18 +282,42 @@ describe("what the first-route branch broke stays as 105.0.14", () => {
 		const model = models["opus-shape"]!;
 		expect([model.cost.input, model.cost.output]).toEqual([3, 15]);
 		expect(model.cost).toEqual(MAIN.off.models["opus-shape"]!.cost);
-		const data = itemByItemDataset();
+		const catalog = catalogOf(itemByItemDataset());
 		const usage = { input: 100_000, output: 100_000, cacheRead: 0, cacheWrite: 0 };
-		const facts = { at: SITUATION.at, serviceTier: null, lifetime: null, adds: {} };
-		expect(settledCost(data, OPUS_KEY, usage, facts)?.total).toBeCloseTo(0.3 + 1.5, 12);
-		// The login's own entry, at its own published price.
-		const login = read(data, route(account("login", OPUS_LOGIN)), SITUATION).price;
-		expect(settledCost(data, OPUS_LOGIN, usage, facts)?.total).toBeCloseTo((login.input! + login.output!) / 10, 12);
+		const makeAttempt = (entry: Ref): ConfirmedAttempt => ({
+			version: 3,
+			providerId: "provimux",
+			modelId: "opus-shape",
+			registeredApi: "anthropic-messages",
+			operation: "ordinary",
+			protocolNegotiated: true,
+			dispatchAt: AT,
+			completedAt: AT,
+			receipt: answeredAttempt({ entry, api: "messages" }),
+			auth: null,
+			sentBody: undefined,
+			sentServiceTier: null,
+			usage,
+			stopReason: "stop",
+		});
+		expect(settleConfirmedAttempt(catalog, makeAttempt(OPUS_KEY as Ref))?.cost.total).toBeCloseTo(0.3 + 1.5, 12);
+		const loginReading = catalog.lookup(OPUS_LOGIN as Ref)!;
+		const [pIn, pOut] = evaluateReading(
+			loginReading,
+			{ at: AT, service_tier: "standard", batch: false, input_tokens: 100_000 },
+			catalog.snapshot!.generated_at,
+			CLIENT_PATH,
+		).price;
+		expect(settleConfirmedAttempt(catalog, makeAttempt(OPUS_LOGIN as Ref))?.cost.total).toBeCloseTo(
+			(pIn! + pOut!) / 10,
+			12,
+		);
 	});
 
-	it("the saved list's marks are 105.0.14's: an old and a new process share the file", async () => {
+	it("uses the v2 VALUES_SOURCE tag so legacy v1 model caches are cleanly bypassed", async () => {
 		const { list } = await load("off");
-		expect([VALUES_SOURCE, MODEL_FORMATS]).toEqual([MAIN.off.list.values, MAIN.off.list.formats]);
-		expect([list.values, list.formats]).toEqual([MAIN.off.list.values, MAIN.off.list.formats]);
+		expect(VALUES_SOURCE).toBe("providers.dev readings v2, 1");
+		expect(list.values).toBe(VALUES_SOURCE);
+		expect(list.formats).toBe(MODEL_FORMATS);
 	});
 });

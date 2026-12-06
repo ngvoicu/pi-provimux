@@ -19,7 +19,7 @@ import * as codexStream from "../extensions/codex-stream.ts";
 import providerExtension, { COMPAT_SOURCE_ID, resetCompatCoordinator } from "../extensions/index.ts";
 import { resetStartRecords } from "../extensions/start.ts";
 import { exampleDataset, providersDevAnswer, withServiceTiers } from "./providers-dev-fixture.ts";
-import { served } from "./provimux-fixture.ts";
+import { hasProtocol3Header, served } from "./provimux-fixture.ts";
 
 const PROVIMUX_ENV_NAMES = ["PROVIMUX_API_KEY", "PROVIMUX_BASE_URL", "PROVIMUX_FAST", "PROVIMUX_TRANSPORT"] as const;
 
@@ -154,10 +154,10 @@ describe("pi 0.82.0 compatibility", () => {
 
 			const commands = new Map<string, Parameters<ExtensionAPI["registerCommand"]>[1]>();
 			const { pi, modelRegistry, registeredModels } = createPiMock(commands);
-			const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
-				const answer = providersDevAnswer(data, String(input));
+			const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+				const answer = providersDevAnswer(data, String(input), undefined, 200, init);
 				if (answer) return answer;
-				if (String(input).endsWith("include=entries")) {
+				if (hasProtocol3Header(init?.headers)) {
 					const answered = [{ entry: "openai/gpt-5.6-sol", on: "2026-12-01" }];
 					return Response.json(
 						served({

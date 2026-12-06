@@ -1,147 +1,214 @@
-// Each answer's cost, settled from the entry that answered and the cache writes it reported (R8, R5): the review's
-// cases. The answer of a login-plus-key name is in test/answered-overlap.test.ts, through a real Pi session.
+// Each answer's cost, settled from the confirmed Protocol-3 attempt and the v2 readings catalog.
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, it, vi } from "vitest";
-import { nextChangeOf } from "../extensions/lib.ts";
-import { fetchDataset, readHeldDataset } from "../extensions/providers-dev.ts";
-import { settledCost } from "../extensions/settle.ts";
-import { exampleDataset, providersDevAnswer, withEntry } from "./providers-dev-fixture.ts";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { ConfirmedAttempt } from "../extensions/protocol3-transport.ts";
+import { type ClaudeTtl, ReadingsClient, type Ref, type WriteTokens } from "../extensions/readings/index.ts";
+import { settleConfirmedAttempt } from "../extensions/settle.ts";
+import { catalogOf, exampleDataset, providersDevAnswer } from "./providers-dev-fixture.ts";
+import { answeredAttempt, marker } from "./provimux-fixture.ts";
 
-/** USD per million tokens, as price_at_publication gives a rate. */
-const rate = (meter: string, amount: number, lifetime_s: number | null = null) => ({
-	meter,
-	lifetime_s,
-	lifetime_value: null,
-	amount,
-	currency: "USD",
-	unit: { name: "token", quantity: 1_000_000 },
+afterEach(() => {
+	vi.unstubAllGlobals();
 });
 
-/** claude-subscription/claude-fable-5-2 as published on 2026-12-01: $8 in, $40 out, $0.80 read, $10 (5m) and $16 (1h) to write. */
-function fable() {
-	const data = withEntry(exampleDataset(), "claude-subscription/claude-fable-5-2");
-	const summary = data.summaries.find((one) => one.ref === "claude-subscription/claude-fable-5-2")!;
-	summary.price_at_publication = {
-		rates: [
-			rate("text.input", 8),
-			rate("text.output", 40),
-			rate("text.cache_read", 0.8),
-			rate("text.cache_write", 10, 300),
-			rate("text.cache_write", 16, 3600),
-		],
-		next_change: null,
-		tiers: [],
-		service_tiers: [],
-	};
-	summary.safe.price.sources = [];
-	return data;
-}
-
-const at = "2026-12-01T14:00:00.000Z";
+const at = "2026-12-10T14:00:00.000Z";
 const usage = (cacheWrite: number) => ({ input: 0, output: 0, cacheRead: 0, cacheWrite });
 
-describe("an answer's cache writes, at the lifetime the request asked for (R5)", () => {
-	const entry = "claude-subscription/claude-fable-5-2";
-	it("the review's case: a request stating the 1-hour ttl, Pi reporting no split (all 5 minutes): $0.016, the hour's price", () => {
-		const facts = { at, serviceTier: null, lifetime: "1h", adds: {} };
-		// Pi turns a missing split into "all 5 minutes" (cacheWrite1h 0): the split is never read.
-		const reported = { ...usage(1000), cacheWrite1h: 0 } as Parameters<typeof settledCost>[2];
-		expect(settledCost(fable(), entry, reported, facts)?.cacheWrite).toBeCloseTo(0.016, 12);
-		expect(settledCost(fable(), entry, usage(1000), facts)?.cacheWrite).toBeCloseTo(0.016, 12);
+function makeAttempt(opts: {
+	entry: Ref | null;
+	usage: { input: number; output: number; cacheRead: number; cacheWrite: number };
+	dispatchAt?: string;
+	api?: string | null;
+	billing_mode?: string | null;
+	block_ttls?: readonly (ClaudeTtl | null)[] | null;
+	write_tokens?: WriteTokens | null;
+	sentServiceTier?: string | null;
+	sentBody?: unknown;
+}): ConfirmedAttempt {
+	return {
+		version: 3,
+		providerId: "provimux",
+		modelId: "test-model",
+		registeredApi: opts.api === "messages" ? "anthropic-messages" : "openai-responses",
+		operation: "ordinary",
+		protocolNegotiated: true,
+		dispatchAt: opts.dispatchAt ?? at,
+		completedAt: opts.dispatchAt ?? at,
+		receipt: answeredAttempt({
+			account: marker("settle-account"),
+			entry: opts.entry,
+			api: opts.api ?? "messages",
+			billing_mode: opts.billing_mode ?? null,
+			block_ttls: opts.block_ttls ?? null,
+			write_tokens: opts.write_tokens ?? null,
+		}),
+		auth: null,
+		sentBody: opts.sentBody,
+		sentServiceTier: opts.sentServiceTier ?? null,
+		usage: opts.usage,
+		stopReason: "stop",
+	};
+}
+
+describe("an answer's Claude cache writes, settled from Protocol-3 block_ttls and write_tokens", () => {
+	const entry = "claude-subscription/claude-fable-5-2" as Ref;
+	const catalog = catalogOf(exampleDataset());
+
+	it("settles a single 1h block at the 1h rate ($0.016 per 1k write tokens) regardless of Pi's split", () => {
+		const attempt = makeAttempt({
+			entry,
+			usage: usage(1000),
+			api: "messages",
+			billing_mode: "usage_credits",
+			block_ttls: ["1h"],
+		});
+		const settled = settleConfirmedAttempt(catalog, attempt)!;
+		expect(settled.cost.cacheWrite).toBeCloseTo(0.016, 12);
+		expect(settled.billing).toBe("per_use");
+		expect(settled.priceUnknown).toBe(false);
 	});
 
-	it("no ttl stated: what the gateway adds, else the entry's default retention option", () => {
-		const plain = { at, serviceTier: null, lifetime: null, adds: {} };
-		// The control's default (5m) without the gateway's hour; the hour with it.
-		expect(settledCost(fable(), entry, usage(1000), plain)?.cacheWrite).toBeCloseTo(0.01, 12);
-		expect(
-			settledCost(fable(), entry, usage(1000), { ...plain, adds: { "cache.retention": "1h" } })?.cacheWrite,
-		).toBeCloseTo(0.016, 12);
+	it("settles explicit 5m vs 1h buckets and marks mixed unsplit writes unknown", () => {
+		const fiveMin = settleConfirmedAttempt(
+			catalog,
+			makeAttempt({ entry, usage: usage(1000), api: "messages", block_ttls: ["5m"] }),
+		)!;
+		expect(fiveMin.cost.cacheWrite).toBeCloseTo(0.01, 12);
+		expect(fiveMin.billing).toBeNull(); // null billing_mode is never backfilled!
+
+		const mixedWithSplit = settleConfirmedAttempt(
+			catalog,
+			makeAttempt({
+				entry,
+				usage: usage(1000),
+				api: "messages",
+				block_ttls: ["5m", "1h"],
+				write_tokens: { "5m": 400, "1h": 600 },
+			}),
+		)!;
+		expect(mixedWithSplit.cost.cacheWrite).toBeCloseTo((400 * 10 + 600 * 16) / 1e6, 12);
+		expect(mixedWithSplit.priceUnknown).toBe(false);
+
+		const mixedWithoutSplit = settleConfirmedAttempt(
+			catalog,
+			makeAttempt({ entry, usage: usage(1000), api: "messages", block_ttls: ["5m", "1h"] }),
+		)!;
+		expect(mixedWithoutSplit.writeUsd).toBeNull();
+		expect(mixedWithoutSplit.priceUnknown).toBe(true);
 	});
 });
 
-describe("an answer at the price of the entry that answered (R8)", () => {
-	it("the named entry's own price, its tier by size, never the dearest candidate's; no summary: nothing settled", () => {
-		const data = exampleDataset();
-		const facts = { at: "2027-01-10T06:00:00.000Z", serviceTier: null, lifetime: null, adds: {} };
+describe("an answer at the price of the entry that answered", () => {
+	const catalog = catalogOf(exampleDataset());
+
+	it("uses the named entry's own price and size tier; missing entry settles unknown", () => {
 		// acme/acme-small: $0.50 in, $2 out.
-		expect(
-			settledCost(data, "acme/acme-small", { input: 3, output: 1, cacheRead: 0, cacheWrite: 0 }, facts)?.total,
-		).toBeCloseTo((3 * 0.5 + 1 * 2) / 1e6, 12);
+		const small = settleConfirmedAttempt(
+			catalog,
+			makeAttempt({
+				entry: "acme/acme-small",
+				api: "responses",
+				dispatchAt: "2027-01-10T06:00:00.000Z",
+				usage: { input: 3, output: 1, cacheRead: 0, cacheWrite: 0 },
+			}),
+		)!;
+		expect(small.cost.total).toBeCloseTo((3 * 0.5 + 1 * 2) / 1e6, 12);
+		expect(small.priceUnknown).toBe(false);
+
 		// acme/acme-large above its 200,000-token tier: $4 in.
-		expect(
-			settledCost(data, "acme/acme-large", { input: 200_001, output: 0, cacheRead: 0, cacheWrite: 0 }, facts)?.input,
-		).toBeCloseTo((200_001 * 4) / 1e6, 9);
-		expect(
-			settledCost(data, "acme/acme-nothing", { input: 3, output: 1, cacheRead: 0, cacheWrite: 0 }, facts),
-		).toBeUndefined();
+		const large = settleConfirmedAttempt(
+			catalog,
+			makeAttempt({
+				entry: "acme/acme-large",
+				api: "responses",
+				dispatchAt: "2027-01-10T06:00:00.000Z",
+				usage: { input: 200_001, output: 0, cacheRead: 0, cacheWrite: 0 },
+			}),
+		)!;
+		expect(large.cost.input).toBeCloseTo((200_001 * 4) / 1e6, 9);
+
+		// Unheld entry -> unknown (0 cost, priceUnknown: true).
+		const missing = settleConfirmedAttempt(
+			catalog,
+			makeAttempt({
+				entry: "acme/acme-nothing",
+				api: "responses",
+				dispatchAt: "2027-01-10T06:00:00.000Z",
+				usage: { input: 3, output: 1, cacheRead: 0, cacheWrite: 0 },
+			}),
+		)!;
+		expect(missing.priceUnknown).toBe(true);
+		expect(missing.cost.total).toBe(0);
 	});
 
-	it("a request that named a tier: that tier's published price; one with no published price counts 0", () => {
-		const data = exampleDataset();
-		const facts = { at: "2027-01-10T06:00:00.000Z", serviceTier: "priority", lifetime: null, adds: {} };
-		expect(
-			settledCost(data, "acme/acme-fast", { input: 3, output: 1, cacheRead: 0, cacheWrite: 0 }, facts)?.total,
-		).toBeCloseTo((3 * 4 + 1 * 20) / 1e6, 12);
-		expect(
-			settledCost(
-				data,
-				"acme/acme-fast",
-				{ input: 3, output: 1, cacheRead: 0, cacheWrite: 0 },
-				{ ...facts, serviceTier: "ultrafast" },
-			)?.total,
-		).toBe(0);
+	it("uses the requested service tier's published price; an unpublished tier settles unknown (0)", () => {
+		const priority = settleConfirmedAttempt(
+			catalog,
+			makeAttempt({
+				entry: "acme/acme-fast",
+				api: "responses",
+				dispatchAt: "2027-01-10T06:00:00.000Z",
+				sentServiceTier: "priority",
+				usage: { input: 3, output: 1, cacheRead: 0, cacheWrite: 0 },
+			}),
+		)!;
+		expect(priority.cost.total).toBeCloseTo((3 * 4 + 1 * 20) / 1e6, 12);
+		expect(priority.priceUnknown).toBe(false);
+
+		const ultra = settleConfirmedAttempt(
+			catalog,
+			makeAttempt({
+				entry: "acme/acme-fast",
+				api: "responses",
+				dispatchAt: "2027-01-10T06:00:00.000Z",
+				sentServiceTier: "ultrafast",
+				usage: { input: 3, output: 1, cacheRead: 0, cacheWrite: 0 },
+			}),
+		)!;
+		expect(ultra.cost.total).toBe(0);
+		expect(ultra.priceUnknown).toBe(true);
 	});
 });
 
-describe("an introductory price (R4): Gemini 3.8 Flash, $0.75/$3.75 before list_from, the list price from it", () => {
-	const ref = "google/gemini-3.8-flash";
-	/** The worked examples' dataset, read as providers.dev answers it and held on disk, then read back with no request. */
-	async function held() {
+describe("an introductory date_range price: Gemini 3.8 Flash, $0.75/$3.75 before 2027-01-01, $1.50/$7.50 from it", () => {
+	const ref = "google/gemini-3.8-flash" as Ref;
+
+	async function heldCatalog() {
 		const dir = mkdtempSync(join(tmpdir(), "provimux-introductory-"));
 		const data = exampleDataset();
 		vi.stubGlobal("fetch", async (input: unknown, init?: { headers?: unknown }) =>
 			providersDevAnswer(data, String(input), [], 200, init),
 		);
-		try {
-			await fetchDataset(dir, [ref], undefined, Date.UTC(2026, 11, 1, 12));
-		} finally {
-			vi.unstubAllGlobals();
-		}
-		return readHeldDataset(dir, [ref]);
+		const client = new ReadingsClient({ agentDir: dir, now: () => Date.UTC(2026, 11, 10, 12) });
+		await client.ensureProviders(["google"]);
+		vi.unstubAllGlobals();
+		// Read back from disk offline with a fresh ReadingsClient.
+		return new ReadingsClient({ agentDir: dir, offline: () => true }).getCatalog();
 	}
+
 	const answer = { input: 1000, output: 1000, cacheRead: 1000, cacheWrite: 0 };
-	const facts = (at: string) => ({ at, serviceTier: null, lifetime: null, adds: {} });
 
-	it("the held copy keeps pricing.introductory", async () => {
-		const summary = (await held()).summaries.find((one: any) => one.ref === ref) as any;
-		expect(summary.pricing.introductory).toEqual({
-			list_from: "2027-01-01",
-			until: "2026-12-31",
-			price_in: 0.75,
-			price_out: 3.75,
-		});
-	});
+	it("settles on 2026-12-10 at $0.75/$3.75 (cache read unknown) and on 2027-01-01 at $1.50/$7.50/$0.15", async () => {
+		const catalog = await heldCatalog();
+		const december = settleConfirmedAttempt(
+			catalog,
+			makeAttempt({ entry: ref, api: "generateContent", dispatchAt: "2026-12-10T12:00:00.000Z", usage: answer }),
+		)!;
+		expect(december.cost.input).toBeCloseTo((1000 * 0.75) / 1e6, 12);
+		expect(december.cost.output).toBeCloseTo((1000 * 3.75) / 1e6, 12);
+		expect(december.cost.cacheRead).toBe(0);
+		expect(december.cost.total).toBeCloseTo(0.0045, 12);
+		expect(december.priceUnknown).toBe(true); // cacheRead > 0 had null rate
 
-	it("an answer settled on 2026-12-01: $0.75 in, $3.75 out, its cache reads unknown (0); on 2027-01-01, $1.50/$7.50", async () => {
-		const data = await held();
-		const december = settledCost(data, ref, answer, facts("2026-12-01T12:00:00.000Z"))!;
-		expect(december.input).toBeCloseTo((1000 * 0.75) / 1e6, 12);
-		expect(december.output).toBeCloseTo((1000 * 3.75) / 1e6, 12);
-		expect(december.cacheRead).toBe(0);
-		expect(december.total).toBeCloseTo(0.0045, 12);
-		const january = settledCost(data, ref, answer, facts("2027-01-01T00:00:00.000Z"))!;
-		expect(january.input).toBeCloseTo((1000 * 1.5) / 1e6, 12);
-		expect(january.output).toBeCloseTo((1000 * 7.5) / 1e6, 12);
-		expect(january.cacheRead).toBeCloseTo((1000 * 0.15) / 1e6, 12);
-	});
-
-	it("the registered price changes at list_from, as at a dated change", async () => {
-		expect(nextChangeOf(await held(), [ref], "2026-12-01T12:00:00.000Z")).toEqual({
-			nextPriceChange: "2027-01-01T00:00:00Z",
-		});
-		expect(nextChangeOf(await held(), [ref], "2027-01-01T00:00:00.000Z")).toEqual({});
+		const january = settleConfirmedAttempt(
+			catalog,
+			makeAttempt({ entry: ref, api: "generateContent", dispatchAt: "2027-01-01T00:00:00.000Z", usage: answer }),
+		)!;
+		expect(january.cost.input).toBeCloseTo((1000 * 1.5) / 1e6, 12);
+		expect(january.cost.output).toBeCloseTo((1000 * 7.5) / 1e6, 12);
+		expect(january.cost.cacheRead).toBeCloseTo((1000 * 0.15) / 1e6, 12);
+		expect(january.priceUnknown).toBe(false);
 	});
 });

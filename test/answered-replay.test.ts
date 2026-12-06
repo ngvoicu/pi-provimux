@@ -30,9 +30,9 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { ANSWERED_STATUS_KEY } from "../extensions/answered-footer.ts";
 import providerExtension from "../extensions/index.ts";
 import { MODELS_CACHE_FILE_NAME, resolveMappedModels } from "../extensions/lib.ts";
-import type { Account } from "../extensions/sources.ts";
+import type { Ref } from "../extensions/readings/types.ts";
 import { ANSWERED_EVENT, ENTRY_EVENT, REQUEST_EVENT, UPSTREAMS_EVENT } from "../extensions/upstreams.ts";
-import { served } from "./provimux-fixture.ts";
+import { answeredAttempt, marker, type RowSpec, served, wsAnsweredFrame } from "./provimux-fixture.ts";
 import { acceptWebSocket } from "./websocket-fixture.ts";
 
 const PROVIDER = "provimux";
@@ -57,6 +57,7 @@ async function until(what: string, ready: () => boolean, ms = 8_000) {
 interface Plan {
 	headers?: Record<string, string>;
 	created?: Record<string, string>;
+	receipt?: { account: string; entry: Ref | null };
 	/** Codex WebSocket: the answer (or a replay's answer) comes without response.created, as a relayed upstream may send it. */
 	noCreated?: boolean;
 }
@@ -101,8 +102,8 @@ const attempt = (id: string) => {
 const immediate = new Set<string>();
 
 /** The credentials the proxy lists for its models, as an install configured them; "plain": it lists none. */
-type Listing = { claude: Account[]; codex: Account[] } | "plain";
-const DEFAULT_LISTING = {
+type Listing = { claude: RowSpec[]; codex: RowSpec[] } | "plain";
+const DEFAULT_LISTING: Listing = {
 	claude: [
 		{ provider: "claude", kind: "oauth", priority: 0 },
 		{ provider: "claude", kind: "apikey", priority: 0 },
@@ -200,8 +201,7 @@ function serveHttp(req: IncomingMessage, res: ServerResponse) {
 	req.on("data", (chunk: Buffer) => chunks.push(chunk));
 	req.on("end", () => {
 		const url = new URL(req.url ?? "/", "http://fixture");
-		const include = url.searchParams.get("include");
-		if (req.method === "GET" && url.pathname === "/v1/models" && include === "entries") {
+		if (req.method === "GET" && url.pathname === "/v1/models" && req.headers["x-provimux-protocol"] === "3") {
 			// The credential lookup, as the test lets it: held, or failing with a status.
 			void (async () => {
 				_listHits++;
@@ -334,11 +334,20 @@ beforeAll(async () => {
 					JSON.stringify({
 						type: "response.created",
 						response,
-						provimux_account: "a.aaaaaaaaaaaaaaaaaaaa",
-						provimux_entry: "devin/gpt-5",
+						provimux_request_id: "ws-lost-1",
 						cpa_auth_kind: "oauth",
 						cpa_auth_provider: "devin",
 					}),
+				);
+				send(
+					wsAnsweredFrame(
+						answeredAttempt({
+							request_id: "ws-lost-1",
+							account: "a.aaaaaaaaaaaaaaaaaaaa",
+							entry: "devin/gpt-5" as Ref,
+							api: "responses",
+						}),
+					),
 				);
 				send(
 					JSON.stringify({
@@ -353,7 +362,24 @@ beforeAll(async () => {
 				return;
 			}
 			const plan = plans.get(id);
-			const frames = codexFrames(id, plan?.created ?? {});
+			const reqId = `ws-${id}-${count}`;
+			const created = { ...(plan?.created ?? {}), provimux_request_id: reqId };
+			const rawFrames = codexFrames(id, created);
+			const frames = plan?.receipt
+				? [
+						...rawFrames.slice(0, -1),
+						{
+							type: "provimux.answered_attempt",
+							data: answeredAttempt({
+								request_id: reqId,
+								account: plan.receipt.account,
+								entry: plan.receipt.entry,
+								api: "responses",
+							}),
+						},
+						rawFrames.at(-1)!,
+					]
+				: rawFrames;
 			hold({
 				id,
 				kind: "codex-ws",
@@ -695,21 +721,35 @@ describe("a Codex WebSocket replay: other extensions are told the attempt that a
 					cpa_auth_kind: "apikey",
 					cpa_auth_provider: "openai-compatible-openrouter",
 					cpa_auth_host: "openrouter.ai",
-					provimux_account: "a.bbbbbbbbbbbbbbbbbbbb",
-					provimux_entry: "openrouter/openai/gpt-5",
+				},
+				receipt: {
+					account: marker("openrouter-replay"),
+					entry: "openrouter/openai/gpt-5" as Ref,
 				},
 			});
 			expect(attempts.get("wsretry")).toBe(2);
 			expect(pi.statuses.at(-1)).toBe("answered: OpenRouter api");
-			// The replay's account; its entry (openrouter/openai/gpt-5) is one the start's list does not name for the model,
-			// so it is told as none: its values are not the start's (start.ts).
-			expect(pi.reports.at(-1)).toEqual(report(GPT, []));
-			expect(pi.entries.at(-1)).toEqual({
-				provider: PROVIDER,
-				model: GPT,
-				entry: null,
-				account: "a.bbbbbbbbbbbbbbbbbbbb",
-			});
+			// The failed Devin attempt's receipt is discarded; only the completed OpenRouter replay commits.
+			expect(pi.reports).toEqual([
+				report(GPT, [
+					{
+						provider: "openrouter",
+						model: "openai/gpt-5",
+						subscription: false,
+						entry: "openrouter/openai/gpt-5",
+					},
+				]),
+			]);
+			expect(pi.entries).toEqual([
+				{
+					provider: PROVIDER,
+					model: GPT,
+					entry: "openrouter/openai/gpt-5",
+					account: marker("openrouter-replay"),
+					billing_mode: null,
+					api: "responses",
+				},
+			]);
 		} finally {
 			await pi.dispose();
 		}

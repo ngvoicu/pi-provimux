@@ -17,6 +17,7 @@
  * Non-interactive setup still works via env vars or ~/.pi/agent/provimux.json.
  */
 
+import { randomUUID } from "node:crypto";
 import type { OAuthCredentials, OAuthLoginCallbacks, SimpleStreamOptions, StreamFunction } from "@earendil-works/pi-ai";
 import { builtinProviders } from "@earendil-works/pi-ai/providers/all";
 import {
@@ -36,7 +37,16 @@ import {
 import { effortGapsReport } from "./effort-notes.ts";
 import { FastModeController, type FastPreference } from "./fast.ts";
 import { FastFooterController } from "./fast-footer.ts";
-import { GatewayList, type ListedSources } from "./gateway-list.ts";
+import {
+	emptyGatewaySources,
+	fetchGatewaySources,
+	type GatewaySources,
+	GatewayState,
+	hasCliApiKeyFlag,
+	namedEntriesOf,
+	providersOfRefs,
+	rebindPendingSources,
+} from "./gateway.ts";
 import {
 	ANTHROPIC_MESSAGES_API,
 	type ClaudeMessagesMode,
@@ -46,7 +56,6 @@ import {
 	describeMissingConnection,
 	type EffortGap,
 	encodeRefreshMeta,
-	fetchModelSources,
 	firstNonEmpty,
 	hasLegacyProviderRename,
 	isModelReferencedAsDefault,
@@ -78,7 +87,15 @@ import {
 import type { PauseController } from "./pause.ts";
 import { pauseController, readPauseSetting, waitForPauseToEnd } from "./pause.ts";
 import { registerPauseFooter } from "./pause-footer.ts";
-import { type DataFile, fetchDataset, heldDatasetOf, readHeldAnswers } from "./providers-dev.ts";
+import {
+	modelTransportBindingOf,
+	type SentAttemptHandle,
+	type StreamTransportConfig,
+	type TurnOutcomeEvent,
+	withModelTransportBinding,
+	wrapStreamWithProtocol3,
+} from "./protocol3-transport.ts";
+import { createReadingsCatalog, type ReadingsCatalog, ReadingsClient } from "./readings/index.ts";
 import { registerTransientNetworkErrorRetry } from "./retry.ts";
 import { registerRouteCommand } from "./route.ts";
 import { answeringAdds, registerAnswerSettlement } from "./settle.ts";
@@ -96,13 +113,7 @@ import {
 } from "./start.ts";
 import { type ListRead, registerThinkingLevelGuard } from "./thinking-levels.ts";
 import registerTpsStatus from "./tps.ts";
-import {
-	answeredClaudeMessages,
-	answeredStream,
-	routesOfSources,
-	UpstreamsAnnouncer,
-	withNativeRequestKey,
-} from "./upstreams.ts";
+import { routesOfSources, UpstreamsAnnouncer, wrapNativeApiProvider } from "./upstreams.ts";
 import { CacheLifetimes, registerWarmGuard } from "./warm-guard.ts";
 
 class ConfigPersistenceError extends Error {
@@ -171,6 +182,7 @@ export const COMPAT_SOURCE_ID = "pi-provimux-global";
 
 interface CompatRegistrationEntry {
 	instanceId: string;
+	transport: StreamTransportConfig;
 	rawStream: ProvimuxCodexStreamSimple;
 	rawStreamSimple: ProvimuxCodexStreamSimple;
 }
@@ -354,9 +366,10 @@ function registerProvider(
 		agentDir: string;
 		streamSimple: ProvimuxCodexStreamSimple;
 		load: ConnectionLoader;
+		nativeTransport: StreamTransportConfig;
 	},
 ): void {
-	const { baseUrlInput, apiKey, models, defaultBaseUrl, agentDir, streamSimple, load } = options;
+	const { baseUrlInput, apiKey, models, defaultBaseUrl, agentDir, streamSimple, load, nativeTransport } = options;
 
 	const endpoints = resolveEndpoints(baseUrlInput);
 	if (models) registeredModels = new Map(models.map((model) => [model.id, model]));
@@ -388,14 +401,16 @@ function registerProvider(
 				},
 			];
 		}
-		// An extension's chat model is taken as given (extensionModelFromDefinition): unknown limits stay 0.
 		if (model.api === ANTHROPIC_MESSAGES_API) {
 			return [
-				withNativeRequestKey({ ...withSessionAffinity(model), baseUrl: endpoints.messagesBaseUrl }, requestKey),
+				withModelTransportBinding(
+					{ ...withSessionAffinity(model), baseUrl: endpoints.messagesBaseUrl },
+					nativeTransport,
+				),
 			];
 		}
 		if (model.api === OPENAI_RESPONSES_API) {
-			return [withNativeRequestKey({ ...model, baseUrl: endpoints.responsesBaseUrl }, requestKey)];
+			return [withModelTransportBinding({ ...model, baseUrl: endpoints.responsesBaseUrl }, nativeTransport)];
 		}
 		return [model];
 	});
@@ -665,9 +680,27 @@ export { baseUrlFor, resolveEndpoints, toPiModel } from "./lib.ts";
 
 /** What the start says of the list it registered: once, in the log, before the session's screen. */
 function sayLoaded(loaded: MappedModels): void {
-	if (loaded.namesEntries === false && loaded.models.length > 0) {
+	if (
+		loaded.protocol &&
+		!loaded.protocol.supported &&
+		loaded.protocol.reason === "http_406" &&
+		loaded.models.length > 0
+	) {
 		logWarn(
-			`the ${PROVIDER_NAME} server names no providers.dev entry for its models (it does not serve Provimux's contract 2: Provimux before pmx.4, or plain CLIProxyAPI; or no answer recorded yet): their prices, windows and output limits are unknown (0) until a restart after an answer names its entry.`,
+			`the ${PROVIDER_NAME} server refused protocol 3 (HTTP 406, e.g. Home mode or unsupported gateway): prices, windows, output limits, and answer attribution stay unknown (0).`,
+		);
+	} else if (
+		loaded.protocol &&
+		!loaded.protocol.supported &&
+		loaded.protocol.reason === "not_protocol_3" &&
+		loaded.models.length > 0
+	) {
+		logWarn(
+			`the ${PROVIDER_NAME} server does not speak Provimux protocol 3 (older Provimux or plain CLIProxyAPI): prices, windows, output limits, and answer attribution stay unknown (0) until upgraded.`,
+		);
+	} else if (loaded.namesEntries === false && loaded.models.length > 0) {
+		logWarn(
+			`the ${PROVIDER_NAME} server names no providers.dev entry for its models (no answer recorded yet): their prices, windows and output limits are unknown (0) until a restart after an answer names its entry.`,
 		);
 	}
 	const providersDev = loaded.providersDev;
@@ -676,19 +709,19 @@ function sayLoaded(loaded: MappedModels): void {
 			`providers.dev: the values are of dataset ${providersDev.dataset} of ${providersDev.generatedAt ?? "an unknown date"}: a later one is published and could not be read whole, so nothing of it is mixed in. It is read again at the next start.`,
 		);
 	}
-	// An effort switch or a default effort providers.dev does not publish is not said here: Pi behaves there as it
-	// always did, so it is no fault. /provimux-refresh's report lists them, one line per model (effort-notes.ts).
 }
 
 interface CatalogRead {
 	loaded: MappedModels;
-	sources?: ListedSources;
-	held: DataFile;
+	sources?: GatewaySources;
+	catalog: ReadingsCatalog;
+	readingsClient: ReadingsClient;
 }
 
 async function readCatalog(
 	agentDir: string,
 	connection: StartConnection,
+	readingsClient: ReadingsClient,
 	options: {
 		fastMode: FastPreference;
 		claudeMessages: ClaudeMessagesMode;
@@ -696,49 +729,60 @@ async function readCatalog(
 		shouldCommit: () => boolean;
 	},
 ): Promise<CatalogRead> {
-	let held = readHeldAnswers(agentDir);
-	let sources: ListedSources | undefined;
+	let sources: GatewaySources | undefined;
 	const { loaded } = await resolveMappedModels(agentDir, connection.baseUrlInput, connection.apiKey, {
 		...options,
 		forceRefresh: true,
-		// The read replaces the saved list so a model the server dropped is gone at the next start.
 		replaceCache: true,
+		readingsClient,
 		readSources: async (url, apiKey, timeoutMs, signal) => {
-			const listed = await fetchModelSources(url, apiKey, timeoutMs, signal);
-			if (listed.read) sources = listed;
+			const listed = await fetchGatewaySources(url, apiKey, timeoutMs, signal);
+			sources = listed;
 			return listed;
 		},
-		dataset: (refs) =>
-			fetchDataset(agentDir, refs, options.signal, Date.now(), {
-				shouldCommit: options.shouldCommit,
-				onSnapshot: (file) => {
-					held = file;
-				},
-			}),
 	});
-	return { loaded, sources, held };
+	return { loaded, sources, catalog: readingsClient.getCatalog(), readingsClient };
 }
 
-function recordOf({ loaded, sources, held }: CatalogRead, connection: StartConnection): StartRecord {
+function recordOf(
+	{ loaded, sources, catalog, readingsClient }: CatalogRead,
+	connection: StartConnection,
+	options: { holdForRebind?: boolean; offline?: boolean } = {},
+): StartRecord {
+	const hold = options.holdForRebind === true;
+	const effectiveSources = hold
+		? rebindPendingSources(sources?.owners)
+		: (sources ?? (options.offline ? emptyGatewaySources("offline_no_protocol_3") : undefined));
 	return {
 		models: loaded.models,
-		sources,
-		held,
+		sources: effectiveSources,
+		...(hold && sources ? { startupSources: sources } : {}),
+		catalog,
+		readingsClient,
 		connection,
-		listsCredentials: loaded.listsCredentials,
+		initialApiKey: connection.apiKey,
+		listsCredentials: hold ? false : loaded.listsCredentials,
+		protocol: effectiveSources?.protocol ?? loaded.protocol,
+		keeperPinSupported: hold ? false : (effectiveSources?.keeperPinSupported ?? false),
 	};
 }
 
 /** Finish a late read in the process even if the extension copy that started it has been reloaded. */
 function finishLateRead(state: ProcessStart, record: StartRecord, late: CatalogRead): void {
 	const models = record.models ?? [];
-	// A single saved account or route disallows filling any route from a later list. The saved model metadata is kept
-	// as registered, with no live account list for settlement, cache refreshes or the event bus.
-	if (!models.some((model) => (model.route?.accounts.length ?? 0) > 0) && late.sources?.read)
-		record.sources = late.sources;
-	// Take the read's entire providers.dev snapshot only if we started without any provider data.
-	if (Object.keys(record.held.answers).length === 0 && Object.keys(late.held.answers).length > 0)
-		record.held = late.held;
+	const keyRebound = record.initialApiKey !== undefined && record.connection?.apiKey !== record.initialApiKey;
+	if (!keyRebound && !models.some((model) => (model.route?.length ?? 0) > 0) && late.sources?.read) {
+		if (record.protocol && !record.protocol.supported && record.protocol.reason === "rebind_pending") {
+			record.startupSources = late.sources;
+		} else {
+			record.sources = late.sources;
+			record.protocol = late.sources.protocol;
+			record.keeperPinSupported = late.sources.keeperPinSupported;
+		}
+	}
+	if (record.catalog.snapshot === null && late.catalog.snapshot !== null) {
+		record.catalog = late.catalog;
+	}
 
 	const lines = changeLines(listChanges(models, late.loaded.models));
 	if (lines.length > 0) {
@@ -753,8 +797,15 @@ async function loadStart(
 	fastMode: FastPreference,
 	offline: boolean,
 ): Promise<StartRecord> {
-	const snapshot = readHeldAnswers(agentDir);
-	let record: StartRecord = { held: snapshot };
+	const readingsClient = new ReadingsClient({ agentDir, offline: () => offline, onWarning: logWarn });
+	const initialCatalog = readingsClient.getCatalog();
+	let record: StartRecord = {
+		catalog: initialCatalog,
+		readingsClient,
+		protocol: { supported: false, reason: offline ? "offline_no_protocol_3" : "not_configured" },
+		keeperPinSupported: false,
+	};
+	const holdForRebind = hasCliApiKeyFlag();
 	try {
 		const status = resolveConnectionStatus(agentDir);
 		if (!status.connection) {
@@ -776,22 +827,22 @@ async function loadStart(
 			fastMode,
 			claudeMessages,
 			anyMode: offline,
-			snapshot,
+			catalog: initialCatalog,
 		});
 		const keep = (read: CatalogRead) => {
 			sayLoaded(read.loaded);
-			return recordOf(read, connection);
+			return recordOf(read, connection, { holdForRebind, offline });
 		};
 		if (offline) {
 			if (!saved) throw new OfflineNoCacheError(connection.baseUrlInput);
-			record = keep({ loaded: saved, held: snapshot });
+			record = keep({ loaded: saved, catalog: initialCatalog, readingsClient });
 			return record;
 		}
 
 		const controller = new AbortController();
 		const begunAt = state.saves;
 		const shouldCommit = () => state.saves === begunAt && !controller.signal.aborted;
-		const fresh = readCatalog(agentDir, connection, {
+		const fresh = readCatalog(agentDir, connection, readingsClient, {
 			fastMode,
 			claudeMessages,
 			signal: controller.signal,
@@ -813,7 +864,7 @@ async function loadStart(
 			}),
 		]);
 		clearTimeout(timer);
-		record = keep(outcome?.read ?? { loaded: saved, held: snapshot });
+		record = keep(outcome?.read ?? { loaded: saved, catalog: initialCatalog, readingsClient });
 		if (outcome === undefined) {
 			const fallback = record;
 			state.pending = {
@@ -918,8 +969,46 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 		startState.starting = loadStart(agentDir, startState, fastPreference, offline);
 	const fastMode = new FastModeController(fastPreference);
 	const listReads = new ListReadCoordinator();
+	const instanceId = `${PROVIDER_ID}-${randomUUID()}`;
+	const gateway = new GatewayState();
+	const dispatchListeners = new Set<(handle: SentAttemptHandle) => void>();
+	const outcomeListeners = new Set<(event: TurnOutcomeEvent) => void>();
+	const subscribeDispatches = (listener: (handle: SentAttemptHandle) => void) => {
+		dispatchListeners.add(listener);
+		return () => dispatchListeners.delete(listener);
+	};
+	const emitDispatch = (handle: SentAttemptHandle) => {
+		for (const listener of dispatchListeners) {
+			try {
+				listener(handle);
+			} catch {
+				// Observer never stops a request.
+			}
+		}
+	};
+	const emitOutcome = (event: TurnOutcomeEvent) => {
+		for (const listener of outcomeListeners) {
+			try {
+				listener(event);
+			} catch {
+				// Listener never stops stream settlement.
+			}
+		}
+	};
+	const makeTransportConfig = (isCodex: boolean): StreamTransportConfig => ({
+		providerId: PROVIDER_ID,
+		isProtocol3: () => gateway.isProtocol3(),
+		getApiKey: () => startState.record?.connection?.apiKey,
+		isCodex,
+		onDispatch: emitDispatch,
+		onOutcome: emitOutcome,
+	});
+	const codexTransport = makeTransportConfig(true);
+	// Compat calls carry the caller's own apiKey and must never be overwritten by another session's startup key.
+	const codexCompatTransport: StreamTransportConfig = { ...codexTransport, getApiKey: undefined };
+	const nativeTransport = makeTransportConfig(false);
 
-	/** The patched Codex module's socket closer, once it loaded: /provimux-route closes a released conversation's socket. */
+	/** The patched Codex module's instance-scoped socket closer. */
 	let closeCodexWebSockets: ((sessionId?: string) => void) | undefined;
 	let streamLoadError: string | undefined;
 	let streamSimple: ProvimuxCodexStreamSimple = () => {
@@ -929,16 +1018,16 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 		);
 	};
 	try {
-		// pi checks this list against the model being called, and only this provider's models use this stream.
 		const streams = await loadProvimuxCodexStreams([PROVIDER_ID], {
+			instanceId,
+			agentDir,
 			resolveServiceTier: (model) =>
 				model.provider === PROVIDER_ID ? fastMode.getServiceTierFor(model.id) : undefined,
 		});
 		proactiveCompaction.setCloseWebSocketSessions(streams.closeOpenAICodexWebSocketSessions);
 		closeCodexWebSockets = streams.closeOpenAICodexWebSocketSessions;
-		// Each request keeps what its answer says (which credential answered) to itself: requests overlap.
 		streamSimple = startConnectionStream(
-			answeredStream(proactiveCompaction.wrapStreamSimple(streams.streamSimple)),
+			wrapStreamWithProtocol3(proactiveCompaction.wrapStreamSimple(streams.streamSimple), codexTransport),
 			() => startState.record?.connection,
 		);
 
@@ -955,12 +1044,11 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 			const { registerApiProvider, unregisterApiProviders } = await import("@earendil-works/pi-ai/compat");
 
 			const coordinator = getCompatCoordinator();
-			const instanceId = `${PROVIDER_ID}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-
 			const entry: CompatRegistrationEntry = {
 				instanceId,
-				rawStream: answeredStream(streams.rawStream),
-				rawStreamSimple: answeredStream(streams.rawStreamSimple),
+				transport: codexCompatTransport,
+				rawStream: wrapStreamWithProtocol3(streams.rawStream, codexCompatTransport),
+				rawStreamSimple: wrapStreamWithProtocol3(streams.rawStreamSimple, codexCompatTransport),
 			};
 
 			coordinator.stack.push(entry);
@@ -969,7 +1057,12 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 			const createCompatDispatch = (method: "stream" | "streamSimple") =>
 				wrapStreamForServiceTier(
 					(model, context, options) => {
-						const active = model.provider === PROVIDER_ID ? coordinator.stack.at(-1) : undefined;
+						const bound = modelTransportBindingOf(model);
+						const active =
+							model.provider === PROVIDER_ID
+								? ((bound && coordinator.stack.find((item) => item.transport === bound)) ??
+									coordinator.stack.at(-1))
+								: undefined;
 						if (!active) {
 							throw new Error(
 								`No active provider ${method} handler registered for provider: ${model.provider} (api: ${PROVIMUX_CODEX_API})`,
@@ -1029,14 +1122,10 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 	});
 	fastFooter.register(pi);
 
-	const heldDataset = (refs: Iterable<string>) => heldDatasetOf(startState.record!.held, refs);
+	const emptyCatalog = createReadingsCatalog(null, []);
+	const currentCatalog = (): ReadingsCatalog => startState.record?.catalog ?? emptyCatalog;
 	let listsCredentials = false;
 
-	/**
-	 * Reads the list for /login: the address, the key and the list are saved. Where the running Pi has no Provimux model
-	 * (a first login, or a start that found none), the list is registered now and is this process's start from then on:
-	 * Pi holds no copy of a model that was never registered. Otherwise it is for the next start (start.ts).
-	 */
 	const loginLoad: ConnectionLoader = async (connection, options) => {
 		const read = await readList(connection, { login: options.login });
 		if (!read) return undefined;
@@ -1058,6 +1147,7 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 		agentDir,
 		streamSimple,
 		load: loginLoad,
+		nativeTransport,
 	};
 
 	// Always register oauth so the provider is visible in /login immediately after install.
@@ -1066,7 +1156,6 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 		baseUrlInput: startState.record?.connection?.baseUrlInput ?? defaultBaseUrl,
 	});
 	registerTransientNetworkErrorRetry(pi, PROVIDER_ID);
-	/** Waits for the start's read, a few seconds at most: whether its list was saved (read, and not superseded). */
 	const settleStartRead = async (): Promise<ListRead> => {
 		const startRead = startState.pending?.promise;
 		if (!startRead) return undefined;
@@ -1080,54 +1169,43 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 			clearTimeout(timer);
 		}
 	};
-	// `pi -p --thinking low` on a model without low is refused, not moved silently; nor is the first prompt sent at
-	// another level because Pi set it against the list saved before. A refused run lets the start's list read finish
-	// and be saved first, a few seconds at most, so the next run starts from it.
 	registerThinkingLevelGuard(pi, PROVIDER_ID, undefined, undefined, undefined, () => settleStartRead());
-	// A model whose window is unknown is compacted by no window, as Pi means it to be.
 	registerUnknownWindowGuard(pi, PROVIDER_ID);
-	// Each answer that names its entry is counted at that entry's price, its cache writes at the lifetime written.
 	registerAnswerSettlement(pi, {
 		providerId: PROVIDER_ID,
-		// Only what was held at the start: an answer never waits on providers.dev, nor reads what came since.
-		dataset: (entry) => heldDataset([entry]),
-		// null where the start's list does not know what the gateway adds there, or has no row for the account that
-		// answered: neither the lifetime written nor its price is known.
+		catalog: currentCatalog,
 		adds: (modelId, account) => answeringAdds(gateway.sources()?.accounts.get(modelId), account),
 		onSettled: (modelId, priceUnknown) => fastMode.setAnswerPriceUnknown(modelId, priceUnknown),
 	});
-	// Which providers.dev entries each model is, as the start's list says, for other extensions.
-	const gateway = new GatewayList(fetchModelSources, () => null);
-	// The cache lifetime Pi schedules its refreshes on: each model declares its forecast, as registered at the start
-	// (lifetimes.ts), and the guard stops a refresh where the answer's lifetime is unknown or not what Pi scheduled on
-	// (warm-guard.ts).
 	const lifetimes = new CacheLifetimes({
 		rows: (modelId) => gateway.sources()?.accounts.get(modelId),
-		dataset: (entries) => heldDataset(entries),
+		catalog: currentCatalog,
 	});
-	// Before the routes' announcer: its handler takes each answer's statement off the stream event once read.
 	registerWarmGuard(pi, {
 		providerId: PROVIDER_ID,
 		lifetimes,
 		registered: (modelId) => registeredModels.get(modelId),
+		subscribeDispatches,
 	});
 	const upstreams = new UpstreamsAnnouncer(
 		pi,
 		PROVIDER_ID,
-		// Offline: the routes are not told to other extensions.
 		() => (offline ? null : (startState.record?.connection ?? null)),
-		// The routes of the start's list, with no request. Where the start read no list (the saved one served), no model
-		// has a route: other extensions then know none, rather than keep routes another Pi told them before.
 		async () => {
 			const sources = gateway.sources();
-			return sources?.read
+			return sources.protocol.supported
 				? routesOfSources(sources)
 				: { owners: Object.create(null), accounts: Object.create(null) };
 		},
 		gateway,
 	);
 	upstreams.register();
-	// The footer says which route answered each of the session's turns: on by default, `"answered": false` turns it off.
+	const onOutcome = (event: TurnOutcomeEvent) => upstreams.onTurnOutcome(event);
+	outcomeListeners.add(onOutcome);
+	pi.on("session_shutdown", () => {
+		outcomeListeners.delete(onOutcome);
+	});
+
 	let answeredEnabled = true;
 	try {
 		answeredEnabled = resolveAnsweredDefault(agentDir);
@@ -1136,12 +1214,11 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 		logWarn(`invalid answered configuration (${message}); using answered=true`);
 	}
 	if (answeredEnabled) registerAnsweredFooter(pi, PROVIDER_ID, () => listsCredentials || upstreams.namesAnswers());
-	// The Claude Messages and OpenAI Responses models are sent by pi-ai's own implementations: their requests get their
-	// own callbacks there, one wrap for each API.
+
 	try {
 		const { getApiProvider } = await import("@earendil-works/pi-ai/compat");
 		for (const api of [ANTHROPIC_MESSAGES_API, OPENAI_RESPONSES_API]) {
-			const release = answeredClaudeMessages(PROVIDER_ID, getApiProvider, api);
+			const release = wrapNativeApiProvider(PROVIDER_ID, getApiProvider, api, nativeTransport);
 			pi.on("session_shutdown", () => release());
 		}
 	} catch (error) {
@@ -1198,17 +1275,86 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 			ctx.ui.notify(RENAME_NOTICE, "warning");
 			startState.renameNoticePending = false;
 		}
-		const connection = startState.record?.connection;
+		const record = startState.record;
+		const connection = record?.connection;
 		const registry = ctx.modelRegistry;
-		if (connection && registry?.getProviderAuthStatus) {
-			// Pi applies --api-key after loading extensions. Capture the selected provider's runtime key before its
-			// first turn, and keep it through reloads and later logins.
+		if (record && connection && registry?.getProviderAuthStatus) {
+			// Pi applies --api-key after loading extensions. Capture the runtime key once on first session_start
+			// and rebind/invalidate startup forecasts fail-closed before the first turn.
 			startState.requestKeyReady ??= (async () => {
+				const notifyAll = () => {
+					for (const listener of startState.listeners) listener();
+				};
+				const releaseHeldStartup = () => {
+					if (record.protocol?.supported !== false || record.protocol.reason !== "rebind_pending") return;
+					const released =
+						record.startupSources ?? emptyGatewaySources(offline ? "offline_no_protocol_3" : "unreachable");
+					record.sources = released;
+					record.startupSources = undefined;
+					record.protocol = released.protocol;
+					record.keeperPinSupported = released.keeperPinSupported;
+					record.listsCredentials = released.accounts.size > 0;
+					notifyAll();
+				};
 				const status = registry.getProviderAuthStatus(PROVIDER_ID);
-				const model = ctx.model;
-				if (status.source !== "runtime" || model?.provider !== PROVIDER_ID) return;
-				const auth = await registry.getApiKeyAndHeaders(model);
-				if (auth.ok && auth.apiKey) connection.apiKey = auth.apiKey;
+				const allModels = typeof registry.getAll === "function" ? registry.getAll() : [];
+				const model =
+					ctx.model?.provider === PROVIDER_ID
+						? ctx.model
+						: allModels.find((candidate) => candidate.provider === PROVIDER_ID);
+				let runtimeKey: string | undefined;
+				if (status.source === "runtime" && model) {
+					const auth = await registry.getApiKeyAndHeaders(model);
+					if (auth.ok && auth.apiKey) runtimeKey = auth.apiKey;
+				}
+				const initialKey = record.initialApiKey ?? connection.apiKey;
+				if (!runtimeKey || runtimeKey === initialKey) {
+					releaseHeldStartup();
+					return;
+				}
+				// Synchronously clear initialKey-scoped forecasts into rebind_pending so no consumer reads stale answered[].
+				connection.apiKey = runtimeKey;
+				const owners = record.sources?.owners ?? record.startupSources?.owners;
+				const pending = rebindPendingSources(owners);
+				record.sources = pending;
+				record.startupSources = undefined;
+				record.protocol = pending.protocol;
+				record.keeperPinSupported = false;
+				record.listsCredentials = false;
+				notifyAll();
+
+				if (offline) {
+					const failClosed = emptyGatewaySources("offline_key_changed", { owners });
+					record.sources = failClosed;
+					record.protocol = failClosed.protocol;
+					record.keeperPinSupported = false;
+					notifyAll();
+					return;
+				}
+
+				const endpoints = resolveEndpoints(connection.baseUrlInput);
+				const rebound = await fetchGatewaySources(endpoints.plainModelsUrl, runtimeKey, START_LIST_WAIT_MS);
+				if (rebound.protocol.supported) {
+					const refs = [...new Set([...rebound.accounts.values()].flatMap(namedEntriesOf))];
+					if (refs.length > 0) {
+						try {
+							await record.readingsClient.ensureProviders(providersOfRefs(refs));
+						} catch {
+							// Keep existing catalog; unheld entries settle conservatively as unknown.
+						}
+					}
+					record.catalog = record.readingsClient.getCatalog();
+					record.sources = rebound;
+					record.protocol = rebound.protocol;
+					record.keeperPinSupported = rebound.keeperPinSupported;
+					record.listsCredentials = rebound.accounts.size > 0;
+				} else {
+					record.sources = rebound;
+					record.protocol = rebound.protocol;
+					record.keeperPinSupported = false;
+					record.listsCredentials = false;
+				}
+				notifyAll();
 			})();
 			await startState.requestKeyReady;
 		}
@@ -1218,7 +1364,8 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 	});
 	const onLate = (): void => {
 		const sources = startState.record?.sources;
-		if (sources !== gateway.sources()) gateway.fix(sources);
+		if (sources && sources !== gateway.sources()) gateway.set(sources);
+		if (startState.record?.listsCredentials !== undefined) listsCredentials = startState.record.listsCredentials;
 		if (activeContext) sayLate(activeContext);
 	};
 	pi.on("session_shutdown", (event) => {
@@ -1226,37 +1373,31 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 		notifiedStaleModelId = undefined;
 		listReads.stop();
 		startState.listeners.delete(onLate);
-		// The process owns the start's late read: a `/reload`, a new or resumed session keep it going; only the last copy
-		// quitting ends it.
 		if (event?.reason === "quit" && startState.listeners.size === 0) startState.pending?.abort();
 	});
 
-	/**
-	 * Reads the list for a connection, with every value from providers.dev, and saves it for the next start (a newer read
-	 * supersedes it: undefined then). Registers nothing: only the start does (start.ts). A login also saves the address
-	 * and the key, once its list was read.
-	 */
 	const readList = async (
 		connection: { baseUrlInput: string; apiKey: string },
 		options: { login?: boolean } = {},
 	): Promise<CatalogRead | undefined> => {
 		const read = listReads.begin();
 		const isCurrent = () => listReads.isCurrent(read.generation);
-		const catalog = await readCatalog(agentDir, connection, {
+		const client =
+			startState.record?.readingsClient ??
+			new ReadingsClient({ agentDir, offline: () => offline, onWarning: logWarn });
+		const catalog = await readCatalog(agentDir, connection, client, {
 			fastMode: fastMode.getPreference(),
 			claudeMessages: resolveClaudeMessagesDefault(agentDir),
 			signal: read.signal,
 			shouldCommit: isCurrent,
 		});
 		if (!isCurrent()) return undefined;
-		// Saved by hand: a late start read still on its way no longer overwrites it.
 		startState.saves++;
 		if (options.login) {
 			try {
 				saveConfigFile(agentDir, {
 					baseUrl: connection.baseUrlInput,
 					apiKey: connection.apiKey,
-					// The key is for this address only: a later change of the address alone does not send it elsewhere.
 					apiKeyFor: connection.baseUrlInput,
 				});
 			} catch (error) {
@@ -1266,10 +1407,9 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 		return catalog;
 	};
 
-	/** Registers this process's start: the one registration of its models (start.ts). */
 	const registerStart = (record: StartRecord): void => {
 		startState.listeners.add(onLate);
-		gateway.fix(record.sources);
+		gateway.set(record.sources);
 		fastMode.setServiceTiers(record.models ?? []);
 		listsCredentials = record.listsCredentials ?? false;
 		latestStaleModelIds = (record.models ?? []).filter((model) => model.stale).map((model) => model.id);

@@ -1,33 +1,32 @@
-// An account's `adds` in Provimux's contract 2: `{}` adds nothing, an object is what it adds, `null` is unknown (a
-// payload rule on the gateway can reach the request's cache fields). With null the lifetime a request gets is unknown
-// (R5): pi-provimux keeps null in what it reads, registers, tells other extensions and settles, and times and prices no
-// cache on it.
+// An account's `adds` in Provimux Protocol 3: `{}` adds nothing, an object is what it adds, `null` is unknown (a
+// payload rule on the gateway can reach the request's cache fields). With null, non-Claude cache lifetime and write
+// price are unknown; for Claude, explicit request TTLs still take precedence over unknown `adds` per forecastClaudeBlock.
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { type GatewayAccount, parseGatewayAccounts } from "../extensions/gateway.ts";
 import { fetchModelSources } from "../extensions/lib.ts";
-import { askedLifetime, read, type Situation } from "../extensions/reading.ts";
-import { gatewayRoute } from "../extensions/registered.ts";
-import { answeringAdds, registerAnswerSettlement, settledCost } from "../extensions/settle.ts";
-import { parseAccounts } from "../extensions/sources.ts";
+import { CLIENT_PATH } from "../extensions/lifetimes.ts";
+import { attachConfirmedAttempt, type ConfirmedAttempt } from "../extensions/protocol3-transport.ts";
+import {
+	type AccountForecast,
+	combineRoute,
+	evaluateReading,
+	forecastClaudeBlock,
+	type Ref,
+} from "../extensions/readings/index.ts";
+import { answeringAdds, registerAnswerSettlement, settleConfirmedAttempt } from "../extensions/settle.ts";
 import { accountRow } from "../extensions/upstreams.ts";
-import { exampleDataset } from "./providers-dev-fixture.ts";
-import { provimuxList } from "./provimux-fixture.ts";
+import { catalogOf, exampleDataset } from "./providers-dev-fixture.ts";
+import { answeredAttempt, marker, provimuxList } from "./provimux-fixture.ts";
 
 afterEach(() => {
 	vi.unstubAllGlobals();
 });
 
-const ENTRY = "acme/acme-large";
+const ENTRY = "acme/acme-large" as Ref;
 const at = "2027-01-10T06:00:00.000Z";
-const situation = (lifetime: string | null = null): Situation => ({
-	input_tokens: 0,
-	lifetime,
-	service_tier: null,
-	at,
-});
-const summary = () => exampleDataset().summaries.find((one) => (one as { ref: string }).ref === ENTRY);
+const CATALOG = catalogOf(exampleDataset());
 
-/** The three wire values, as Provimux serves them on one model's three accounts. */
 const LIST = provimuxList([
 	{
 		id: "large",
@@ -39,307 +38,283 @@ const LIST = provimuxList([
 	},
 ]);
 
-describe("read from the gateway's list", () => {
-	it("the wire carries null as null", () => {
-		expect(LIST.data[0]!.accounts.map((row) => (row as { adds: unknown }).adds)).toEqual([
+function makeForecast(seed: string, adds: Record<string, string> | null, answered: Ref[] = [ENTRY]): AccountForecast {
+	return {
+		gateway_protocol: 3,
+		account: marker(seed),
+		model: "large",
+		answered,
+		expected: null,
+		adds,
+		billing_mode: null,
+	};
+}
+
+function makeAccount(
+	seed: string,
+	adds: Record<string, string> | null,
+	kind: "oauth" | "apikey" = "oauth",
+): GatewayAccount {
+	return {
+		provider: "acme",
+		kind,
+		priority: 0,
+		host: null,
+		forecast: makeForecast(seed, adds),
+	};
+}
+
+describe("read from the gateway's Protocol-3 list", () => {
+	it("the wire carries {} / object / null inside forecast.adds", () => {
+		expect(LIST.data[0]!.accounts.map((row) => (row as { forecast: { adds: unknown } }).forecast.adds)).toEqual([
 			{},
 			{ "cache.retention": "1h" },
 			null,
 		]);
 	});
 
-	it("{}: nothing stated; an object: kept; null: kept null, never {}", async () => {
+	it("preserves {}, object, and null through fetchModelSources and parseGatewayAccounts", async () => {
 		vi.stubGlobal("fetch", async () => Response.json(LIST));
 		const [nothing, hour, unknown] = (await fetchModelSources("http://gw/v1/models", "k")).accounts.get("large")!;
-		expect(nothing).not.toHaveProperty("adds");
-		expect(hour!.adds).toEqual({ "cache.retention": "1h" });
-		expect(unknown!.adds).toBeNull();
+		expect(nothing!.forecast?.adds).toEqual({});
+		expect(hour!.forecast?.adds).toEqual({ "cache.retention": "1h" });
+		expect(unknown!.forecast?.adds).toBeNull();
 	});
 
-	it("absent or not an object: nothing stated, as before", () => {
-		const [absent, text] = parseAccounts([
-			{ provider: "codex", kind: "oauth" },
-			{ provider: "codex", kind: "oauth", adds: "1h" },
-		]);
-		expect(absent).not.toHaveProperty("adds");
-		expect(text).not.toHaveProperty("adds");
+	it("invalid forecast or forecast: null preserves the candidate row with forecast: null (never drops a route)", () => {
+		const [nullFc, badAdds] = parseGatewayAccounts(
+			[
+				{ provider: "codex", kind: "oauth", priority: 0, host: null, forecast: null },
+				{
+					provider: "codex",
+					kind: "oauth",
+					priority: 0,
+					host: null,
+					forecast: {
+						gateway_protocol: 3,
+						account: marker("bad"),
+						model: "large",
+						answered: [],
+						expected: null,
+						adds: "1h",
+						billing_mode: null,
+					},
+				},
+			],
+			"large",
+		);
+		expect(nullFc?.forecast).toBeNull();
+		expect(badAdds?.forecast).toBeNull();
 	});
 });
 
-describe("told to other extensions (model-upstreams accounts) and handed to the reader", () => {
-	const accounts = parseAccounts(LIST.data[0]!.accounts);
+describe("accountRow serialization onto model-upstreams", () => {
+	const accounts = parseGatewayAccounts(LIST.data[0]!.accounts, "large");
 
-	it("the event's rows: {}, the object, null", () => {
-		expect(accounts.map((one) => accountRow(one).adds)).toEqual([{}, { "cache.retention": "1h" }, null]);
-	});
-
-	it("the reader's route: {}, the object, null", () => {
-		expect(gatewayRoute("large", accounts).accounts.map((one) => one.adds)).toEqual([
-			{},
-			{ "cache.retention": "1h" },
-			null,
-		]);
-	});
-});
-
-// Whether the gateway stated `adds` at all: a Provimux before 8.1.8-pmx.4 lists accounts with no `adds`, which the event
-// still gives as {} for an older reader, and now says was not stated, so that pi-cache-keeper never reads it as "adds
-// nothing" (it counts accounts sharing the top priority as one only where every one says stated).
-describe("addsStated, per account, beside adds", () => {
-	const rows = (accounts: unknown[]) => parseAccounts(accounts).map(accountRow);
-	const base = { provider: "claude", kind: "oauth", answered: [{ entry: ENTRY, on: "2026-12-03" }] };
-
-	it("{}, an object and null are stated; adds is what it was", () => {
-		expect(
-			rows([
-				{ ...base, adds: {} },
-				{ ...base, adds: { "cache.retention": "1h" } },
-				{ ...base, adds: null },
-			]).map(({ adds, addsStated }) => ({ adds, addsStated })),
-		).toEqual([
+	it("preserves {}, the object, and null with addsStated: true; forecast: null yields adds: null, addsStated: false", () => {
+		expect(accounts.map((one) => ({ adds: accountRow(one).adds, addsStated: accountRow(one).addsStated }))).toEqual([
 			{ adds: {}, addsStated: true },
 			{ adds: { "cache.retention": "1h" }, addsStated: true },
 			{ adds: null, addsStated: true },
 		]);
-	});
-
-	it("no adds (Provimux before 8.1.8-pmx.4), or one that is no object: not stated, and adds {} as before", () => {
-		expect(
-			rows([base, { ...base, adds: "1h" }, { ...base, adds: ["1h"] }]).map(({ adds, addsStated }) => ({
-				adds,
-				addsStated,
-			})),
-		).toEqual([
-			{ adds: {}, addsStated: false },
-			{ adds: {}, addsStated: false },
-			{ adds: {}, addsStated: false },
-		]);
-	});
-
-	it("an object with a part not read is not stated: a value that is not a string, an array value; adds keeps what was read", () => {
-		const shown = rows([
-			{ ...base, adds: { "cache.retention": 42 } },
-			{ ...base, adds: { "cache.retention": ["1h"] } },
-			{ ...base, adds: { "cache.retention": "1h", other: 17 } },
-			{ ...base, adds: { "cache.retention": null } },
-			{ ...base, adds: { "cache.retention": { value: "1h" } } },
-			{ ...base, adds: 42 },
-			{ ...base, adds: false },
-			{ ...base, adds: [] },
-		]).map(({ adds, addsStated }) => ({ adds, addsStated }));
-		expect(shown).toEqual([
-			{ adds: {}, addsStated: false },
-			{ adds: {}, addsStated: false },
-			{ adds: { "cache.retention": "1h" }, addsStated: false },
-			{ adds: {}, addsStated: false },
-			{ adds: {}, addsStated: false },
-			{ adds: {}, addsStated: false },
-			{ adds: {}, addsStated: false },
-			{ adds: {}, addsStated: false },
-		]);
-	});
-
-	it("a well-formed map, every value a string, is stated, whatever its controls", () => {
-		expect(
-			rows([
-				{ ...base, adds: { "cache.retention": "1h", service_tier: "priority" } },
-				{ ...base, adds: { "cache.retention": "5m" } },
-			]).map(({ adds, addsStated }) => ({ adds, addsStated })),
-		).toEqual([
-			{ adds: { "cache.retention": "1h", service_tier: "priority" }, addsStated: true },
-			{ adds: { "cache.retention": "5m" }, addsStated: true },
-		]);
-	});
-
-	it("two logins at the top that both state {}: both stated; one of them silent: that one not", () => {
-		const pool = (second: Record<string, unknown>) =>
-			rows([
-				{ ...base, priority: -13, account: "a.one", adds: {} },
-				{ ...base, priority: -13, account: "a.two", ...second },
-			]).map((one) => one.addsStated);
-		expect(pool({ adds: {} })).toEqual([true, true]);
-		expect(pool({})).toEqual([true, false]);
-	});
-
-	it("the account as a list read it is the same with or without the flag for the reader: its route is unchanged", () => {
-		const [stated, silent] = parseAccounts([{ ...base, adds: {} }, base]);
-		expect(gatewayRoute("large", [stated!]).accounts).toEqual(gatewayRoute("large", [silent!]).accounts);
+		const undisclosed = accountRow({ provider: "claude", kind: "oauth", priority: 5, host: null, forecast: null });
+		expect(undisclosed.adds).toBeNull();
+		expect(undisclosed.addsStated).toBe(false);
 	});
 });
 
-describe("R5: the lifetime asked for", () => {
-	it("{}: the client's value, else the entry's default; an object: its value over the client's", () => {
-		expect(askedLifetime(summary(), situation(), {})).toMatchObject({
-			value: "5m",
-			selected: true,
-			profile: "short",
+describe("R5 & forecastClaudeBlock: cache lifetime and write price with adds: {} / 1h / null", () => {
+	it("forecastClaudeBlock preserves explicit 5m/1h even when adds === null, and falls back to unknown when no explicit TTL", () => {
+		const unknownFc = makeForecast("u", null);
+		expect(
+			forecastClaudeBlock(unknownFc, { ttl: "1h", preserved: true, eligible: true, client_default: null }),
+		).toEqual({
+			cache_hint: "1h",
+			unknown_rewrite: false,
 		});
-		expect(askedLifetime(summary(), situation("1h"), {})).toMatchObject({ value: "1h", profile: "long" });
-		expect(askedLifetime(summary(), situation("5m"), { "cache.retention": "1h" })).toMatchObject({
-			value: "1h",
-			profile: "long",
+		expect(
+			forecastClaudeBlock(unknownFc, { ttl: "5m", preserved: true, eligible: true, client_default: null }),
+		).toEqual({
+			cache_hint: "5m",
+			unknown_rewrite: false,
 		});
+		expect(
+			forecastClaudeBlock(unknownFc, { ttl: null, preserved: true, eligible: true, client_default: null }),
+		).toEqual({
+			cache_hint: undefined,
+			unknown_rewrite: true,
+		});
+		const hourFc = makeForecast("h", { "cache.retention": "1h" });
+		expect(forecastClaudeBlock(hourFc, { ttl: null, preserved: true, eligible: true, client_default: null })).toEqual(
+			{
+				cache_hint: "1h",
+				unknown_rewrite: false,
+			},
+		);
 	});
 
-	it("null: unknown, whatever the client asked for or the entry's default", () => {
-		for (const lifetime of [null, "5m", "1h"])
-			expect(askedLifetime(summary(), situation(lifetime), null)).toEqual({
-				value: null,
-				selected: false,
-				retention_s: null,
-				profile: null,
-			});
-	});
-
-	it("one account: null gives no lifetime and no write price; the rest of the price stays", () => {
-		const data = exampleDataset();
-		const route = (adds: Record<string, string> | null) => ({
-			kind: "provimux" as const,
-			model: "large",
-			accounts: [{ access: "login" as const, answered: [ENTRY], expected: null, adds }],
-		});
-		const nothing = read(data, route({}), situation());
-		const hour = read(data, route({ "cache.retention": "1h" }), situation());
-		const unknown = read(data, route(null), situation("1h"));
-		expect(nothing.price.cache_write).toBe(2.5);
-		expect(hour.price.cache_write).toBe(4);
-		expect(nothing.lifetime_s).not.toBeNull();
-		expect(hour.lifetime_s).not.toBeNull();
-		expect(unknown.lifetime_s).toBeNull();
-		expect(unknown.price).toEqual({ ...nothing.price, cache_write: null });
-		expect(unknown.entries).toEqual([ENTRY]);
-	});
-
-	it("R8, one entry on two accounts, one of them null: lifetime and write price unknown", () => {
-		const data = exampleDataset();
-		const both = (adds: Record<string, string> | null) =>
-			read(
-				data,
-				{
-					kind: "provimux",
-					model: "large",
-					accounts: [
-						{ access: "login", answered: [ENTRY], expected: null, adds: { "cache.retention": "1h" } },
-						{ access: "key", answered: [ENTRY], expected: null, adds },
-					],
+	it("one non-Claude account: adds: null gives no lifetime and no write price; the rest of the price stays", () => {
+		const run = (adds: Record<string, string> | null, hint?: string) =>
+			combineRoute(CATALOG, [makeAccount("a", adds)], {
+				facts: {
+					api: "responses",
+					batch: false,
+					input_tokens: 0,
+					service_tier: "standard",
+					cache_hint: hint ?? "none",
+					at,
 				},
-				situation(),
-			);
-		// {} beside the hour: the key's short lifetime, the hour's dearer write.
-		expect(both({}).price.cache_write).toBe(4);
-		expect(both({}).lifetime_s).not.toBeNull();
-		const unknown = both(null);
-		expect(unknown.lifetime_s).toBeNull();
-		expect(unknown.price.cache_write).toBeNull();
-		expect(unknown.price.input).toBe(both({}).price.input);
+				client: CLIENT_PATH,
+			});
+		const nothing = run({});
+		const hour = run({ "cache.retention": "1h" });
+		const unknown = run(null, "1h");
+		expect(nothing.price[3]).toBe(2.5);
+		expect(hour.price[3]).toBe(4);
+		expect(nothing.retention_s).toBe(300);
+		expect(hour.retention_s).toBe(3600);
+		expect(unknown.retention_s).toBeNull();
+		expect(unknown.price).toEqual([nothing.price[0], nothing.price[1], nothing.price[2], null]);
 		expect(unknown.entries).toEqual([ENTRY]);
+	});
+
+	it("two accounts for one entry, one of them adds: null: lifetime and write price unknown", () => {
+		const both = (adds: Record<string, string> | null) =>
+			combineRoute(
+				CATALOG,
+				[makeAccount("l", { "cache.retention": "1h" }, "oauth"), makeAccount("k", adds, "apikey")],
+				{
+					facts: {
+						api: "responses",
+						batch: false,
+						input_tokens: 0,
+						service_tier: "standard",
+						cache_hint: "none",
+						at,
+					},
+					client: CLIENT_PATH,
+				},
+			);
+		expect(both({}).price[3]).toBe(4);
+		expect(both({}).retention_s).toBe(300);
+		const unknown = both(null);
+		expect(unknown.retention_s).toBeNull();
+		expect(unknown.price[3]).toBeNull();
+		expect(unknown.price[0]).toBe(both({}).price[0]);
+		expect(unknown.entries).toEqual([ENTRY]);
+	});
+
+	it("evaluateReading with unknown_rewrite keeps input/output/read and nulls cache_write and retention", () => {
+		const rd = CATALOG.lookup(ENTRY)!;
+		const ev = evaluateReading(
+			rd,
+			{ api: "responses", batch: false, input_tokens: 0, service_tier: "standard", cache_hint: "1h", at },
+			CATALOG.snapshot!.generated_at,
+			CLIENT_PATH,
+			true,
+		);
+		expect(ev.price).toEqual([2, 10, 0.2, null]);
+		expect(ev.retention_s).toBeNull();
 	});
 });
 
-describe("an answer settled on an account whose adds are unknown", () => {
+describe("an answer settled on a non-Claude account whose adds are unknown", () => {
 	const usage = { input: 1000, output: 1000, cacheRead: 0, cacheWrite: 1000 };
-	const facts = (adds: Record<string, string> | null) => ({ at, serviceTier: null, lifetime: "1h", adds });
-
-	it("{}: the client's 1h; an object: what is added; null: its writes count 0, the rest priced", () => {
-		const data = exampleDataset();
-		expect(settledCost(data, ENTRY, usage, facts({}))!.cacheWrite).toBeCloseTo(0.004, 12);
-		expect(settledCost(data, ENTRY, usage, facts({ "cache.retention": "5m" }))!.cacheWrite).toBeCloseTo(0.0025, 12);
-		const unknown = settledCost(data, ENTRY, usage, facts(null))!;
-		expect(unknown.cacheWrite).toBe(0);
-		expect(unknown.input).toBeCloseTo(0.002, 12);
-		expect(unknown.output).toBeCloseTo(0.01, 12);
+	const makeAttempt = (
+		account: string,
+		cacheWrite = 1000,
+		sentBody: unknown = { cache_control: { ttl: "1h" } },
+	): ConfirmedAttempt => ({
+		version: 3,
+		providerId: "provimux",
+		modelId: "large",
+		registeredApi: "openai-responses",
+		operation: "ordinary",
+		protocolNegotiated: true,
+		dispatchAt: at,
+		completedAt: at,
+		receipt: answeredAttempt({ account, entry: ENTRY, api: "responses" }),
+		auth: null,
+		sentBody,
+		sentServiceTier: null,
+		usage: { ...usage, cacheWrite },
+		stopReason: "stop",
 	});
 
-	/** The settlement handler, with `adds` as the gateway's list gives the answering account. */
-	function settle(adds: Record<string, string> | null, cacheWrite: number) {
+	it("{}: client's 1h ($0.004); adds 1h ($0.004); adds null: cacheWrite 0 and priceUnknown true, rest priced", () => {
+		const a = makeAttempt(marker("acct"));
+		expect(settleConfirmedAttempt(CATALOG, a, { adds: {} })!.cost.cacheWrite).toBeCloseTo(0.004, 12);
+		expect(
+			settleConfirmedAttempt(CATALOG, makeAttempt(marker("acct"), 1000, undefined), {
+				adds: { "cache.retention": "1h" },
+			})!.cost.cacheWrite,
+		).toBeCloseTo(0.004, 12);
+		const unknown = settleConfirmedAttempt(CATALOG, a, { adds: null })!;
+		expect(unknown.cost.cacheWrite).toBe(0);
+		expect(unknown.priceUnknown).toBe(true);
+		expect(unknown.cost.input).toBeCloseTo(0.002, 12);
+		expect(unknown.cost.output).toBeCloseTo(0.01, 12);
+	});
+
+	function settleViaHandler(adds: Record<string, string> | null, cacheWrite: number) {
 		let handler: ((event: unknown) => unknown) | undefined;
 		const pi = { on: (_name: string, fn: (event: unknown) => unknown) => (handler = fn) } as unknown as ExtensionAPI;
 		const told: Array<[string, boolean]> = [];
 		const asked: Array<[string, string | undefined]> = [];
+		const acct = marker("key");
 		registerAnswerSettlement(pi, {
 			providerId: "provimux",
-			dataset: () => exampleDataset(),
+			catalog: () => CATALOG,
 			adds: (model, account) => {
 				asked.push([model, account]);
 				return adds;
 			},
 			onSettled: (model, unknown) => told.push([model, unknown]),
 		});
-		const message: Record<string | symbol, unknown> = {
+		const message: Record<string, unknown> = {
 			role: "assistant",
 			provider: "provimux",
 			model: "large",
 			timestamp: Date.parse(at),
 			usage: { input: 1000, output: 1000, cacheRead: 0, cacheWrite },
 		};
-		message[Symbol.for("pi-provimux.answer")] = { entry: ENTRY, account: "a.key", sent: { ttl: "1h" } };
+		attachConfirmedAttempt(message, makeAttempt(acct, cacheWrite));
 		const result = handler!({ message }) as { message: { usage: { cost: { cacheWrite: number } } } };
-		return { told, asked, cost: result.message.usage.cost };
+		return { told, asked, acct, cost: result.message.usage.cost };
 	}
 
-	it("the footer says the price is unknown where cache was written; {} and an object do not", () => {
-		const unknown = settle(null, 1000);
-		expect(unknown.asked).toEqual([["large", "a.key"]]);
+	it("the footer says the price is unknown where cache was written with adds: null; {} and 1h do not; 0 cacheWrite does not", () => {
+		const unknown = settleViaHandler(null, 1000);
+		expect(unknown.asked).toEqual([["large", unknown.acct]]);
 		expect(unknown.cost.cacheWrite).toBe(0);
 		expect(unknown.told).toEqual([["large", true]]);
-		expect(settle({}, 1000).told).toEqual([["large", false]]);
-		expect(settle({ "cache.retention": "1h" }, 1000).told).toEqual([["large", false]]);
-		// No cache written: nothing was priced on the unknown lifetime.
-		expect(settle(null, 0).told).toEqual([["large", false]]);
+		expect(settleViaHandler({}, 1000).told).toEqual([["large", false]]);
+		expect(settleViaHandler({ "cache.retention": "1h" }, 1000).told).toEqual([["large", false]]);
+		expect(settleViaHandler(null, 0).told).toEqual([["large", false]]);
 	});
 });
 
-describe("the account that answered, looked up in the list held", () => {
-	const rows: Array<{ account: string; adds?: Record<string, string> | null }> = [
-		{ account: "a.nothing", adds: {} },
-		{ account: "a.hour", adds: { "cache.retention": "1h" } },
-		{ account: "a.unknown", adds: null },
-		{ account: "a.silent" },
+describe("answeringAdds: looking up the answering account in held Protocol-3 rows", () => {
+	const mNothing = marker("nothing");
+	const mHour = marker("hour");
+	const mUnknown = marker("unknown");
+	const rows: GatewayAccount[] = [
+		makeAccount("nothing", {}),
+		makeAccount("hour", { "cache.retention": "1h" }),
+		makeAccount("unknown", null),
+		{ provider: "acme", kind: "oauth", priority: 0, host: null, forecast: null },
 	];
 
-	it("its row's adds: {} and an object as stated, a row stating none adds nothing, null stays null", () => {
-		expect(answeringAdds(rows, "a.nothing")).toEqual({});
-		expect(answeringAdds(rows, "a.hour")).toEqual({ "cache.retention": "1h" });
-		expect(answeringAdds(rows, "a.silent")).toEqual({});
-		expect(answeringAdds(rows, "a.unknown")).toBeNull();
+	it("returns {} and object as stated, null when adds is null", () => {
+		expect(answeringAdds(rows, mNothing)).toEqual({});
+		expect(answeringAdds(rows, mHour)).toEqual({ "cache.retention": "1h" });
+		expect(answeringAdds(rows, mUnknown)).toBeNull();
 	});
 
-	it("an account the held list has no row for, an answer naming no account, or no list held: unknown, never {}", () => {
-		expect(answeringAdds(rows, "a.elsewhere")).toBeNull();
+	it("returns null (unknown) for missing account, undefined account, or empty/missing rows", () => {
+		expect(answeringAdds(rows, marker("elsewhere"))).toBeNull();
 		expect(answeringAdds(rows, undefined)).toBeNull();
-		expect(answeringAdds(undefined, "a.hour")).toBeNull();
-		expect(answeringAdds([], "a.hour")).toBeNull();
-	});
-
-	it("settled through it: an account not in the list writes cache at an unknown price, and the footer says so", () => {
-		let handler: ((event: unknown) => unknown) | undefined;
-		const pi = { on: (_name: string, fn: (event: unknown) => unknown) => (handler = fn) } as unknown as ExtensionAPI;
-		const told: Array<[string, boolean]> = [];
-		registerAnswerSettlement(pi, {
-			providerId: "provimux",
-			dataset: () => exampleDataset(),
-			adds: (_model, account) => answeringAdds(rows, account),
-			onSettled: (model, unknown) => told.push([model, unknown]),
-		});
-		const answer = (account: string) => {
-			const message: Record<string | symbol, unknown> = {
-				role: "assistant",
-				provider: "provimux",
-				model: "large",
-				timestamp: Date.parse(at),
-				usage: { input: 1000, output: 1000, cacheRead: 0, cacheWrite: 1000 },
-			};
-			message[Symbol.for("pi-provimux.answer")] = { entry: ENTRY, account, sent: { ttl: "1h" } };
-			return (handler!({ message }) as { message: { usage: { cost: { cacheWrite: number; input: number } } } })
-				.message.usage.cost;
-		};
-		const missing = answer("a.elsewhere");
-		expect(missing.cacheWrite).toBe(0);
-		expect(missing.input).toBeCloseTo(0.002, 12);
-		expect(answer("a.nothing").cacheWrite).toBeCloseTo(0.004, 12);
-		expect(told).toEqual([
-			["large", true],
-			["large", false],
-		]);
+		expect(answeringAdds(undefined, mHour)).toBeNull();
+		expect(answeringAdds([], mHour)).toBeNull();
 	});
 });

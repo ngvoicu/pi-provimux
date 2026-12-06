@@ -1,23 +1,27 @@
 /**
- * Each answer's cost, settled from the entry that answered and what the answer reported, once it has ended.
+ * Regime-aware answer settlement from confirmed Protocol-3 `ConfirmedAttempt` receipts and the v2 `ReadingsCatalog`.
  *
- * Before an answer Pi counts with the model's registered price: for a name several entries may answer, the dearest
- * entry's whole price (R8), and for its cache writes the lifetime the request was expected to carry (R5). Once the
- * answer names its entry (`X-Provimux-Entry`, `provimux_entry`), that entry alone counts for it (R8), at the tier its
- * request sent and the cache lifetime it asked for (R5), both read from the request's final payload. Pi lets an
- * extension replace an assistant message at `message_end`, before the session stores it (`MessageEndEventResult.message`,
- * Pi 1.6.0 and 1.7.0: `_replaceMessageInPlace`, then `SessionManager.appendMessage`), so the cost recorded, and every
- * total Pi sums from it, is the settled one.
- *
- * Settled from providers.dev's answers already held, never a request. An answer naming an entry they do not have: its
- * price is unknown, 0, and the footer says so. An answer that names no entry keeps Pi's estimate. A price
- * providers.dev leaves unknown counts 0, as at registration.
+ * Settles each confirmed turn at `message_end` from the catalog already held (never making a network call):
+ * - Uses `attempt.dispatchAt` for instant pricing (`date_range` / `utc_window`) and snapshot floor checks.
+ * - Uses `receipt.api ?? undefined` (never backfilling null `receipt.api` from `registeredApi`).
+ * - Uses `receipt.billing_mode ?? undefined` (never backfilling null `receipt.billing_mode` from `AccountForecast`).
+ * - Leaves absent/unknown `region` as `undefined` (never coercing to `"global"`).
+ * - Uses `observeCacheBody` on `attempt.sentBody` for non-Claude cache controls and `settleClaudeWrite` for Claude
+ *   multi-bucket (`5m` / `1h`) cache writes.
  */
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import type { Dataset, GatewayAccount, Route, Situation } from "./reading.ts";
-import { registeredValues } from "./registered.ts";
-import type { Account } from "./sources.ts";
-import { answerOf, statedEntry } from "./upstreams.ts";
+import type { GatewayAccount } from "./gateway.ts";
+import { CLIENT_PATH } from "./lifetimes.ts";
+import { type ConfirmedAttempt, confirmedAttemptOf } from "./protocol3-transport.ts";
+import {
+	type Billing,
+	evaluateReading,
+	isObj,
+	observeCacheBody,
+	type ReadingsCatalog,
+	type Reference,
+	settleClaudeWrite,
+} from "./readings/index.ts";
 
 /** What an answer reported, as Pi's usage holds it. */
 export interface AnsweredUsage {
@@ -37,71 +41,30 @@ export interface AnswerCost {
 	totalFromProvider?: boolean;
 }
 
-/** What the request carried, as far as the price reads it. */
-export interface AnswerFacts {
-	/** The instant of the answer (R4). */
-	at: string;
-	/** The service tier the request sent (its final payload's `service_tier`); null: none. */
-	serviceTier: string | null;
-	/** The cache ttl the request stated (its final payload's `cache_control.ttl`); null: none. */
-	lifetime: string | null;
-	/** What the gateway states it adds to a request on the account that answered (`cache.retention`); null: unknown. */
-	adds: Record<string, string> | null;
+/** Additional explicitly observed settlement facts (never fabricated from guesses). */
+export interface ExtraSettlementFacts {
+	/** Explicitly observed cloud region; leave undefined when unknown (never `"global"`). */
+	region?: string;
+	/** Whether the request ran in batch mode (defaults to false). */
+	batch?: boolean;
+	/** Answering account's `adds` map for non-Claude requests (`null` = unknown gateway rewrite). */
+	adds?: Readonly<Record<string, string>> | null;
+	/** Optional request block object passed to `observeCacheBody` for block-scoped controls. */
+	sentBlock?: unknown;
 }
 
-/**
- * The cost of one answer at the price of the entry it named (R8), by its size (R3), its instant (R4), the tier its
- * request sent, and its cache writes at the lifetime the request asked for (R5): its stated ttl, else what the gateway
- * adds, else the entry's default; where what the gateway adds is unknown, the lifetime is unknown and so is the write
- * price (0). Pi's 5-minute and 1-hour split is not read: Pi reports a missing split as all 5 minutes. Undefined where
- * the dataset held has no summary of the entry: its price is unknown.
- */
-export function settledCost(
-	data: Dataset,
-	entry: string,
-	usage: AnsweredUsage,
-	facts: AnswerFacts,
-): AnswerCost | undefined {
-	const route: Extract<Route, { kind: "provimux" }> = {
-		kind: "provimux",
-		model: entry,
-		accounts: [{ access: "key", answered: [entry], expected: null, adds: facts.adds } satisfies GatewayAccount],
-	};
-	const situation: Situation = {
-		input_tokens: usage.input + usage.cacheRead + usage.cacheWrite,
-		lifetime: facts.lifetime,
-		service_tier: facts.serviceTier,
-		at: facts.at,
-	};
-	const values = registeredValues(data, route, situation);
-	if (values.entries.length === 0 || !data.summaries.some((one) => isRecord(one) && one.ref === entry))
-		return undefined;
-	const rate = (value: number | null) => (value ?? 0) / 1_000_000;
-	const cost = {
-		input: rate(values.price.input) * usage.input,
-		output: rate(values.price.output) * usage.output,
-		cacheRead: rate(values.price.cache_read) * usage.cacheRead,
-		cacheWrite: rate(values.price.cache_write) * usage.cacheWrite,
-	};
-	return { ...cost, total: cost.input + cost.output + cost.cacheRead + cost.cacheWrite, totalFromProvider: false };
-}
-
-/**
- * What the gateway adds on the account that answered, from the list held: that account's row's `adds` ({} where the
- * row states none). null, unknown, where the row says so, and where the answer names no account or the held list has
- * no row with its marker (no list held, an account it does not list): what is added there is not known.
- */
-export function answeringAdds(
-	accounts: readonly Pick<Account, "account" | "adds">[] | undefined,
-	account: string | undefined,
-): Record<string, string> | null {
-	const row = account === undefined ? undefined : accounts?.find((one) => one.account === account);
-	if (!row || row.adds === null) return null;
-	return { ...(row.adds ?? {}) };
+/** Full regime-aware settlement result for a confirmed attempt. */
+export interface SettledAttemptResult {
+	cost: AnswerCost;
+	billing: Billing | null;
+	reference: Reference | null;
+	writeUsd: number | null;
+	totalUsd: number;
+	priceUnknown: boolean;
 }
 
 /** An answer whose price is unknown: 0, as Pi counts a price it does not know. */
-const UNKNOWN_COST: AnswerCost = {
+export const UNKNOWN_COST: AnswerCost = {
 	input: 0,
 	output: 0,
 	cacheRead: 0,
@@ -110,58 +73,186 @@ const UNKNOWN_COST: AnswerCost = {
 	totalFromProvider: false,
 };
 
+const KNOWN_TIERS = new Set(["standard", "priority", "ultrafast", "flex", "fast"]);
+
+/** Normalize a sent `service_tier` for regime matching: absent -> `"standard"`, unknown/`"auto"` -> `undefined`. */
+export function normalizeSentServiceTier(raw: string | null | undefined): string | undefined {
+	if (raw === null || raw === undefined) return "standard";
+	const trimmed = raw.trim().toLowerCase();
+	if (!trimmed) return "standard";
+	return KNOWN_TIERS.has(trimmed) ? trimmed : undefined;
+}
+
+/**
+ * What the gateway adds on the account that answered, from the held protocol-3 list.
+ * Returns `null` (unknown) when the row says `adds: null`, has `forecast: null`, or no matching account exists.
+ */
+export function answeringAdds(
+	accounts: readonly GatewayAccount[] | undefined,
+	account: string | undefined,
+): Record<string, string> | null {
+	if (!account) return null;
+	const row = accounts?.find((one) => one.forecast?.account === account);
+	if (!row?.forecast || row.forecast.adds === null) return null;
+	return { ...row.forecast.adds };
+}
+
+function unknownResult(): SettledAttemptResult {
+	return {
+		cost: { ...UNKNOWN_COST },
+		billing: null,
+		reference: null,
+		writeUsd: null,
+		totalUsd: 0,
+		priceUnknown: true,
+	};
+}
+
+/**
+ * Settle a confirmed Protocol-3 attempt against the held `ReadingsCatalog`.
+ * Returns `undefined` when the attempt has no receipt or `receipt.entry === null` (caller keeps Pi's estimate).
+ */
+export function settleConfirmedAttempt(
+	catalog: ReadingsCatalog,
+	attempt: ConfirmedAttempt,
+	extra: ExtraSettlementFacts = {},
+): SettledAttemptResult | undefined {
+	const receipt = attempt.receipt;
+	if (!receipt?.entry) return undefined;
+	const genAt = catalog.snapshot?.generated_at;
+	const reading = genAt ? catalog.lookup(receipt.entry) : undefined;
+	if (!genAt || !reading) return unknownResult();
+
+	const usage = attempt.usage;
+	const inputTokens = Math.max(0, Math.trunc(usage.input + usage.cacheRead + usage.cacheWrite));
+	const serviceTier = normalizeSentServiceTier(attempt.sentServiceTier);
+	const baseFacts: Record<string, unknown> = {
+		at: attempt.dispatchAt,
+		batch: extra.batch ?? false,
+		input_tokens: inputTokens,
+		...(receipt.api !== null ? { api: receipt.api } : {}),
+		...(receipt.billing_mode !== null ? { billing_mode: receipt.billing_mode } : {}),
+		...(serviceTier !== undefined ? { service_tier: serviceTier } : {}),
+		...(typeof extra.region === "string" && extra.region.trim() ? { region: extra.region.trim() } : {}),
+	};
+
+	const isClaudePath =
+		receipt.block_ttls !== null ||
+		receipt.write_tokens !== null ||
+		receipt.api === "messages" ||
+		reading.provider === "anthropic" ||
+		reading.provider === "claude-subscription";
+
+	let unknownRewrite = false;
+	let evalFacts = baseFacts;
+	if (!isClaudePath) {
+		const observed = isObj(attempt.sentBody)
+			? observeCacheBody(reading, baseFacts, attempt.sentBody, extra.sentBlock)
+			: {};
+		evalFacts = { ...baseFacts, ...observed };
+		if (extra.adds === null) {
+			unknownRewrite = true;
+		} else if (
+			extra.adds &&
+			typeof extra.adds["cache.retention"] === "string" &&
+			(evalFacts.cache_hint === undefined || evalFacts.cache_hint === "none")
+		) {
+			evalFacts = { ...evalFacts, cache_hint: extra.adds["cache.retention"] };
+		}
+	}
+
+	const ev = evaluateReading(reading, evalFacts, genAt, CLIENT_PATH, unknownRewrite);
+	const [pIn, pOut, pRead, pWrite] = ev.price;
+
+	let writeUsd: number | null;
+	let billing: Billing | null = ev.billing;
+	if (isClaudePath) {
+		const claude = settleClaudeWrite(
+			reading,
+			baseFacts,
+			genAt,
+			{
+				request_id: receipt.request_id,
+				attempt_id: receipt.attempt_id,
+				account: receipt.account,
+				entry: receipt.entry,
+			},
+			receipt,
+			usage.cacheWrite,
+		);
+		billing = claude.billing;
+		writeUsd = usage.cacheWrite === 0 ? 0 : claude.write_usd;
+	} else {
+		writeUsd = usage.cacheWrite === 0 ? 0 : pWrite !== null ? (pWrite / 1_000_000) * usage.cacheWrite : null;
+	}
+
+	const allNullCard = pIn === null && pOut === null && pRead === null && pWrite === null && writeUsd === null;
+	const missingIn = usage.input > 0 && pIn === null;
+	const missingOut = usage.output > 0 && pOut === null;
+	const missingRead = usage.cacheRead > 0 && pRead === null;
+	const missingWrite = usage.cacheWrite > 0 && writeUsd === null;
+	const priceUnknown = allNullCard || missingIn || missingOut || missingRead || missingWrite;
+
+	const inputUsd = usage.input > 0 && pIn !== null ? (pIn / 1_000_000) * usage.input : 0;
+	const outputUsd = usage.output > 0 && pOut !== null ? (pOut / 1_000_000) * usage.output : 0;
+	const cacheReadUsd = usage.cacheRead > 0 && pRead !== null ? (pRead / 1_000_000) * usage.cacheRead : 0;
+	const cacheWriteUsd = writeUsd ?? 0;
+	const totalUsd = inputUsd + outputUsd + cacheReadUsd + cacheWriteUsd;
+
+	return {
+		cost: {
+			input: inputUsd,
+			output: outputUsd,
+			cacheRead: cacheReadUsd,
+			cacheWrite: cacheWriteUsd,
+			total: totalUsd,
+			totalFromProvider: false,
+		},
+		billing,
+		reference: ev.reference,
+		writeUsd,
+		totalUsd,
+		priceUnknown,
+	};
+}
+
 export interface SettlementOptions {
 	providerId: string;
-	/** providers.dev's answers held for an entry, read with no request: an answer never waits on the network. */
-	dataset: (entry: string) => Dataset;
-	/** What the gateway adds on the account that answered a model's request; null: unknown. */
+	/** Held v2 `ReadingsCatalog` (never fetches on the answer path). */
+	catalog: () => ReadingsCatalog;
+	/** What the gateway adds on the answering account for non-Claude routes; `null` when unknown. */
 	adds: (modelId: string, account: string | undefined) => Record<string, string> | null;
-	/**
-	 * Told after each settled answer whether its price was unknown (the footer says so): no entry's price held, or cache
-	 * writes where what the gateway adds is unknown.
-	 */
+	/** Told after each settled answer whether its price was unknown (the footer says so). */
 	onSettled?: (modelId: string, priceUnknown: boolean) => void;
 }
 
-const isRecord = (value: unknown): value is Record<string, unknown> =>
-	typeof value === "object" && value !== null && !Array.isArray(value);
-
 /**
- * Settles each answer of this provider that names its entry, at `message_end`, before the session stores it, from the
- * data already held. An entry that data does not have: 0, and unknown; nothing is recorded again later.
+ * Settles each confirmed answer of this provider that carries an attributed receipt entry at `message_end`,
+ * before the session stores it, from the catalog already held.
  */
 export function registerAnswerSettlement(pi: ExtensionAPI, options: SettlementOptions): void {
 	pi.on("message_end", (event) => {
 		const message = event.message as unknown;
-		if (!isRecord(message) || message.role !== "assistant" || message.provider !== options.providerId)
-			return undefined;
-		const said = answerOf(message);
-		const entry = statedEntry(said);
+		if (!isObj(message) || message.role !== "assistant" || message.provider !== options.providerId) return undefined;
 		const usage = message.usage;
-		if (!entry || !isRecord(usage) || typeof message.model !== "string") return undefined;
-		let cost: AnswerCost | undefined;
-		let writeUnknown = false;
+		if (!isObj(usage) || typeof message.model !== "string") return undefined;
+		const attempt = confirmedAttemptOf(message);
+		if (!attempt?.receipt?.entry) return undefined;
+
+		let settled: SettledAttemptResult | undefined;
 		try {
-			const account = typeof said?.account === "string" && said.account ? said.account : undefined;
-			const timestamp = typeof message.timestamp === "number" ? message.timestamp : Date.now();
-			const adds = options.adds(message.model, account);
-			const answered = usage as unknown as AnsweredUsage;
-			// The lifetime written is unknown: its writes are counted 0, and the footer says the price is unknown.
-			writeUnknown = adds === null && answered.cacheWrite > 0;
-			cost = settledCost(options.dataset(entry), entry, answered, {
-				serviceTier: said?.sent?.serviceTier ?? null,
-				lifetime: said?.sent?.ttl ?? null,
-				adds: adds === null ? null : { ...adds },
-				at: new Date(timestamp).toISOString(),
-			});
+			const adds = options.adds(message.model, attempt.receipt.account);
+			settled = settleConfirmedAttempt(options.catalog(), attempt, { adds });
 		} catch {
-			cost = undefined;
+			settled = unknownResult();
 		}
-		options.onSettled?.(message.model, cost === undefined || writeUnknown);
+		if (!settled) return undefined;
+
+		options.onSettled?.(message.model, settled.priceUnknown);
 		return {
 			message: {
 				...message,
-				usage: { ...usage, cost: cost ?? { ...UNKNOWN_COST } },
+				usage: { ...usage, cost: settled.cost },
 			} as unknown as typeof event.message,
 		};
 	});

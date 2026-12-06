@@ -39,7 +39,7 @@ import {
 const NEMOTRON = { slug: "nemotron-3-5-super", display_name: "Nemotron 3.5 Super" };
 
 /** A model's levels as providers.dev's listing gives them. */
-const listed = (levels: string[]) => ({ ...UNKNOWN_VALUES, reasoning_levels: levels });
+const listed = (levels: string[]) => ({ ...UNKNOWN_VALUES, effort_levels: levels });
 
 function nemotron(baseUrl = "http://127.0.0.1:1"): Model<Api> {
 	const mapped = toPiModel(NEMOTRON, listed(["medium", "high"]));

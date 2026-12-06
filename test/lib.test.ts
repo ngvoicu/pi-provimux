@@ -26,7 +26,7 @@ import {
 	UNKNOWN_WINDOW,
 	ZERO_COST,
 } from "../extensions/lib.ts";
-import type { RegisteredValues } from "../extensions/registered.ts";
+import type { RouteEstimate } from "../extensions/readings/index.ts";
 
 const tempDirs: string[] = [];
 
@@ -45,8 +45,8 @@ function tempAgentDir(): string {
 	return dir;
 }
 
-/** providers.dev's values for a model, as registered.ts gives them; unknown where not given. */
-const values = (given: Partial<RegisteredValues>): RegisteredValues => ({ ...UNKNOWN_VALUES, ...given });
+/** providers.dev v2 route estimate; unknown where not given. */
+const values = (given: Partial<RouteEstimate>): RouteEstimate => ({ ...UNKNOWN_VALUES, ...given });
 
 describe("firstNonEmpty", () => {
 	it("returns the first non-empty trimmed string", () => {
@@ -151,10 +151,10 @@ describe("model mapping helpers", () => {
 			},
 			values({
 				entries: ["openai/gpt-5"],
-				price: { input: 1.25, output: 10, cache_read: 0.125, cache_write: null },
-				window: 272000,
+				price: [1.25, 10, 0.125, null],
+				input_window: 272000,
 				max_output: 128000,
-				reasoning_levels: ["none", "high"],
+				effort_levels: ["none", "high"],
 				input_kinds: ["text", "image"],
 			}),
 		);
@@ -187,7 +187,7 @@ describe("model mapping helpers", () => {
 
 	it("compat.supportsMidConvoEffort is providers.dev's effort_updates; unknown: Pi's own (no switch); the gateway's flag is not read", () => {
 		const levels = (effort_updates: boolean | null) =>
-			values({ reasoning_levels: ["high"], effort_updates, max_output: 128_000 });
+			values({ effort_levels: ["high"], effort_updates, max_output: 128_000 });
 		expect(toPiModel({ slug: "gpt-6-sol" }, levels(true))?.compat).toEqual({ supportsMidConvoEffort: true });
 		expect(toPiModel({ slug: "gpt-6-sol" }, levels(false))?.compat).toEqual({ supportsMidConvoEffort: false });
 		expect(
@@ -201,11 +201,10 @@ describe("model mapping helpers", () => {
 
 	it("the default effort is providers.dev's, on a model with levels; unknown: left out", () => {
 		expect(
-			toPiModel({ slug: "m" }, values({ reasoning_levels: ["low", "high"], default_effort: "high" }))
-				?.reasoningDefault,
+			toPiModel({ slug: "m" }, values({ effort_levels: ["low", "high"], effort_default: "high" }))?.reasoningDefault,
 		).toBe("high");
-		expect(toPiModel({ slug: "m" }, values({ reasoning_levels: ["low"] }))).not.toHaveProperty("reasoningDefault");
-		expect(toPiModel({ slug: "m" }, values({ default_effort: "high" }))).not.toHaveProperty("reasoningDefault");
+		expect(toPiModel({ slug: "m" }, values({ effort_levels: ["low"] }))).not.toHaveProperty("reasoningDefault");
+		expect(toPiModel({ slug: "m" }, values({ effort_default: "high" }))).not.toHaveProperty("reasoningDefault");
 	});
 
 	it("skips hide visibility and missing ids", () => {
