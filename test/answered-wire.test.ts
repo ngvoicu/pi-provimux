@@ -5,10 +5,11 @@
  * Verifies:
  * - `X-Provimux-Protocol: 3` is sent ONLY when protocol 3 is negotiated.
  * - Correlated `event: provimux.answered_attempt` (SSE) and `{"type":"provimux.answered_attempt","data":...}` (WS)
- *   are stripped cleanly before Pi's parser sees native frames, and emit post-completion `ENTRY_EVENT` + `ANSWERED_EVENT`
- *   ONLY AFTER the turn cleanly completes (`answerEnded === true`).
- * - Unattributed turns on a protocol-3 gateway emit `ANSWERED_EVENT` with `upstreams: []`.
- * - Plain non-protocol-3 gateways never send `X-Provimux-Protocol: 3` and emit nothing.
+ *   are stripped cleanly before Pi's parser sees native frames, and emit post-completion `provimux:bridge:v3`
+ *   outcomes ONLY AFTER the turn cleanly completes (`answerEnded === true`).
+ * - Unattributed turns emit `unattributed_ordinary` (`reason: "no_receipt"` on p3, `"protocol_unnegotiated"` on plain).
+ * - Plain non-protocol-3 gateways never send `X-Provimux-Protocol: 3`.
+ * - External router-model extensions consume the exact same typed `provimux:bridge:v3` contract.
  */
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo, Socket } from "node:net";
@@ -17,17 +18,12 @@ import { stream as anthropicStream } from "@earendil-works/pi-ai/api/anthropic-m
 import { normalizeContext } from "@earendil-works/pi-ai/utils/transcript";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { type ConfirmedTurnOutcomeEvent, ProvimuxBridgeHost } from "../extensions/bridge.ts";
 import { loadProvimuxCodexStreams, PROVIMUX_CODEX_API, type ProvimuxCodexStreams } from "../extensions/codex-stream.ts";
 import { emptyGatewaySources, GatewayState } from "../extensions/gateway.ts";
 import { type TurnOutcomeEvent, wrapStreamWithProtocol3 } from "../extensions/protocol3-transport.ts";
-import type { Ref } from "../extensions/readings/types.ts";
-import {
-	ANSWERED_EVENT,
-	ENTRY_EVENT,
-	REQUEST_EVENT,
-	routesOfSources,
-	UpstreamsAnnouncer,
-} from "../extensions/upstreams.ts";
+import { createReadingsCatalog, ReadingsClient, type Ref } from "../extensions/readings/index.ts";
+import { CacheLifetimes } from "../extensions/warm-guard.ts";
 import { answeredAttempt, marker, sseAnsweredFrame, wsAnsweredFrame } from "./provimux-fixture.ts";
 import { acceptWebSocket } from "./websocket-fixture.ts";
 
@@ -197,19 +193,9 @@ afterAll(async () => {
 	await new Promise((resolve) => server.close(resolve));
 });
 
-async function setupAnnouncer(protocol3: boolean) {
-	const listeners = new Map<string, (data: unknown) => void>();
-	const said: Array<{ channel: string; data: unknown; answerEnded: boolean }> = [];
-	const pi = {
-		on: () => {},
-		events: {
-			emit: (channel: string, data: unknown) => said.push({ channel, data, answerEnded }),
-			on: (channel: string, handler: (data: unknown) => void) => {
-				listeners.set(channel, handler);
-				return () => {};
-			},
-		},
-	} as unknown as ExtensionAPI;
+async function setupBridge(protocol3: boolean) {
+	const said: Array<{ event: ConfirmedTurnOutcomeEvent; answerEnded: boolean }> = [];
+	const pi = { on: () => {} } as unknown as ExtensionAPI;
 	const gateway = new GatewayState(
 		protocol3
 			? {
@@ -227,19 +213,19 @@ async function setupAnnouncer(protocol3: boolean) {
 				}
 			: emptyGatewaySources("not_protocol_3"),
 	);
-	const upstreams = new UpstreamsAnnouncer(
+	const host = new ProvimuxBridgeHost({
 		pi,
-		"provimux",
-		() => ({ baseUrlInput: baseUrl, apiKey: "k" }),
-		async () => routesOfSources(gateway.sources()),
+		agentDir: "/tmp/answered-wire-test",
 		gateway,
-	);
-	upstreams.register();
-	listeners.get(REQUEST_EVENT)!({});
-	await upstreams.refresh();
-	said.length = 0;
-	const onOutcome = (ev: TurnOutcomeEvent) => upstreams.onTurnOutcome(ev);
-	return { said, gateway, onOutcome };
+		readingsClient: new ReadingsClient({ offline: () => true }),
+		lifetimes: new CacheLifetimes({ rows: () => undefined, catalog: () => createReadingsCatalog(null, []) }),
+		hasStartRecord: () => true,
+		isSessionStartSettled: () => true,
+		getConnection: () => ({ baseUrlInput: baseUrl, apiKey: "k" }),
+		getModelById: () => undefined,
+	});
+	host.bridge.onConfirmedTurnOutcome((event) => said.push({ event, answerEnded }));
+	return { said, gateway, onOutcome: (ev: TurnOutcomeEvent) => host.onTurnOutcome(ev) };
 }
 
 const context: Context = { messages: [{ role: "user", content: "hello", timestamp: 0 }] };
@@ -266,25 +252,12 @@ async function run(events: AsyncIterable<AssistantMessageEvent>) {
 	return types;
 }
 
-const named = (modelId: string, entry: Ref, account: string, api: string) => {
-	const [provider, ...rest] = entry.split("/");
-	return {
-		entry: {
-			channel: ENTRY_EVENT,
-			data: { provider: "provimux", model: modelId, entry, account, billing_mode: null, api },
-			answerEnded: true,
-		},
-		answer: {
-			channel: ANSWERED_EVENT,
-			data: {
-				provider: "provimux",
-				model: modelId,
-				upstreams: [{ provider, model: rest.join("/"), subscription: true, entry }],
-			},
-			answerEnded: true,
-		},
-	};
-};
+const named = (modelId: string, entry: Ref, account: string, api: string) => ({
+	modelId,
+	entry,
+	account,
+	api,
+});
 const claudeLogin = named("claude-opus-5-5", CLAUDE_ENTRY, CLAUDE_ACCT, "messages");
 const codexLogin = named("gpt-6.1-sol", CODEX_ENTRY, CODEX_ACCT, "responses");
 
@@ -345,10 +318,9 @@ describe("Protocol 3 receipts over real wire transports", () => {
 	];
 
 	for (const transport of transports) {
-		const unnamed = { ...transport.expected.answer, data: { ...transport.expected.answer.data, upstreams: [] } };
 		it(`${transport.name}: strips sideband receipt, commits post-completion, handles unattributed & non-p3 cleanly`, async () => {
-			const provimux = await setupAnnouncer(true);
-			const plain = await setupAnnouncer(false);
+			const provimux = await setupBridge(true);
+			const plain = await setupBridge(false);
 			const told: unknown[][] = [];
 			served.length = 0;
 			for (const [each, runner] of [
@@ -360,13 +332,41 @@ describe("Protocol 3 receipts over real wire transports", () => {
 				naming = each;
 				const ends = await run(transport.send(() => runner.gateway.isProtocol3(), runner.onOutcome));
 				expect(ends.at(-1)).toBe("done");
-				told.push(runner.said.splice(0));
+				told.push(
+					runner.said.splice(0).map(({ event, answerEnded: ended }) =>
+						event.kind === "attributed"
+							? {
+									kind: event.kind,
+									modelId: event.modelId,
+									entry: event.receipt.entry,
+									account: event.receipt.account,
+									api: event.receipt.api,
+									answerEnded: ended,
+								}
+							: { kind: event.kind, modelId: event.modelId, reason: event.reason, answerEnded: ended },
+					),
+				);
 			}
+			const attributed = { kind: "attributed", ...transport.expected, answerEnded: true };
 			expect(told).toEqual([
-				[transport.expected.entry, transport.expected.answer],
-				[unnamed],
-				[transport.expected.entry, transport.expected.answer],
-				[],
+				[attributed],
+				[
+					{
+						kind: "unattributed_ordinary",
+						modelId: transport.expected.modelId,
+						reason: "no_receipt",
+						answerEnded: true,
+					},
+				],
+				[attributed],
+				[
+					{
+						kind: "unattributed_ordinary",
+						modelId: transport.expected.modelId,
+						reason: "protocol_unnegotiated",
+						answerEnded: true,
+					},
+				],
 			]);
 			expect(served).toEqual([
 				{ way: transport.way, protocol3Header: true },

@@ -2,6 +2,7 @@
 import { PROVIMUX_PROTOCOL_HEADER, PROVIMUX_PROTOCOL_VERSION, parseLiveAnsweredAttempt } from "./gateway.ts";
 import type { AnsweredAttempt } from "./readings/types.ts";
 import { isObj, structuralKey } from "./readings/validate.ts";
+import { getRuntime } from "./runtime.ts";
 
 type Rec = Record<string, unknown>;
 type StrMap = Record<string, string>;
@@ -72,15 +73,13 @@ export type StreamTransportConfig = {
 	readonly isProtocol3: () => boolean;
 	readonly getApiKey?: () => string | undefined;
 	readonly keeperFetches?: WeakMap<typeof fetch, KeeperFetchMode>;
+	readonly getKeeperFetchMode?: (fn: typeof fetch) => KeeperFetchMode | undefined;
 	readonly isCodex?: boolean;
 	readonly onDispatch?: (h: SentAttemptHandle) => void;
 	readonly onOutcome?: (e: TurnOutcomeEvent) => void;
 	readonly now?: () => number;
 };
 
-const CONFIRMED_SYM = Symbol("pi-provimux.confirmed-attempt");
-const SENT_SYM = Symbol("pi-provimux.sent-attempt");
-const BINDING_SYM = Symbol("pi-provimux.model-transport-binding");
 const NOT_RECEIPT = Symbol("not-receipt");
 const P3_VAL = String(PROVIMUX_PROTOCOL_VERSION);
 const socketSeenIds = new WeakMap<object, Set<string>>();
@@ -251,11 +250,11 @@ export class AttemptTracker {
 
 const symGet = <T>(m: unknown, sym: symbol): T | undefined =>
 	isObj(m) && isObj((m as Record<symbol, unknown>)[sym]) ? ((m as Record<symbol, unknown>)[sym] as T) : undefined;
-export const attachConfirmedAttempt = (m: Rec, a: ConfirmedAttempt) => Object.assign(m, { [CONFIRMED_SYM]: a });
-export const confirmedAttemptOf = (m: unknown): ConfirmedAttempt | undefined => symGet(m, CONFIRMED_SYM);
-export const sentAttemptOf = (m: unknown): SentAttemptHandle | undefined => symGet(m, SENT_SYM);
-export const withModelTransportBinding = <M>(m: M, b: StreamTransportConfig): M => ({ ...m, [BINDING_SYM]: b });
-export const modelTransportBindingOf = (m: unknown): StreamTransportConfig | undefined => symGet(m, BINDING_SYM);
+export const attachConfirmedAttempt = (m: Rec, a: ConfirmedAttempt) =>
+	Object.assign(m, { [getRuntime().confirmedAttemptKey]: a });
+export const confirmedAttemptOf = (m: unknown): ConfirmedAttempt | undefined =>
+	symGet(m, getRuntime().confirmedAttemptKey);
+export const sentAttemptOf = (m: unknown): SentAttemptHandle | undefined => symGet(m, getRuntime().sentAttemptKey);
 
 const sseFrameEnd = (b: Uint8Array): number => {
 	for (let i = 0; i < b.length; i++) {
@@ -367,11 +366,14 @@ export function wrapStreamWithProtocol3<M extends TransportModelLike, C, O exten
 	return (model, context, options) => {
 		const raw = (options ?? {}) as Rec;
 		const callerFetch = typeof raw.fetch === "function" ? (raw.fetch as typeof fetch) : undefined;
-		const keeperMode = callerFetch ? cfg.keeperFetches?.get(callerFetch) : undefined;
+		const keeperMode = callerFetch
+			? (cfg.getKeeperFetchMode?.(callerFetch) ?? cfg.keeperFetches?.get(callerFetch))
+			: undefined;
 		const startupKey = cfg.getApiKey?.();
+		const hasAuth = isObj(raw.headers) && Boolean(hdr(raw.headers as StrMap, "authorization"));
 		if (keeperMode === "guarded_messages" || isGuardedKeeperModel(model)) {
 			const pass =
-				startupKey !== undefined && raw.apiKey === undefined
+				startupKey !== undefined && raw.apiKey === undefined && !hasAuth
 					? ({ ...raw, apiKey: startupKey } as unknown as O)
 					: options;
 			return streamFn(model, context, pass);
@@ -436,7 +438,7 @@ export function wrapStreamWithProtocol3<M extends TransportModelLike, C, O exten
 			else
 				Promise.resolve(resFn.call(result)).then((msg) => {
 					if (!isObj(msg)) return fail();
-					Object.assign(msg, { [SENT_SYM]: handle });
+					Object.assign(msg, { [getRuntime().sentAttemptKey]: handle });
 					resolveDone(tracker.finalize({ ok: true, message: msg }));
 				}, fail);
 			return result;

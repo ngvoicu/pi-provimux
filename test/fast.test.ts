@@ -16,7 +16,7 @@ import {
 } from "../extensions/codex-stream.ts";
 import { FastModeController } from "../extensions/fast.ts";
 import { FastFooterController, formatFastModelStatus, showUnknownWindow } from "../extensions/fast-footer.ts";
-import { loadMappedModels } from "../extensions/lib.ts";
+import { loadMappedModels } from "../extensions/model-map.ts";
 import { PauseController } from "../extensions/pause.ts";
 import { exampleDataset, providersDevAnswer, withEntry, withServiceTiers } from "./providers-dev-fixture.ts";
 import { hasProtocol3Header, served } from "./provimux-fixture.ts";

@@ -1,7 +1,7 @@
 // What providers.dev does not publish of a model's effort, as /provimux-refresh's report says it: one line per model,
 // what is unknown and what Pi does instead; nothing where both are published.
 import { describe, expect, it } from "vitest";
-import { effortGapLine, effortGapsReport } from "../extensions/effort-notes.ts";
+import { effortGapLine, effortGapsReport } from "../extensions/commands.ts";
 
 describe("the effort lines of /provimux-refresh's report", () => {
 	it("both unknown, the switch alone, the default alone", () => {

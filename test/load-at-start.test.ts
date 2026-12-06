@@ -5,22 +5,16 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { PROVIMUX_BRIDGE_CHANNEL, type ProvimuxBridgeV3 } from "../extensions/bridge.ts";
+import { CONFIG_FILE_NAME, MODEL_FORMATS, resolveEndpoints, VALUES_SOURCE } from "../extensions/config.ts";
 import { type GatewayAccount, type GatewaySources, GatewayState } from "../extensions/gateway.ts";
 import providerExtension from "../extensions/index.ts";
-import {
-	CONFIG_FILE_NAME,
-	loadModelsCache,
-	MODEL_FORMATS,
-	type PiProviderModel,
-	resolveEndpoints,
-	saveModelsCache,
-	VALUES_SOURCE,
-} from "../extensions/lib.ts";
+import type { PiProviderModel } from "../extensions/model-map.ts";
+import { loadModelsCache, saveModelsCache } from "../extensions/models-cache.ts";
 import type { ConfirmedAttempt } from "../extensions/protocol3-transport.ts";
 import { ReadingsClient, type Ref } from "../extensions/readings/index.ts";
 import { settleConfirmedAttempt } from "../extensions/settle.ts";
 import { changeLines, hasChanges, listChanges, startRecord } from "../extensions/start.ts";
-import { REQUEST_EVENT, UPSTREAMS_EVENT } from "../extensions/upstreams.ts";
 import { exampleDataset, providersDevAnswer, withEntry, withServiceTiers } from "./providers-dev-fixture.ts";
 import { answeredAttempt, hasProtocol3Header, marker, provimuxList } from "./provimux-fixture.ts";
 
@@ -170,7 +164,15 @@ describe("one Pi process: the extension called again (a new session, /reload) re
 	function piMock() {
 		const listeners = new Map<string, Array<(data: unknown) => void>>();
 		const handlers = new Map<string, Array<(...args: any[]) => unknown>>();
-		const told: unknown[] = [];
+		const told: Array<Record<string, unknown>> = [];
+		let bridge: ProvimuxBridgeV3 | undefined;
+		const snapshotRoutes = () => {
+			if (!bridge) return;
+			told.push({
+				provider: bridge.providerId,
+				models: Object.fromEntries(bridge.getAllModelRoutes()),
+			});
+		};
 		const pi = {
 			registerCommand: vi.fn(),
 			unregisterProvider: vi.fn(),
@@ -180,23 +182,42 @@ describe("one Pi process: the extension called again (a new session, /reload) re
 			}),
 			events: {
 				emit: (channel: string, data: unknown) => {
-					if (channel === UPSTREAMS_EVENT) told.push(data);
 					for (const listener of listeners.get(channel) ?? []) listener(data);
 				},
 				on: (channel: string, listener: (data: unknown) => void) => {
 					listeners.set(channel, [...(listeners.get(channel) ?? []), listener]);
-					return () => {};
+					return () => {
+						listeners.set(
+							channel,
+							(listeners.get(channel) ?? []).filter((f) => f !== listener),
+						);
+					};
 				},
 			},
 		} as unknown as ExtensionAPI;
 		const registered = () =>
 			(pi.registerProvider as ReturnType<typeof vi.fn>).mock.calls
 				.map(([, config]) => (config as { models?: PiProviderModel[] }).models)
-				.filter((models): models is PiProviderModel[] => !!models && models.length > 0);
+				.filter((models): models is PiProviderModel[] => !!models && models.length > 0)
+				.map((models) => models.map((m) => Object.fromEntries(Object.entries(m))));
 		const emit = async (event: string, ...args: unknown[]) => {
 			for (const handler of handlers.get(event) ?? []) await handler(...args);
 		};
-		return { pi, registered, told, emit, ask: () => pi.events.emit(REQUEST_EVENT, {}) };
+		const ask = () => {
+			if (!bridge) {
+				pi.events.emit(PROVIMUX_BRIDGE_CHANNEL, {
+					kind: "discover",
+					version: 3,
+					agentDir,
+					reply: (b: ProvimuxBridgeV3) => {
+						bridge = b;
+						b.onStartupUpdate(snapshotRoutes);
+					},
+				});
+			}
+			snapshotRoutes();
+		};
+		return { pi, registered, told, emit, ask };
 	}
 
 	function serve(catalog: () => string[]) {
@@ -478,11 +499,13 @@ describe("one Pi process: the extension called again (a new session, /reload) re
 		const reads = serve(() => ["first"]);
 		const start = piMock();
 		await providerExtension(start.pi);
+		await start.emit("session_start", { reason: "startup" }, { ui: { notify: vi.fn() } });
 		start.ask();
 		await vi.waitFor(() => expect(start.told).toHaveLength(1));
 		const sent = reads.length;
 		const again = piMock();
 		await providerExtension(again.pi);
+		await again.emit("session_start", { reason: "startup" }, { ui: { notify: vi.fn() } });
 		again.ask();
 		await vi.waitFor(() => expect(again.told).toEqual(start.told));
 		expect(reads.length).toBe(sent);

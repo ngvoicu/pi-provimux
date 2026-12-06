@@ -3,19 +3,17 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { getSupportedThinkingLevels } from "@earendil-works/pi-ai";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { ANTHROPIC_MESSAGES_API, claudeMessagesMode, resolveClaudeMessagesDefault } from "../extensions/config.ts";
+import { fetchGatewaySources as fetchModelSources } from "../extensions/gateway.ts";
 import {
-	ANTHROPIC_MESSAGES_API,
 	buildClaudeFormatCatalog,
 	type CodexClientModel,
 	claudeFormatFor,
-	claudeMessagesMode,
-	fetchModelSources,
 	loadBuiltinClaudeFormatCatalog,
 	loadMappedModels,
-	resolveClaudeMessagesDefault,
 	toPiModel,
 	UNKNOWN_VALUES,
-} from "../extensions/lib.ts";
+} from "../extensions/model-map.ts";
 import type { RouteEstimate } from "../extensions/readings/index.ts";
 import { exampleDataset, providersDevAnswer, readingOf, withEntry } from "./providers-dev-fixture.ts";
 import { hasProtocol3Header, served } from "./provimux-fixture.ts";

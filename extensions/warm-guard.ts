@@ -1,10 +1,4 @@
-/**
- * The declaration that follows each answer, and the guard on Pi's cache warmer.
- *
- * Consumes confirmed Protocol-3 `ConfirmedAttempt` receipts and instance-scoped `SentAttemptHandle` dispatches
- * (both ordinary turns and Pi's `maxTokens: 1, disableContinuation: true` built-in refreshes).
- * Removes all raw SSE `message_start`/`message_delta` split scraping and global request observer sets.
- */
+/** Protocol-3 cache lifetime declaration & Pi built-in warm guard (zero raw SSE scraping or global observers). */
 import { type Api, getPromptCacheTtlMs, type Model } from "@earendil-works/pi-ai";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { type GatewayAccount, likelyAccounts } from "./gateway.ts";
@@ -32,10 +26,7 @@ import { type AnsweredAttempt, isObj, type ReadingsCatalog, type Ref } from "./r
 /** What an answer reports of its cache write. */
 export type WriteReport = "hour" | "five" | "not told" | "split" | "nothing";
 
-/**
- * Determine the cache write report directly from the confirmed Protocol-3 receipt (`write_tokens` / `block_ttls`)
- * and confirmed usage counts (zero raw SSE event scraping).
- */
+/** Derive the cache write report from confirmed Protocol-3 receipt (`write_tokens`/`block_ttls`) and usage. */
 export function writeReportFromAttempt(
 	receipt: AnsweredAttempt | null | undefined,
 	usage: { cacheWrite: number; cacheWrite1h?: number },
@@ -65,9 +56,7 @@ export function writeReportFromAttempt(
 	return hour >= written ? "hour" : "split";
 }
 
-/**
- * providers.dev's lifetimes on the answering account's entry: for the request as sent, and for `"1h"` and `"5m"`.
- */
+/** Answering account lifetimes on the answering entry: as sent, `"1h"`, and `"5m"`. */
 export interface AnswerRow {
 	asked: number | null;
 	hour: number | null;
@@ -76,10 +65,7 @@ export interface AnswerRow {
 
 const UNKNOWN_ROW: AnswerRow = { asked: null, hour: null, five: null };
 
-/**
- * The answering account's lifetimes for one tier. Unknown when the account is absent, `adds === null`,
- * or on a format that declares nothing (Codex).
- */
+/** Answering account lifetimes for one tier; unknown on missing row, `adds: null`, or Codex format. */
 export function answerRow(
 	catalog: ReadingsCatalog,
 	accounts: readonly GatewayAccount[] | null,
@@ -197,9 +183,7 @@ export interface CacheLifetimesOptions {
 	now?: () => number;
 }
 
-/**
- * Tracks confirmed turns & built-in refreshes for cache lifetime declaration and warming guards.
- */
+/** Tracks confirmed turns & built-in refreshes for cache lifetime declaration and warming guards. */
 export class CacheLifetimes {
 	private answers = new Map<string, Answer>();
 	private recent = new Map<string, Array<string | undefined>>();
@@ -207,8 +191,13 @@ export class CacheLifetimes {
 	private readFor = new Set<string>();
 	private sent = new WeakMap<SentAttemptHandle, { scheduledMs: number | undefined; tier: Tier | undefined }>();
 	private run: Run = { answering: false, spoiled: false, inFlight: 0 };
+	private keeperActive = false;
 
 	constructor(private readonly options: CacheLifetimesOptions) {}
+
+	setKeeperActive(active: boolean): void {
+		this.keeperActive = active;
+	}
 
 	private at(): string {
 		return new Date(this.options.now?.() ?? Date.now()).toISOString();
@@ -358,6 +347,7 @@ export class CacheLifetimes {
 	}
 
 	decide(modelId: string, piAction: "warm" | "stop"): "stop" | undefined {
+		if (this.keeperActive && piAction === "warm") return "stop";
 		const run = this.run;
 		const handle = run.modelId === modelId ? run.handle : undefined;
 		const attempt = run.modelId === modelId ? run.attempt : undefined;
@@ -418,7 +408,6 @@ export function registerWarmGuard(pi: ExtensionAPI, options: WarmGuardOptions): 
 		if (!sameLifetimes(now, model.promptCache) || (now === undefined) !== (model.promptCache === undefined))
 			options.declareAgain();
 	};
-
 	let sessionId: string | undefined;
 	const release = options.subscribeDispatches((handle) => {
 		if (handle.provider !== providerId) return;
@@ -438,7 +427,6 @@ export function registerWarmGuard(pi: ExtensionAPI, options: WarmGuardOptions): 
 		lifetimes.sessionStarted();
 	});
 	pi.on("turn_start", () => lifetimes.turnStarted());
-
 	pi.on("message_end", (event) => {
 		const message = event.message as unknown;
 		if (!isObj(message) || message.role !== "assistant") return undefined;
@@ -447,11 +435,9 @@ export function registerWarmGuard(pi: ExtensionAPI, options: WarmGuardOptions): 
 		if (modelId) declareAgainWhereChanged(modelId);
 		return undefined;
 	});
-
 	pi.on("cache_warming_decision", (event, ctx) => {
-		const model = ctx.model;
-		if (model?.provider !== providerId) return undefined;
-		const decision = lifetimes.decide(model.id, event.action);
+		if (ctx.model?.provider !== providerId) return undefined;
+		const decision = lifetimes.decide(ctx.model.id, event.action);
 		return decision ? { action: decision } : undefined;
 	});
 }

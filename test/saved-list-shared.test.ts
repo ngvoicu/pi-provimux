@@ -6,17 +6,9 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import {
-	loadModelsCache,
-	type MappedModels,
-	MODEL_FORMATS,
-	MODELS_CACHE_FILE_NAME,
-	type PiProviderModel,
-	resolveEndpoints,
-	resolveMappedModels,
-	saveModelsCache,
-	VALUES_SOURCE,
-} from "../extensions/lib.ts";
+import { MODEL_FORMATS, MODELS_CACHE_FILE_NAME, resolveEndpoints, VALUES_SOURCE } from "../extensions/config.ts";
+import type { MappedModels, PiProviderModel } from "../extensions/model-map.ts";
+import { loadModelsCache, resolveMappedModels, saveModelsCache } from "../extensions/models-cache.ts";
 import { ReadingsClient, readingsCachePath } from "../extensions/readings/index.ts";
 import { exampleDataset, providersDevAnswer, readingOf, withEntry } from "./providers-dev-fixture.ts";
 import { hasProtocol3Header, marker, provimuxList } from "./provimux-fixture.ts";

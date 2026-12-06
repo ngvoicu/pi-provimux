@@ -18,7 +18,7 @@ import {
 import { resolveCliModel, resolveModelScopeWithDiagnostics } from "@earendil-works/pi-coding-agent";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { loadProvimuxCodexStreams, PROVIMUX_CODEX_API, type ProvimuxCodexStreams } from "../extensions/codex-stream.ts";
-import { toPiModel, UNKNOWN_VALUES } from "../extensions/lib.ts";
+import { toPiModel, UNKNOWN_VALUES } from "../extensions/model-map.ts";
 import {
 	clampThinkingLevel,
 	type InputGuardContext,

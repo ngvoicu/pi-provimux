@@ -3,29 +3,31 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
-	buildThinkingLevelMap,
 	CONFIG_FILE_NAME,
-	type CodexClientModel,
 	DEFAULT_BASE_URL,
 	encodeRefreshMeta,
 	firstNonEmpty,
-	inputKindsOf,
 	isModelReferencedAsDefault,
-	isUnauthorizedModelsError,
 	loadConfigFile,
 	loadConfiguredDefaultSettings,
-	ModelsHttpError,
 	parseBooleanSetting,
 	resolveEndpoints,
 	resolveFastDefault,
 	saveConfigFile,
-	supportsFastServiceTier,
-	toPiModel,
 	UNKNOWN_OUTPUT,
-	UNKNOWN_VALUES,
 	UNKNOWN_WINDOW,
 	ZERO_COST,
-} from "../extensions/lib.ts";
+} from "../extensions/config.ts";
+import {
+	buildThinkingLevelMap,
+	type CodexClientModel,
+	inputKindsOf,
+	isUnauthorizedModelsError,
+	ModelsHttpError,
+	supportsFastServiceTier,
+	toPiModel,
+	UNKNOWN_VALUES,
+} from "../extensions/model-map.ts";
 import type { RouteEstimate } from "../extensions/readings/index.ts";
 
 const tempDirs: string[] = [];

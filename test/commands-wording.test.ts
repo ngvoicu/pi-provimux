@@ -6,9 +6,9 @@ import { join } from "node:path";
 import type { Api, Model } from "@earendil-works/pi-ai";
 import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { loadConfigFile } from "../extensions/config.ts";
 import { FastModeController } from "../extensions/fast.ts";
 import { registerFastCommands, registerPauseCommands } from "../extensions/index.ts";
-import { loadConfigFile } from "../extensions/lib.ts";
 import { PauseController } from "../extensions/pause.ts";
 
 const dirs: string[] = [];

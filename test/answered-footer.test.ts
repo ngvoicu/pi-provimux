@@ -7,8 +7,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { answeredStatus, isAnswer } from "../extensions/answered-footer.ts";
+import { resolveAnsweredDefault } from "../extensions/config.ts";
 import { answerLabel, sourceLabel } from "../extensions/gateway.ts";
-import { resolveAnsweredDefault } from "../extensions/lib.ts";
 import {
 	type CodexWsAttemptHooks,
 	confirmedAttemptOf,

@@ -9,15 +9,8 @@ import { streamSimple as anthropicStreamSimple } from "@earendil-works/pi-ai/api
 import { streamSimple as responsesStreamSimple } from "@earendil-works/pi-ai/api/openai-responses";
 import { describe, expect, it } from "vitest";
 import { loadProvimuxCodexStreams, PROVIMUX_CODEX_API } from "../extensions/codex-stream.ts";
-import {
-	ANTHROPIC_MESSAGES_API,
-	OPENAI_RESPONSES_API,
-	type PiProviderModel,
-	toPiModel,
-	UNKNOWN_OUTPUT,
-	UNKNOWN_VALUES,
-	UNKNOWN_WINDOW,
-} from "../extensions/lib.ts";
+import { ANTHROPIC_MESSAGES_API, OPENAI_RESPONSES_API, UNKNOWN_OUTPUT, UNKNOWN_WINDOW } from "../extensions/config.ts";
+import { type PiProviderModel, toPiModel, UNKNOWN_VALUES } from "../extensions/model-map.ts";
 import type { RouteEstimate } from "../extensions/readings/index.ts";
 
 const LOOPBACK = "http://127.0.0.1:9";

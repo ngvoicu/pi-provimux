@@ -2,8 +2,14 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { fetchGatewaySources, type GatewayAccount, parseGatewayAccounts, sourceLabel } from "../extensions/gateway.ts";
-import { fetchModelSources, loadMappedModels, toPiModel } from "../extensions/lib.ts";
+import {
+	fetchGatewaySources,
+	fetchGatewaySources as fetchModelSources,
+	type GatewayAccount,
+	parseGatewayAccounts,
+	sourceLabel,
+} from "../extensions/gateway.ts";
+import { loadMappedModels, toPiModel } from "../extensions/model-map.ts";
 import { hasProtocol3Header, marker, provimuxList, served } from "./provimux-fixture.ts";
 
 const login = (provider: string, priority = 0): GatewayAccount => ({

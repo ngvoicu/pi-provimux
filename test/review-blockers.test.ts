@@ -7,22 +7,18 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import providerExtension from "../extensions/index.ts";
 import {
 	CONFIG_FILE_NAME,
-	fetchCodexModels,
-	loadModelsCache,
 	MODEL_FORMATS,
 	MODELS_CACHE_FILE_NAME,
-	NotAModelListError,
-	type PiProviderModel,
 	resolveConnectionStatus,
 	resolveEndpoints,
-	resolveMappedModels,
 	saveConfigFile,
-	saveModelsCache,
 	VALUES_SOURCE,
-} from "../extensions/lib.ts";
+} from "../extensions/config.ts";
+import providerExtension from "../extensions/index.ts";
+import { fetchCodexModels, NotAModelListError, type PiProviderModel } from "../extensions/model-map.ts";
+import { loadModelsCache, resolveMappedModels, saveModelsCache } from "../extensions/models-cache.ts";
 import { ReadingsClient, readingsCachePath } from "../extensions/readings/index.ts";
 import { resetStartRecords } from "../extensions/start.ts";
 import { exampleDataset, providersDevAnswer, readingOf, withEntry, withServiceTiers } from "./providers-dev-fixture.ts";

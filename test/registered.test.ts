@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { FastModeController } from "../extensions/fast.ts";
 import type { GatewayAccount } from "../extensions/gateway.ts";
+import { CLIENT_PATH } from "../extensions/lifetimes.ts";
 import {
 	applyFastMode,
 	loadMappedModels,
@@ -14,8 +15,7 @@ import {
 	piCostOf,
 	requestLifetime,
 	tierPricePublished,
-} from "../extensions/lib.ts";
-import { CLIENT_PATH } from "../extensions/lifetimes.ts";
+} from "../extensions/model-map.ts";
 import {
 	combineRoute,
 	priceSizeThresholds,

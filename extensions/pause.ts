@@ -1,6 +1,5 @@
-/** Shared pause state for request gating and elapsed-time accounting. */
-
-import { resolvePauseDefault } from "./lib.ts";
+/** Per-instance pause state for request gating and elapsed-time accounting (zero module singletons). */
+import { resolvePauseDefault } from "./config.ts";
 
 export const PAUSE_POLL_INTERVAL_MS = 200;
 
@@ -8,22 +7,37 @@ export class PauseController {
 	private enabled = false;
 	private pauseStartedAtMs: number | undefined;
 	private pausedDurationMs = 0;
+	private readonly listeners = new Set<() => void>();
 
 	constructor(enabled = false) {
 		this.setEnabled(enabled);
 	}
 
+	/** Subscribe to `setEnabled` calls; listener faults are swallowed so display bugs never break request gating. */
+	subscribe(listener: () => void): () => void {
+		this.listeners.add(listener);
+		return () => {
+			this.listeners.delete(listener);
+		};
+	}
+
 	setEnabled(enabled: boolean, now = Date.now()): void {
-		if (enabled === this.enabled) return;
-
-		if (enabled) {
-			this.pauseStartedAtMs = now;
-		} else if (this.pauseStartedAtMs !== undefined) {
-			this.pausedDurationMs += Math.max(0, now - this.pauseStartedAtMs);
-			this.pauseStartedAtMs = undefined;
+		if (enabled !== this.enabled) {
+			if (enabled) {
+				this.pauseStartedAtMs = now;
+			} else if (this.pauseStartedAtMs !== undefined) {
+				this.pausedDurationMs += Math.max(0, now - this.pauseStartedAtMs);
+				this.pauseStartedAtMs = undefined;
+			}
+			this.enabled = enabled;
 		}
-
-		this.enabled = enabled;
+		for (const listener of [...this.listeners]) {
+			try {
+				listener();
+			} catch {
+				// Display faults never propagate out of the pause request guard.
+			}
+		}
 	}
 
 	isEnabled(): boolean {
@@ -41,21 +55,15 @@ export class PauseController {
 	}
 }
 
-export const pauseController = new PauseController();
-
 export function readPauseSetting(agentDir: string, fallback = false): boolean {
 	try {
 		return resolvePauseDefault(agentDir);
 	} catch {
-		// Keep the current in-memory state when the setting cannot be read.
 		return fallback;
 	}
 }
 
-export async function waitForPauseToEnd(
-	agentDir: string,
-	controller: PauseController = pauseController,
-): Promise<void> {
+export async function waitForPauseToEnd(agentDir: string, controller: PauseController): Promise<void> {
 	while (true) {
 		const enabled = readPauseSetting(agentDir, controller.isEnabled());
 		controller.setEnabled(enabled);

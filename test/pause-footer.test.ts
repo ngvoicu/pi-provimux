@@ -4,10 +4,10 @@ import { join } from "node:path";
 import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { ExtensionRunner } from "@earendil-works/pi-coding-agent";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { resolvePauseDefault, saveConfigFile } from "../extensions/config.ts";
 import { FastModeController } from "../extensions/fast.ts";
 import { FastFooterController } from "../extensions/fast-footer.ts";
 import { registerPauseCommands, registerPauseGuard } from "../extensions/index.ts";
-import { resolvePauseDefault, saveConfigFile } from "../extensions/lib.ts";
 import { PAUSE_POLL_INTERVAL_MS, PauseController } from "../extensions/pause.ts";
 import { PAUSE_STATUS_KEY, pauseStatusText, registerPauseFooter } from "../extensions/pause-footer.ts";
 

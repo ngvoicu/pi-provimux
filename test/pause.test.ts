@@ -3,15 +3,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { loadConfigFile, resolvePauseDefault, resolveTpsDefault, saveConfigFile } from "../extensions/config.ts";
 import { registerPauseCommands } from "../extensions/index.ts";
-import { loadConfigFile, resolvePauseDefault, resolveTpsDefault, saveConfigFile } from "../extensions/lib.ts";
-import { PAUSE_POLL_INTERVAL_MS, PauseController, pauseController, waitForPauseToEnd } from "../extensions/pause.ts";
+import { PAUSE_POLL_INTERVAL_MS, PauseController, waitForPauseToEnd } from "../extensions/pause.ts";
 import tpsExtension from "../extensions/tps.ts";
 
 const tempDirs: string[] = [];
 
 afterEach(() => {
-	pauseController.setEnabled(false);
 	vi.useRealTimers();
 	while (tempDirs.length > 0) {
 		const dir = tempDirs.pop();
@@ -108,7 +107,7 @@ describe("Elapsed timer", () => {
 	it("keeps the active request elapsed until it settles after pause", async () => {
 		vi.useFakeTimers();
 		vi.setSystemTime(0);
-		pauseController.setEnabled(false);
+		const controller = new PauseController(false);
 
 		const handlers = new Map<string, (event: unknown, ctx: ExtensionContext) => unknown>();
 		const setStatus = vi.fn();
@@ -128,10 +127,10 @@ describe("Elapsed timer", () => {
 			},
 		} as unknown as ExtensionContext;
 
-		tpsExtension(pi);
+		tpsExtension(pi, controller);
 		await handlers.get("before_agent_start")?.({}, ctx);
 		await vi.advanceTimersByTimeAsync(1000);
-		pauseController.setEnabled(true);
+		controller.setEnabled(true);
 		await vi.advanceTimersByTimeAsync(5000);
 		expect(setStatus).toHaveBeenLastCalledWith("tps", "Elapsed 6s");
 
@@ -145,7 +144,7 @@ describe("Elapsed timer", () => {
 	it("ignores late agent events after session shutdown", async () => {
 		vi.useFakeTimers();
 		vi.setSystemTime(0);
-		pauseController.setEnabled(false);
+		const controller = new PauseController(false);
 
 		const handlers = new Map<string, (event: unknown, ctx: ExtensionContext) => unknown>();
 		const setStatus = vi.fn();
@@ -168,7 +167,7 @@ describe("Elapsed timer", () => {
 			},
 		});
 
-		tpsExtension(pi);
+		tpsExtension(pi, controller);
 		await handlers.get("before_agent_start")?.({}, activeCtx);
 		await handlers.get("session_shutdown")?.({}, shutdownCtx);
 

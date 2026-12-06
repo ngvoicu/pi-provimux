@@ -28,10 +28,11 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { ANSWERED_STATUS_KEY } from "../extensions/answered-footer.ts";
+import { PROVIMUX_BRIDGE_CHANNEL, type ProvimuxBridgeV3 } from "../extensions/bridge.ts";
+import { MODELS_CACHE_FILE_NAME } from "../extensions/config.ts";
 import providerExtension from "../extensions/index.ts";
-import { MODELS_CACHE_FILE_NAME, resolveMappedModels } from "../extensions/lib.ts";
+import { resolveMappedModels } from "../extensions/models-cache.ts";
 import type { Ref } from "../extensions/readings/types.ts";
-import { ANSWERED_EVENT, ENTRY_EVENT, REQUEST_EVENT, UPSTREAMS_EVENT } from "../extensions/upstreams.ts";
 import { answeredAttempt, marker, type RowSpec, served, wsAnsweredFrame } from "./provimux-fixture.ts";
 import { acceptWebSocket } from "./websocket-fixture.ts";
 
@@ -408,7 +409,7 @@ interface Harness {
 	session: AgentSession;
 	/** The reports, as other extensions hear them. */
 	reports: unknown[];
-	/** The entries of the answers (model-upstreams:answered-entry), as other extensions hear them. */
+	/** The entries of the confirmed answers (`provimux:bridge:v3`), as other extensions hear them. */
 	entries: unknown[];
 	/** Every value the footer's "answered" status was set to, in order (undefined: cleared). */
 	statuses: Array<string | undefined>;
@@ -544,18 +545,50 @@ async function startPi(options: StartOptions = {}): Promise<Harness> {
 	settingsManager.setCacheWarmingMode(options.warm ? "streaming" : "off");
 	if (options.transport) settingsManager.setTransport(options.transport);
 	const testExtension = (pi: ExtensionAPI) => {
-		// pi-cache-keeper's part: it asks for the routes and hears what answered.
-		pi.on("session_start", () => {
-			if (ask) pi.events.emit(REQUEST_EVENT, {});
-		});
-		pi.events.on(UPSTREAMS_EVENT, () => {
+		// pi-cache-keeper's part: connects via provimux:bridge:v3 and hears post-completion turn outcomes.
+		let attachedBridge: ProvimuxBridgeV3 | undefined;
+		const attach = (bridge: ProvimuxBridgeV3) => {
+			if (attachedBridge === bridge) return;
+			attachedBridge = bridge;
 			routesTold = true;
-		});
-		pi.events.on(ANSWERED_EVENT, (report) => {
-			reports.push(report);
-		});
-		pi.events.on(ENTRY_EVENT, (said) => {
-			entries.push(said);
+			bridge.onStartupUpdate(() => {
+				routesTold = true;
+			});
+			bridge.onConfirmedTurnOutcome((event) => {
+				if (event.operation !== "ordinary") return;
+				if (event.kind === "attributed") {
+					entries.push({
+						provider: event.providerId,
+						model: event.modelId,
+						entry: event.receipt.entry,
+						account: event.receipt.account,
+						billing_mode: event.receipt.billing_mode,
+						api: event.receipt.api,
+					});
+					const entry = event.receipt.entry;
+					const slash = entry ? entry.indexOf("/") : -1;
+					const upstreams =
+						entry && slash > 0 ? [{ provider: entry.slice(0, slash), model: entry.slice(slash + 1), entry }] : [];
+					reports.push({ provider: event.providerId, model: event.modelId, upstreams });
+				} else if (event.reason !== "protocol_unnegotiated") {
+					reports.push({ provider: event.providerId, model: event.modelId, upstreams: [] });
+				}
+			});
+		};
+		if (ask) {
+			pi.events.on(PROVIMUX_BRIDGE_CHANNEL, (msg: unknown) => {
+				const rec = msg as { kind?: string; version?: number; bridge?: ProvimuxBridgeV3 } | undefined;
+				if (rec?.kind === "ready" && rec.version === 3 && rec.bridge) attach(rec.bridge);
+			});
+		}
+		pi.on("session_start", () => {
+			if (!ask || attachedBridge) return;
+			pi.events.emit(PROVIMUX_BRIDGE_CHANNEL, {
+				kind: "discover",
+				version: 3,
+				agentDir,
+				reply: attach,
+			});
 		});
 		pi.on("after_provider_response", (event) => {
 			const id = event.headers["x-fixture-request"];
@@ -735,7 +768,6 @@ describe("a Codex WebSocket replay: other extensions are told the attempt that a
 					{
 						provider: "openrouter",
 						model: "openai/gpt-5",
-						subscription: false,
 						entry: "openrouter/openai/gpt-5",
 					},
 				]),

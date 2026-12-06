@@ -4,24 +4,28 @@ import { join } from "node:path";
 import type { Api, Model } from "@earendil-works/pi-ai";
 import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import providerExtension, { RESTART_TO_USE, START_LIST_WAIT_MS } from "../extensions/index.ts";
 import {
 	CONFIG_FILE_NAME,
-	DEFAULT_MODEL_STALE_TTL_MS,
-	fetchCodexModels,
-	loadMappedModels,
-	loadModelsCache,
-	type MappedModels,
 	MODEL_FORMATS,
 	MODELS_CACHE_FILE_NAME,
 	MODELS_REQUEST_TIMEOUT_MS,
-	mergeModelsWithExistingCache,
-	type PiProviderModel,
 	resolveEndpoints,
+	VALUES_SOURCE,
+} from "../extensions/config.ts";
+import providerExtension, { RESTART_TO_USE, START_LIST_WAIT_MS } from "../extensions/index.ts";
+import {
+	fetchCodexModels,
+	loadMappedModels,
+	type MappedModels,
+	type PiProviderModel,
+} from "../extensions/model-map.ts";
+import {
+	DEFAULT_MODEL_STALE_TTL_MS,
+	loadModelsCache,
+	mergeModelsWithExistingCache,
 	resolveMappedModels,
 	saveModelsCache,
-	VALUES_SOURCE,
-} from "../extensions/lib.ts";
+} from "../extensions/models-cache.ts";
 import { exampleDataset, providersDevAnswer, readingOf, withEntry, withServiceTiers } from "./providers-dev-fixture.ts";
 import { hasProtocol3Header, served } from "./provimux-fixture.ts";
 

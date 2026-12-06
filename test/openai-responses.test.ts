@@ -2,19 +2,16 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { ANTHROPIC_MESSAGES_API, MODEL_FORMATS, OPENAI_RESPONSES_API, resolveEndpoints } from "../extensions/config.ts";
 import type { GatewayAccount } from "../extensions/gateway.ts";
 import { baseUrlFor } from "../extensions/index.ts";
 import {
-	ANTHROPIC_MESSAGES_API,
 	buildClaudeFormatCatalog,
 	loadBuiltinOpenAIFormatCatalog,
 	loadMappedModels,
-	MODEL_FORMATS,
-	OPENAI_RESPONSES_API,
 	openaiFormatFor,
-	resolveEndpoints,
 	servedByOpenAIKeysOnly,
-} from "../extensions/lib.ts";
+} from "../extensions/model-map.ts";
 import { exampleDataset, providersDevAnswer, withEntry } from "./providers-dev-fixture.ts";
 import { hasProtocol3Header, served } from "./provimux-fixture.ts";
 

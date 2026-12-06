@@ -1,27 +1,25 @@
-// The providers.dev entries Provimux names in Protocol 3 (`GET /v1/models` with `X-Provimux-Protocol: 3` and
-// post-completion `ConfirmedAttempt` receipts): read cleanly, validated at live ingress, and never guessed from
-// model names, credentials, or hosts.
+// Protocol-3 model discovery (`GET /v1/models` with `X-Provimux-Protocol: 3`), gateway account helpers,
+// and post-completion `provimux:bridge:v3` route & outcome delivery.
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+	type ConfirmedTurnOutcomeEvent,
+	PROVIMUX_BRIDGE_CHANNEL,
+	ProvimuxBridgeHost,
+	type ProvimuxBridgeV3,
+} from "../extensions/bridge.ts";
+import {
+	accountEntries,
 	fetchGatewaySources,
 	type GatewaySources,
 	GatewayState,
+	likelyAccounts,
 	namedEntriesOf,
 	parseGatewayAccounts,
 } from "../extensions/gateway.ts";
 import type { ConfirmedAttempt } from "../extensions/protocol3-transport.ts";
-import type { Ref } from "../extensions/readings/types.ts";
-import {
-	ANSWERED_EVENT,
-	accountRow,
-	ENTRY_EVENT,
-	REQUEST_EVENT,
-	routeOf,
-	routesOfSources,
-	UPSTREAMS_EVENT,
-	UpstreamsAnnouncer,
-} from "../extensions/upstreams.ts";
+import { createReadingsCatalog, ReadingsClient, type Ref } from "../extensions/readings/index.ts";
+import { CacheLifetimes } from "../extensions/warm-guard.ts";
 import { answeredAttempt, hasProtocol3Header, marker, provimuxList } from "./provimux-fixture.ts";
 
 afterEach(() => {
@@ -31,8 +29,6 @@ afterEach(() => {
 
 const OPENROUTER = "openrouter/anthropic/claude-fable-5.2" as Ref;
 const LOGIN_ENTRY = "claude-subscription/claude-fable-5-2" as Ref;
-const LOGIN = { provider: "claude-subscription", model: "claude-fable-5-2", subscription: true, entry: LOGIN_ENTRY };
-const KEY = { provider: "openrouter", model: "anthropic/claude-fable-5.2", subscription: false, entry: OPENROUTER };
 
 describe("Protocol-3 model discovery", () => {
 	it("sends X-Provimux-Protocol: 3 (zero query params) and decodes answered, expected, adds, and billing_mode", async () => {
@@ -110,6 +106,8 @@ describe("Protocol-3 model discovery", () => {
 			},
 		]);
 		expect([...namedEntriesOf(accounts)].sort()).toEqual([LOGIN_ENTRY, OPENROUTER]);
+		expect(likelyAccounts(accounts)).toEqual([accounts[0]]);
+		expect(accountEntries(accounts[1]!)).toEqual([OPENROUTER]);
 	});
 
 	it("fails closed when gateway omits gateway_protocol: 3 (even if accounts are present)", async () => {
@@ -129,100 +127,49 @@ describe("Protocol-3 model discovery", () => {
 	});
 });
 
-describe("routes", () => {
-	const route = (rawAccounts: unknown[]) =>
-		routeOf("claude-fable-5-2", {
-			owners: { "claude-fable-5-2": "anthropic" },
-			accounts: { "claude-fable-5-2": parseGatewayAccounts(rawAccounts, "claude-fable-5-2") },
-		});
-	const makeRow = (opts: {
-		provider?: string;
-		kind?: "oauth" | "apikey";
-		priority?: number;
-		host?: string | null;
-		answered?: Ref[];
-		expected?: Ref | null;
-		undisclosed?: boolean;
-	}) => ({
-		provider: opts.provider ?? "claude",
-		kind: opts.kind ?? "oauth",
-		priority: opts.priority ?? 5,
-		host: opts.host ?? null,
-		forecast: opts.undisclosed
-			? null
-			: {
-					gateway_protocol: 3,
-					account: marker(`${opts.provider ?? "claude"}/${opts.priority ?? 5}`),
-					model: "claude-fable-5-2",
-					answered: opts.answered ?? [],
-					expected: opts.expected ?? null,
-					adds: {},
-					billing_mode: null,
-				},
-	});
-
-	it("are the entries the accounts named: those tried first, then the fallbacks", () => {
-		expect(
-			route([
-				makeRow({ priority: 5, answered: [LOGIN_ENTRY] }),
-				makeRow({
-					provider: "openai-compatible-openrouter",
-					kind: "apikey",
-					priority: 0,
-					host: "openrouter.ai",
-					answered: [OPENROUTER],
-				}),
-			]),
-		).toEqual({ upstreams: [LOGIN], fallbacks: [KEY] });
-	});
-
-	it("never from a credential, a host or an owner: an unnamed or forecast: null primary makes the route unknown", () => {
-		expect(
-			route([makeRow({ answered: [] }), makeRow({ kind: "apikey", priority: 0, answered: [OPENROUTER] })]),
-		).toEqual({
-			upstreams: [],
-			fallbacks: [KEY],
-		});
-		expect(
-			route([makeRow({ undisclosed: true }), makeRow({ kind: "apikey", priority: 0, answered: [OPENROUTER] })]),
-		).toEqual({
-			upstreams: [],
-			fallbacks: [KEY],
-		});
-		expect(routeOf("claude-fable-5-2", { owners: { "claude-fable-5-2": "anthropic" }, accounts: {} })).toEqual({
-			upstreams: [],
-		});
-	});
-
-	it("uses expected when answered is empty", () => {
-		expect(route([makeRow({ answered: [], expected: LOGIN_ENTRY })])).toEqual({ upstreams: [LOGIN] });
-	});
-});
-
-describe("UpstreamsAnnouncer events", () => {
-	function setup(sources: GatewaySources) {
-		const listeners = new Map<string, (data: unknown) => void>();
-		const emitted: Array<[string, unknown]> = [];
+describe("ProvimuxBridgeHost routes and post-completion outcomes", () => {
+	function setup(sources: GatewaySources, agentDir = "/tmp/bridge-entry-test") {
+		const listeners = new Map<string, Array<(data: unknown) => void>>();
 		const pi = {
 			on: vi.fn(),
 			events: {
-				emit: (channel: string, data: unknown) => emitted.push([channel, data]),
+				emit: (channel: string, data: unknown) => {
+					for (const fn of listeners.get(channel) ?? []) fn(data);
+				},
 				on: (channel: string, handler: (data: unknown) => void) => {
-					listeners.set(channel, handler);
-					return () => {};
+					listeners.set(channel, [...(listeners.get(channel) ?? []), handler]);
+					return () => {
+						listeners.set(
+							channel,
+							(listeners.get(channel) ?? []).filter((f) => f !== handler),
+						);
+					};
 				},
 			},
 		} as unknown as ExtensionAPI;
 		const gateway = new GatewayState(sources);
-		const announcer = new UpstreamsAnnouncer(
+		const host = new ProvimuxBridgeHost({
 			pi,
-			"provimux",
-			() => ({ baseUrlInput: "x", apiKey: "k" }),
-			async () => routesOfSources(gateway.sources()),
+			agentDir,
 			gateway,
-		);
-		announcer.register();
-		return { announcer, gateway, listeners, emitted };
+			readingsClient: new ReadingsClient({ offline: () => true }),
+			lifetimes: new CacheLifetimes({ rows: () => undefined, catalog: () => createReadingsCatalog(null, []) }),
+			hasStartRecord: () => true,
+			isSessionStartSettled: () => true,
+			getConnection: () => ({ baseUrlInput: "http://127.0.0.1:19999", apiKey: "k" }),
+			getModelById: () => undefined,
+		});
+		host.register();
+		let discovered: ProvimuxBridgeV3 | undefined;
+		pi.events.emit(PROVIMUX_BRIDGE_CHANNEL, {
+			kind: "discover",
+			version: 3,
+			agentDir,
+			reply: (bridge: ProvimuxBridgeV3) => {
+				discovered = bridge;
+			},
+		});
+		return { host, bridge: discovered!, gateway };
 	}
 
 	const loginAcct = parseGatewayAccounts(
@@ -261,7 +208,7 @@ describe("UpstreamsAnnouncer events", () => {
 		"claude-fable-5-2",
 	);
 
-	it("emits UPSTREAMS_EVENT with protocol-3 account rows and post-completion ENTRY_EVENT + ANSWERED_EVENT", async () => {
+	it("exposes protocol-3 account rows and emits post-completion attributed & unattributed_ordinary outcomes", () => {
 		const sources: GatewaySources = {
 			protocol: { supported: true, version: 3 },
 			owners: new Map([["claude-fable-5-2", "anthropic"]]),
@@ -269,29 +216,16 @@ describe("UpstreamsAnnouncer events", () => {
 			read: true,
 			keeperPinSupported: true,
 		};
-		const { announcer, listeners, emitted } = setup(sources);
-		listeners.get(REQUEST_EVENT)!({});
-		await announcer.refresh();
-		expect(emitted).toEqual([
-			[
-				UPSTREAMS_EVENT,
-				{
-					provider: "provimux",
-					models: {
-						"claude-fable-5-2": {
-							upstreams: [LOGIN],
-							fallbacks: [KEY],
-							accounts: loginAcct.map(accountRow),
-						},
-					},
-				},
-			],
-		]);
+		const { host, bridge } = setup(sources);
+		expect(bridge.getModelRoute("claude-fable-5-2")?.accounts).toEqual(loginAcct);
+		expect(bridge.getAllModelRoutes().size).toBe(1);
 
-		emitted.length = 0;
+		const outcomes: ConfirmedTurnOutcomeEvent[] = [];
+		bridge.onConfirmedTurnOutcome((ev) => outcomes.push(ev));
+
 		const keyMarker = marker("key-answer");
 		const loginMarker = marker("login-answer");
-		const makeConfirmed = (entry: Ref | null, account: string, authKind: "oauth" | "apikey"): ConfirmedAttempt => ({
+		const makeConfirmed = (entry: Ref | null, account: string): ConfirmedAttempt => ({
 			version: 3,
 			providerId: "provimux",
 			modelId: "claude-fable-5-2",
@@ -301,57 +235,36 @@ describe("UpstreamsAnnouncer events", () => {
 			dispatchAt: "2026-12-06T00:00:00.000Z",
 			completedAt: "2026-12-06T00:00:01.000Z",
 			receipt: answeredAttempt({ account, entry, api: "messages" }),
-			auth: { kind: authKind, provider: "claude" },
+			auth: { kind: "oauth", provider: "claude" },
 			sentBody: undefined,
 			sentServiceTier: null,
 			usage: { input: 10, output: 5, cacheRead: 0, cacheWrite: 0 },
 			stopReason: "stop",
 		});
 
-		const kAttempt = makeConfirmed(OPENROUTER, keyMarker, "apikey");
-		announcer.onTurnOutcome({ kind: "attributed", attempt: kAttempt, receipt: kAttempt.receipt! });
-		const lAttempt = makeConfirmed(LOGIN_ENTRY, loginMarker, "oauth");
-		announcer.onTurnOutcome({ kind: "attributed", attempt: lAttempt, receipt: lAttempt.receipt! });
-		const nullAttempt = makeConfirmed(null, keyMarker, "apikey");
-		announcer.onTurnOutcome({ kind: "attributed", attempt: nullAttempt, receipt: nullAttempt.receipt! });
+		const kAttempt = makeConfirmed(OPENROUTER, keyMarker);
+		host.onTurnOutcome({ kind: "attributed", attempt: kAttempt, receipt: kAttempt.receipt! });
+		const lAttempt = makeConfirmed(LOGIN_ENTRY, loginMarker);
+		host.onTurnOutcome({ kind: "attributed", attempt: lAttempt, receipt: lAttempt.receipt! });
+		const nullAttempt = makeConfirmed(null, keyMarker);
+		host.onTurnOutcome({ kind: "attributed", attempt: nullAttempt, receipt: nullAttempt.receipt! });
 
-		expect(emitted).toEqual([
-			[
-				ENTRY_EVENT,
-				{
-					provider: "provimux",
-					model: "claude-fable-5-2",
-					entry: OPENROUTER,
-					account: keyMarker,
-					billing_mode: null,
-					api: "messages",
-				},
-			],
-			[ANSWERED_EVENT, { provider: "provimux", model: "claude-fable-5-2", upstreams: [KEY] }],
-			[
-				ENTRY_EVENT,
-				{
-					provider: "provimux",
-					model: "claude-fable-5-2",
-					entry: LOGIN_ENTRY,
-					account: loginMarker,
-					billing_mode: null,
-					api: "messages",
-				},
-			],
-			[ANSWERED_EVENT, { provider: "provimux", model: "claude-fable-5-2", upstreams: [LOGIN] }],
-			[
-				ENTRY_EVENT,
-				{
-					provider: "provimux",
-					model: "claude-fable-5-2",
-					entry: null,
-					account: keyMarker,
-					billing_mode: null,
-					api: "messages",
-				},
-			],
-			[ANSWERED_EVENT, { provider: "provimux", model: "claude-fable-5-2", upstreams: [] }],
+		expect(
+			outcomes.map((ev) =>
+				ev.kind === "attributed"
+					? {
+							kind: ev.kind,
+							modelId: ev.modelId,
+							entry: ev.receipt.entry,
+							account: ev.receipt.account,
+							api: ev.receipt.api,
+						}
+					: { kind: ev.kind, reason: ev.reason },
+			),
+		).toEqual([
+			{ kind: "attributed", modelId: "claude-fable-5-2", entry: OPENROUTER, account: keyMarker, api: "messages" },
+			{ kind: "attributed", modelId: "claude-fable-5-2", entry: LOGIN_ENTRY, account: loginMarker, api: "messages" },
+			{ kind: "attributed", modelId: "claude-fable-5-2", entry: null, account: keyMarker, api: "messages" },
 		]);
 	});
 });

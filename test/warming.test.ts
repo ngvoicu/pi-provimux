@@ -13,14 +13,8 @@ import {
 } from "@earendil-works/pi-ai";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { describe, expect, it, vi } from "vitest";
+import { ANTHROPIC_MESSAGES_API, OPENAI_RESPONSES_API } from "../extensions/config.ts";
 import { type GatewayAccount, parseGatewayAccounts } from "../extensions/gateway.ts";
-import {
-	ANTHROPIC_MESSAGES_API,
-	type CodexClientModel,
-	loadMappedModels,
-	OPENAI_RESPONSES_API,
-	toPiModel,
-} from "../extensions/lib.ts";
 import {
 	answeringAccounts,
 	type DeclaredLifetimes,
@@ -28,9 +22,10 @@ import {
 	forecastAccounts,
 	tierValue,
 } from "../extensions/lifetimes.ts";
-import type { SentAttemptHandle } from "../extensions/protocol3-transport.ts";
+import { type CodexClientModel, loadMappedModels, toPiModel } from "../extensions/model-map.ts";
+import { type SentAttemptHandle, wrapStreamWithProtocol3 } from "../extensions/protocol3-transport.ts";
 import type { ReadingsCatalog, Ref } from "../extensions/readings/index.ts";
-import { wrapNativeApiProvider } from "../extensions/upstreams.ts";
+import { attachModelBinding, type ModelBinding, registerNativeApiWrap } from "../extensions/runtime.ts";
 import {
 	answerLifetime,
 	answerRow,
@@ -475,21 +470,41 @@ function piWith(rowsOf: Record<string, GatewayAccount[]>, options: { catalog?: R
 		},
 	};
 	const api = `stand-in-${providerId}`;
-	wrapNativeApiProvider(providerId, () => implementation, api, {
+	const binding: ModelBinding = {
+		agentDir: `/tmp/warm-${providerId}`,
+		instanceId: `inst-${providerId}`,
 		providerId,
-		isProtocol3: () => true,
-		onDispatch: (h) => {
-			for (const l of dispatchListeners) l(h);
+		getConnection: () => undefined,
+		protocol3Enabled: () => true,
+		isKeeperFetch: () => undefined,
+		keeperMessagesUrl: () => undefined,
+		transport: {
+			providerId,
+			isProtocol3: () => true,
+			onDispatch: (h) => {
+				for (const l of dispatchListeners) l(h);
+			},
 		},
+	};
+	registerNativeApiWrap({
+		api,
+		getApiProvider: () => implementation,
+		instanceId: binding.instanceId,
+		agentDir: binding.agentDir,
+		binding,
+		wrapStream: (orig, b) => wrapStreamWithProtocol3(orig, b.transport),
 	});
 	const sessionId = `session-${providerId}`;
 	emit("session_start", { type: "session_start" }, { sessionManager: { getSessionId: () => sessionId } });
 	const piModel = (id = OPUS, promptCache?: DeclaredLifetimes) =>
-		({
-			...registered.get(id),
-			provider: providerId,
-			...(promptCache ? { promptCache } : {}),
-		}) as unknown as Model<Api>;
+		attachModelBinding(
+			{
+				...registered.get(id),
+				provider: providerId,
+				...(promptCache ? { promptCache } : {}),
+			},
+			binding,
+		) as unknown as Model<Api>;
 	const makeMockFetch = (modelId: string, current: Plan): typeof fetch =>
 		(async () => {
 			const five = current.five ?? 0;

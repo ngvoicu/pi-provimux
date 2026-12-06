@@ -3,19 +3,26 @@
 // price are unknown; for Claude, explicit request TTLs still take precedence over unknown `adds` per forecastClaudeBlock.
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { type GatewayAccount, parseGatewayAccounts } from "../extensions/gateway.ts";
-import { fetchModelSources } from "../extensions/lib.ts";
+import { ProvimuxBridgeHost } from "../extensions/bridge.ts";
+import {
+	fetchGatewaySources as fetchModelSources,
+	type GatewayAccount,
+	GatewayState,
+	parseGatewayAccounts,
+} from "../extensions/gateway.ts";
 import { CLIENT_PATH } from "../extensions/lifetimes.ts";
 import { attachConfirmedAttempt, type ConfirmedAttempt } from "../extensions/protocol3-transport.ts";
 import {
 	type AccountForecast,
 	combineRoute,
+	createReadingsCatalog,
 	evaluateReading,
 	forecastClaudeBlock,
+	ReadingsClient,
 	type Ref,
 } from "../extensions/readings/index.ts";
 import { answeringAdds, registerAnswerSettlement, settleConfirmedAttempt } from "../extensions/settle.ts";
-import { accountRow } from "../extensions/upstreams.ts";
+import { CacheLifetimes } from "../extensions/warm-guard.ts";
 import { catalogOf, exampleDataset } from "./providers-dev-fixture.ts";
 import { answeredAttempt, marker, provimuxList } from "./provimux-fixture.ts";
 
@@ -108,18 +115,44 @@ describe("read from the gateway's Protocol-3 list", () => {
 	});
 });
 
-describe("accountRow serialization onto model-upstreams", () => {
+describe("bridge v3 ModelRouteView account forecasts", () => {
 	const accounts = parseGatewayAccounts(LIST.data[0]!.accounts, "large");
 
-	it("preserves {}, the object, and null with addsStated: true; forecast: null yields adds: null, addsStated: false", () => {
-		expect(accounts.map((one) => ({ adds: accountRow(one).adds, addsStated: accountRow(one).addsStated }))).toEqual([
-			{ adds: {}, addsStated: true },
-			{ adds: { "cache.retention": "1h" }, addsStated: true },
-			{ adds: null, addsStated: true },
+	it("preserves {}, the object, and null adds alongside forecast: null undisclosed rows", () => {
+		const undisclosed: GatewayAccount = {
+			provider: "claude",
+			kind: "oauth",
+			priority: 5,
+			host: null,
+			forecast: null,
+		};
+		const gateway = new GatewayState({
+			protocol: { supported: true, version: 3 },
+			owners: new Map([["large", "anthropic"]]),
+			accounts: new Map([["large", [...accounts, undisclosed]]]),
+			read: true,
+			keeperPinSupported: true,
+		});
+		const host = new ProvimuxBridgeHost({
+			pi: { on: vi.fn() } as unknown as ExtensionAPI,
+			agentDir: "/tmp/adds-unknown-bridge",
+			gateway,
+			readingsClient: new ReadingsClient({ offline: () => true }),
+			lifetimes: new CacheLifetimes({ rows: () => undefined, catalog: () => createReadingsCatalog(null, []) }),
+			hasStartRecord: () => true,
+			isSessionStartSettled: () => true,
+			getConnection: () => ({ baseUrlInput: "http://127.0.0.1:19999", apiKey: "k" }),
+			getModelById: () => undefined,
+		});
+		const route = host.bridge.getModelRoute("large")!;
+		expect(
+			route.accounts.map((one) => ({ hasForecast: one.forecast !== null, adds: one.forecast?.adds ?? null })),
+		).toEqual([
+			{ hasForecast: true, adds: {} },
+			{ hasForecast: true, adds: { "cache.retention": "1h" } },
+			{ hasForecast: true, adds: null },
+			{ hasForecast: false, adds: null },
 		]);
-		const undisclosed = accountRow({ provider: "claude", kind: "oauth", priority: 5, host: null, forecast: null });
-		expect(undisclosed.adds).toBeNull();
-		expect(undisclosed.addsStated).toBe(false);
 	});
 });
 

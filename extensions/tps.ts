@@ -1,6 +1,6 @@
 import type { AssistantMessage } from "@earendil-works/pi-ai";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { pauseController } from "./pause.ts";
+import { PauseController } from "./pause.ts";
 
 const STATUS_KEY = "tps";
 const REFRESH_INTERVAL_MS = 1000;
@@ -21,7 +21,7 @@ function isPrimaryUiSession(ctx: ExtensionContext): boolean {
 	return ctx.hasUI && ctx.mode === "tui";
 }
 
-export default function (pi: ExtensionAPI) {
+export default function (pi: ExtensionAPI, pauseMode: PauseController = new PauseController()) {
 	let requestStartMs: number | null = null;
 	let pausedDurationAtStartMs = 0;
 	let pauseWasEnabledAtStart = false;
@@ -48,7 +48,7 @@ export default function (pi: ExtensionAPI) {
 		if (!pauseWasEnabledAtStart) {
 			return Math.max(0, now - requestStartMs);
 		}
-		return pauseController.getElapsedMs(requestStartMs, pausedDurationAtStartMs, now);
+		return pauseMode.getElapsedMs(requestStartMs, pausedDurationAtStartMs, now);
 	}
 
 	function getElapsedSeconds(): number {
@@ -111,8 +111,8 @@ export default function (pi: ExtensionAPI) {
 
 		const startMs = Date.now();
 		requestStartMs = startMs;
-		pauseWasEnabledAtStart = pauseController.isEnabled();
-		pausedDurationAtStartMs = pauseController.getPausedDurationMs(startMs);
+		pauseWasEnabledAtStart = pauseMode.isEnabled();
+		pausedDurationAtStartMs = pauseMode.getPausedDurationMs(startMs);
 		statusCtx = ctx;
 		input = 0;
 		output = 0;

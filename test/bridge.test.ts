@@ -1,0 +1,1152 @@
+/**
+ * Comprehensive verification of `provimux:bridge:v3`, per-SDK-instance folder isolation,
+ * shared `EventBus` scoping, cold-read shard coalescing in both extension load orders,
+ * `rebindPending` pre-`session_start` gating, `unattributed_ordinary` invalidation,
+ * `builtin_warm` isolation, `registerKeeperFetch` guarded bypass, and `runtime.compat` isolation.
+ */
+
+import {
+	existsSync,
+	mkdirSync,
+	mkdtempSync,
+	readdirSync,
+	readFileSync,
+	rmSync,
+	statSync,
+	symlinkSync,
+	writeFileSync,
+} from "node:fs";
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import type { AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { Api, Context, Model } from "@earendil-works/pi-ai";
+import {
+	streamSimple as compatStreamSimple,
+	getApiProvider,
+	unregisterApiProviders,
+} from "@earendil-works/pi-ai/compat";
+import { normalizeContext } from "@earendil-works/pi-ai/utils/transcript";
+import {
+	type AgentSession,
+	createAgentSessionFromServices,
+	createAgentSessionServices,
+	createEventBus,
+	type ExtensionAPI,
+	type ExtensionContext,
+	type ExtensionFactory,
+	SessionManager,
+} from "@earendil-works/pi-coding-agent";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+	type ConfirmedTurnOutcomeEvent,
+	PROVIMUX_BRIDGE_CHANNEL,
+	PROVIMUX_BRIDGE_VERSION,
+	ProvimuxBridgeHost,
+	type ProvimuxBridgeV3,
+} from "../extensions/bridge.ts";
+import { CONFIG_FILE_NAME, PROVIDER_ID } from "../extensions/config.ts";
+import { GatewayState } from "../extensions/gateway.ts";
+import {
+	COMPAT_SOURCE_ID,
+	createProvimuxExtension,
+	PROVIMUX_CODEX_API,
+	resetCompatCoordinator,
+} from "../extensions/index.ts";
+import {
+	type ConfirmedAttempt,
+	PROVIMUX_KEEPER_PIN_HEADER,
+	type TurnOutcomeEvent,
+	wrapStreamWithProtocol3,
+} from "../extensions/protocol3-transport.ts";
+import {
+	canonicalDir,
+	createReadingsCatalog,
+	ReadingsClient,
+	type Ref,
+	readingsCachePath,
+} from "../extensions/readings/index.ts";
+import {
+	attachModelBinding,
+	getRuntime,
+	type ModelBinding,
+	modelBindingOf,
+	registerNativeApiWrap,
+} from "../extensions/runtime.ts";
+import { processStart, resetStartRecords, startRecord } from "../extensions/start.ts";
+import { CacheLifetimes } from "../extensions/warm-guard.ts";
+import { exampleDataset, providersDevAnswer } from "./providers-dev-fixture.ts";
+import { answeredAttempt, hasProtocol3Header, marker, provimuxList, sseAnsweredFrame } from "./provimux-fixture.ts";
+
+const tempDirs: string[] = [];
+const servers: Server[] = [];
+
+function makeTempDir(prefix: string): string {
+	const dir = mkdtempSync(join(tmpdir(), prefix));
+	tempDirs.push(dir);
+	return dir;
+}
+
+async function startHttpServer(handler: (req: IncomingMessage, res: ServerResponse) => void): Promise<string> {
+	const server = createServer(handler);
+	servers.push(server);
+	await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+	return `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+}
+
+function deferred<T>() {
+	let resolve!: (value: T) => void;
+	const promise = new Promise<T>((r) => {
+		resolve = r;
+	});
+	return { promise, resolve };
+}
+
+function writeConfig(agentDir: string, baseUrl: string, apiKey: string, extra: Record<string, unknown> = {}): void {
+	mkdirSync(agentDir, { recursive: true });
+	writeFileSync(
+		join(agentDir, CONFIG_FILE_NAME),
+		JSON.stringify({ baseUrl, apiKey, apiKeyFor: baseUrl, claudeMessages: false, ...extra }),
+		"utf8",
+	);
+}
+
+/** Build a lightweight fake `pi-cache-keeper` extension speaking `provimux:bridge:v3`. */
+function createKeeperMock(options: {
+	agentDir: string;
+	instanceScope?: string;
+	onReady?: (bridge: ProvimuxBridgeV3) => void;
+	onSessionStart?: (bridge: ProvimuxBridgeV3 | undefined) => Promise<void> | void;
+	onUpdate?: (bridge: ProvimuxBridgeV3) => void;
+	onOutcome?: (event: ConfirmedTurnOutcomeEvent) => void;
+}) {
+	let bridge: ProvimuxBridgeV3 | undefined;
+	const receivedBridges: ProvimuxBridgeV3[] = [];
+	const outcomes: ConfirmedTurnOutcomeEvent[] = [];
+	let updates = 0;
+
+	const attach = (incoming: ProvimuxBridgeV3) => {
+		if (bridge === incoming) return;
+		bridge = incoming;
+		receivedBridges.push(incoming);
+		incoming.onStartupUpdate(() => {
+			updates++;
+			options.onUpdate?.(incoming);
+		});
+		incoming.onConfirmedTurnOutcome((event) => {
+			outcomes.push(event);
+			options.onOutcome?.(event);
+		});
+		options.onReady?.(incoming);
+	};
+
+	const factory: ExtensionFactory = (pi: ExtensionAPI) => {
+		pi.events.emit(PROVIMUX_BRIDGE_CHANNEL, {
+			kind: "discover",
+			version: PROVIMUX_BRIDGE_VERSION,
+			agentDir: options.agentDir,
+			...(options.instanceScope !== undefined ? { instanceScope: options.instanceScope } : {}),
+			reply: attach,
+		});
+		pi.events.on(PROVIMUX_BRIDGE_CHANNEL, (raw: unknown) => {
+			const msg = raw as
+				| { kind?: string; version?: number; agentDir?: string; instanceScope?: string; bridge?: ProvimuxBridgeV3 }
+				| undefined;
+			if (msg?.kind !== "ready" || msg.version !== PROVIMUX_BRIDGE_VERSION || !msg.bridge) return;
+			if (!msg.agentDir || canonicalDir(msg.agentDir) !== canonicalDir(options.agentDir)) return;
+			if ((msg.instanceScope ?? undefined) !== (options.instanceScope ?? undefined)) return;
+			attach(msg.bridge);
+		});
+		pi.on("session_start", async () => {
+			if (!bridge) {
+				pi.events.emit(PROVIMUX_BRIDGE_CHANNEL, {
+					kind: "discover",
+					version: PROVIMUX_BRIDGE_VERSION,
+					agentDir: options.agentDir,
+					...(options.instanceScope !== undefined ? { instanceScope: options.instanceScope } : {}),
+					reply: attach,
+				});
+			}
+			await options.onSessionStart?.(bridge);
+		});
+	};
+
+	return {
+		factory,
+		getBridge: () => bridge,
+		receivedBridges,
+		outcomes,
+		getUpdates: () => updates,
+	};
+}
+
+/** Seed a minimal mock ExtensionAPI sharing an EventBus (for deterministic load-order tests). */
+function createMockPi(eventBus = createEventBus()) {
+	const handlers = new Map<string, Array<(...args: any[]) => unknown>>();
+	const registered: Array<{ providerId: string; config: Record<string, unknown> }> = [];
+	const pi = {
+		registerCommand: vi.fn(),
+		unregisterProvider: vi.fn(),
+		registerProvider: vi.fn((providerId: string, config: Record<string, unknown>) => {
+			registered.push({ providerId, config });
+		}),
+		on: vi.fn((event: string, handler: (...args: any[]) => unknown) => {
+			handlers.set(event, [...(handlers.get(event) ?? []), handler]);
+		}),
+		events: eventBus,
+	} as unknown as ExtensionAPI;
+	return {
+		pi,
+		handlers,
+		registered,
+		async emit(event: string, ...args: unknown[]) {
+			for (const h of handlers.get(event) ?? []) await h(...args);
+		},
+	};
+}
+
+afterEach(async () => {
+	resetCompatCoordinator();
+	unregisterApiProviders(COMPAT_SOURCE_ID);
+	resetStartRecords();
+	vi.restoreAllMocks();
+	while (servers.length > 0) {
+		const s = servers.pop()!;
+		s.closeAllConnections();
+		await new Promise((resolve) => s.close(resolve));
+	}
+	while (tempDirs.length > 0) {
+		rmSync(tempDirs.pop()!, { recursive: true, force: true });
+	}
+});
+
+describe("Per-SDK-instance multi-folder isolation & fixed PI_CODING_AGENT_DIR", () => {
+	it("isolates two concurrent createAgentSessionServices folders with zero reads/writes to env-profile", async () => {
+		const root = makeTempDir("pi-provimux-sdk-iso-");
+		const cwd = join(root, "cwd");
+		const envProfile = join(root, "env-profile");
+		const dirA = join(root, "dirA");
+		const dirB = join(root, "dirB");
+		mkdirSync(cwd, { recursive: true });
+		mkdirSync(envProfile, { recursive: true });
+		mkdirSync(dirA, { recursive: true });
+		mkdirSync(dirB, { recursive: true });
+
+		// Pre-seed auth.json in both folders to confirm zero extension writes to auth.json.
+		const authBytesA = Buffer.from('{"seeded":"A"}\n', "utf8");
+		const authBytesB = Buffer.from('{"seeded":"B"}\n', "utf8");
+		writeFileSync(join(dirA, "auth.json"), authBytesA);
+		writeFileSync(join(dirB, "auth.json"), authBytesB);
+		const authStatA = statSync(join(dirA, "auth.json"));
+		const authStatB = statSync(join(dirB, "auth.json"));
+
+		const entryA = "acme/acme-small" as Ref;
+		const entryB = "openai/gpt-5" as Ref;
+		const acctA = marker("sdk-a");
+		const acctB = marker("sdk-b");
+		const data = exampleDataset();
+
+		const urlA = await startHttpServer((req, res) => {
+			if (req.headers.authorization !== "Bearer keyA") {
+				res.writeHead(401);
+				res.end();
+				return;
+			}
+			res.writeHead(200, { "content-type": "application/json" });
+			if (req.url?.includes("client_version")) {
+				res.end(JSON.stringify({ models: [{ slug: "model-a", display_name: "Model A" }] }));
+			} else {
+				res.end(
+					JSON.stringify(
+						provimuxList([
+							{
+								id: "model-a",
+								owned_by: "openai",
+								accounts: [{ provider: "codex", kind: "oauth", account: acctA, answered: [entryA] }],
+							},
+						]),
+					),
+				);
+			}
+		});
+		const urlB = await startHttpServer((req, res) => {
+			if (req.headers.authorization !== "Bearer keyB") {
+				res.writeHead(401);
+				res.end();
+				return;
+			}
+			res.writeHead(200, { "content-type": "application/json" });
+			if (req.url?.includes("client_version")) {
+				res.end(JSON.stringify({ models: [{ slug: "model-b", display_name: "Model B" }] }));
+			} else {
+				res.end(
+					JSON.stringify(
+						provimuxList([
+							{
+								id: "model-b",
+								owned_by: "openai",
+								accounts: [{ provider: "codex", kind: "oauth", account: acctB, answered: [entryB] }],
+							},
+						]),
+					),
+				);
+			}
+		});
+
+		const realFetch = globalThis.fetch;
+		vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+			const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+			const pd = providersDevAnswer(data, url, undefined, 200, init);
+			if (pd) return pd;
+			return realFetch(input, init);
+		});
+
+		writeConfig(dirA, urlA, "keyA", { pause: true });
+		writeConfig(dirB, urlB, "keyB", { pause: false });
+
+		const keeperA = createKeeperMock({ agentDir: dirA });
+		const keeperB = createKeeperMock({ agentDir: dirB });
+
+		const prevEnvDir = process.env.PI_CODING_AGENT_DIR;
+		process.env.PI_CODING_AGENT_DIR = envProfile;
+		let sessionA: AgentSession | undefined;
+		let sessionB: AgentSession | undefined;
+		try {
+			const [servicesA, servicesB] = await Promise.all([
+				createAgentSessionServices({
+					cwd,
+					agentDir: dirA,
+					resourceLoaderOptions: {
+						noExtensions: true,
+						noSkills: true,
+						noPromptTemplates: true,
+						noThemes: true,
+						extensionFactories: [
+							{ name: "pi-provimux-a", factory: createProvimuxExtension({ agentDir: dirA }) },
+							{ name: "keeper-a", factory: keeperA.factory },
+						],
+					},
+				}),
+				createAgentSessionServices({
+					cwd,
+					agentDir: dirB,
+					resourceLoaderOptions: {
+						noExtensions: true,
+						noSkills: true,
+						noPromptTemplates: true,
+						noThemes: true,
+						extensionFactories: [
+							{ name: "pi-provimux-b", factory: createProvimuxExtension({ agentDir: dirB }) },
+							{ name: "keeper-b", factory: keeperB.factory },
+						],
+					},
+				}),
+			]);
+
+			const resA = await createAgentSessionFromServices({
+				services: servicesA,
+				sessionManager: SessionManager.inMemory(cwd),
+			});
+			const resB = await createAgentSessionFromServices({
+				services: servicesB,
+				sessionManager: SessionManager.inMemory(cwd),
+			});
+			sessionA = resA.session;
+			sessionB = resB.session;
+			await resA.session.bindExtensions({});
+			await resB.session.bindExtensions({});
+
+			// 1. Zero reads/writes to fixed process.env.PI_CODING_AGENT_DIR (env-profile).
+			expect(readdirSync(envProfile)).toEqual([]);
+			expect(startRecord(envProfile)).toBeUndefined();
+
+			// 2. Distinct ProcessStart records, configs, models, PauseControllers, and ReadingsCatalogs.
+			const recA = startRecord(dirA)!;
+			const recB = startRecord(dirB)!;
+			expect(recA).toBeDefined();
+			expect(recB).toBeDefined();
+			expect(recA).not.toBe(recB);
+			expect([...recA.modelsById.keys()]).toEqual(["model-a"]);
+			expect([...recB.modelsById.keys()]).toEqual(["model-b"]);
+			expect(recA.readingsClient).not.toBe(recB.readingsClient);
+			expect(existsSync(readingsCachePath(dirA))).toBe(true);
+			expect(existsSync(readingsCachePath(dirB))).toBe(true);
+
+			const startA = processStart(dirA, () => {});
+			const startB = processStart(dirB, () => {});
+			expect(startA.pauseController).not.toBe(startB.pauseController);
+			expect(startA.pauseController.isEnabled()).toBe(true);
+			expect(startB.pauseController.isEnabled()).toBe(false);
+			startA.pauseController.setEnabled(false);
+			expect(startB.pauseController.isEnabled()).toBe(false);
+			startB.pauseController.setEnabled(true);
+			expect(startA.pauseController.isEnabled()).toBe(false);
+
+			// 3. Distinct bridges, auth headers, and routes.
+			const bA = keeperA.getBridge()!;
+			const bB = keeperB.getBridge()!;
+			expect(bA).toBeDefined();
+			expect(bB).toBeDefined();
+			expect(bA).not.toBe(bB);
+			expect(bA.agentDir).toBe(canonicalDir(dirA));
+			expect(bB.agentDir).toBe(canonicalDir(dirB));
+			expect(bA.getCapabilities().rebindPending).toBe(false);
+			expect(bB.getCapabilities().rebindPending).toBe(false);
+			expect(bA.getCapabilities().getAuthHeaders()).toEqual({ Authorization: "Bearer keyA" });
+			expect(bB.getCapabilities().getAuthHeaders()).toEqual({ Authorization: "Bearer keyB" });
+			expect(bA.getModelRoute("model-a")?.accounts[0]?.forecast?.account).toBe(acctA);
+			expect(bA.getModelRoute("model-b")).toBeUndefined();
+			expect(bB.getModelRoute("model-b")?.accounts[0]?.forecast?.account).toBe(acctB);
+			expect(bB.getModelRoute("model-a")).toBeUndefined();
+
+			// 4. Distinct modelBindingKey on registered models & no LIFO compat fallback when 2 instances exist.
+			const piModelA = resA.session.modelRuntime.getModel(PROVIDER_ID, "model-a");
+			const piModelB = resB.session.modelRuntime.getModel(PROVIDER_ID, "model-b");
+			expect(modelBindingOf(piModelA)?.agentDir).toBe(canonicalDir(dirA));
+			expect(modelBindingOf(piModelB)?.agentDir).toBe(canonicalDir(dirB));
+			expect(modelBindingOf(piModelA)?.instanceId).not.toBe(modelBindingOf(piModelB)?.instanceId);
+			expect(() =>
+				compatStreamSimple(
+					{
+						id: "unbound",
+						provider: PROVIDER_ID,
+						api: PROVIMUX_CODEX_API as Api,
+						baseUrl: urlA,
+						cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+					} as Model<Api>,
+					{ messages: [] },
+				),
+			).toThrow(/No active provider streamSimple handler/);
+
+			// 5. Seeded auth.json bytes, size, inode, and mtimeMs unchanged.
+			expect(readFileSync(join(dirA, "auth.json"))).toEqual(authBytesA);
+			expect(readFileSync(join(dirB, "auth.json"))).toEqual(authBytesB);
+			expect(statSync(join(dirA, "auth.json")).ino).toBe(authStatA.ino);
+			expect(statSync(join(dirB, "auth.json")).ino).toBe(authStatB.ino);
+			expect(statSync(join(dirA, "auth.json")).mtimeMs).toBe(authStatA.mtimeMs);
+			expect(statSync(join(dirB, "auth.json")).mtimeMs).toBe(authStatB.mtimeMs);
+		} finally {
+			await sessionA?.extensionRunner?.emit({ type: "session_shutdown", reason: "quit" });
+			await sessionB?.extensionRunner?.emit({ type: "session_shutdown", reason: "quit" });
+			await sessionA?.dispose();
+			await sessionB?.dispose();
+			if (prevEnvDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
+			else process.env.PI_CODING_AGENT_DIR = prevEnvDir;
+		}
+	}, 20_000);
+
+	it("isolates two concurrent instances sharing one EventBus by (canonicalAgentDir, instanceScope)", async () => {
+		const root = makeTempDir("pi-provimux-shared-bus-");
+		const dirA = join(root, "a");
+		const dirB = join(root, "b");
+		const symlinkA = join(root, "a-link");
+		writeConfig(dirA, "http://127.0.0.1:19101", "secret-a");
+		writeConfig(dirB, "http://127.0.0.1:19102", "secret-b");
+		symlinkSync(dirA, symlinkA);
+
+		vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+			const url = String(input);
+			if (url.includes("client_version")) return Response.json({ models: [{ slug: "m", display_name: "M" }] });
+			return Response.json(provimuxList([{ id: "m", owned_by: "openai", accounts: [] }]));
+		});
+
+		const sharedBus = createEventBus();
+		const piA = createMockPi(sharedBus);
+		const piB = createMockPi(sharedBus);
+		const piAScoped = createMockPi(sharedBus);
+
+		const keeperA = createKeeperMock({ agentDir: symlinkA }); // symlink resolves to canonical dirA
+		const keeperB = createKeeperMock({ agentDir: dirB });
+		const keeperAScoped = createKeeperMock({ agentDir: dirA, instanceScope: "tenant-2" });
+		const keeperWrongScope = createKeeperMock({ agentDir: dirA, instanceScope: "tenant-unknown" });
+
+		await keeperA.factory(piA.pi);
+		await keeperB.factory(piB.pi);
+		await keeperAScoped.factory(piAScoped.pi);
+		await keeperWrongScope.factory(createMockPi(sharedBus).pi);
+
+		await createProvimuxExtension({ agentDir: dirA })(piA.pi);
+		await createProvimuxExtension({ agentDir: dirB })(piB.pi);
+		await createProvimuxExtension({ agentDir: dirA, instanceScope: "tenant-2" })(piAScoped.pi);
+
+		await piA.emit("session_start", { reason: "startup" }, { ui: { notify: vi.fn() } });
+		await piB.emit("session_start", { reason: "startup" }, { ui: { notify: vi.fn() } });
+		await piAScoped.emit("session_start", { reason: "startup" }, { ui: { notify: vi.fn() } });
+
+		expect(keeperA.receivedBridges).toHaveLength(1);
+		expect(keeperB.receivedBridges).toHaveLength(1);
+		expect(keeperAScoped.receivedBridges).toHaveLength(1);
+		expect(keeperWrongScope.receivedBridges).toHaveLength(0);
+
+		expect(keeperA.getBridge()!.getCapabilities().getAuthHeaders()).toEqual({ Authorization: "Bearer secret-a" });
+		expect(keeperB.getBridge()!.getCapabilities().getAuthHeaders()).toEqual({ Authorization: "Bearer secret-b" });
+		expect(keeperAScoped.getBridge()!.instanceScope).toBe("tenant-2");
+		expect(keeperA.getBridge()!.instanceScope).toBeUndefined();
+		expect(keeperA.getBridge()).not.toBe(keeperB.getBridge());
+		expect(keeperA.getBridge()).not.toBe(keeperAScoped.getBridge());
+
+		await piA.emit("session_shutdown", { reason: "quit" });
+		await piB.emit("session_shutdown", { reason: "quit" });
+		await piAScoped.emit("session_shutdown", { reason: "quit" });
+	});
+});
+
+describe("provimux:bridge:v3 shard coalescing in both load orders", () => {
+	it.each([
+		"provimux-first",
+		"keeper-first",
+	] as const)("%s: coalesces overlapping openai shard to 1 /meta, 1 /readings/openai, 1 atomic write; direct-only google adds 0 /meta", async (order) => {
+		const agentDir = makeTempDir(`pi-provimux-coal-${order}-`);
+		writeConfig(agentDir, "http://127.0.0.1:19201", "sk-coal");
+		const data = exampleDataset();
+		const openaiRef = `openai/${data.providers.get("openai")!.readings[0]!.model}` as Ref;
+		const counts = { meta: 0, openai: 0, google: 0 };
+		const gateMeta = deferred<void>();
+		const gateOpenai = deferred<void>();
+		let metaStarted = false;
+
+		vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+			const url = String(input);
+			if (url.endsWith("/api/v2/meta")) {
+				counts.meta++;
+				metaStarted = true;
+				await gateMeta.promise;
+				return providersDevAnswer(data, url, undefined, 200, init)!;
+			}
+			if (url.endsWith("/api/v2/readings/openai")) {
+				counts.openai++;
+				await gateOpenai.promise;
+				return providersDevAnswer(data, url, undefined, 200, init)!;
+			}
+			if (url.endsWith("/api/v2/readings/google")) {
+				counts.google++;
+				return providersDevAnswer(data, url, undefined, 200, init)!;
+			}
+			if (url.includes("client_version")) {
+				return Response.json({ models: [{ slug: "gpt-shared", display_name: "GPT Shared" }] });
+			}
+			return Response.json(
+				provimuxList([
+					{
+						id: "gpt-shared",
+						owned_by: "openai",
+						accounts: [{ provider: "codex", kind: "oauth", account: marker("coal"), answered: [openaiRef] }],
+					},
+				]),
+			);
+		});
+
+		const cacheFile = readingsCachePath(agentDir);
+		const bus = createEventBus();
+		const mock = createMockPi(bus);
+		let keeperLoadPromise: Promise<unknown> | undefined;
+		const keeper = createKeeperMock({
+			agentDir,
+			onReady: (bridge) => {
+				// Simulate cold concurrent direct-route request for overlapping `openai` shard.
+				keeperLoadPromise = bridge.ensureReadingsProviders(["openai"]);
+			},
+		});
+		const provimux = createProvimuxExtension({ agentDir });
+
+		let provimuxPromise: Promise<void>;
+		if (order === "provimux-first") {
+			provimuxPromise = Promise.resolve(provimux(mock.pi));
+			await keeper.factory(mock.pi);
+		} else {
+			await keeper.factory(mock.pi);
+			provimuxPromise = Promise.resolve(provimux(mock.pi));
+		}
+
+		await vi.waitFor(() => expect(metaStarted).toBe(true));
+		// Release /meta first while /readings/openai stays blocked to exercise activeRound coalescing too.
+		gateMeta.resolve();
+		await vi.waitFor(() => expect(counts.openai).toBe(1));
+		// Trigger a second concurrent Keeper request while /readings/openai is still in flight.
+		const extraConcurrent = keeper.getBridge()!.ensureReadingsProviders(["openai"]);
+		gateOpenai.resolve();
+		await Promise.all([provimuxPromise, keeperLoadPromise, extraConcurrent]);
+
+		const firstStat = statSync(cacheFile);
+		expect(firstStat.mode & 0o777).toBe(0o600);
+		expect(counts).toEqual({ meta: 1, openai: 1, google: 0 });
+		expect(existsSync(join(canonicalDir(agentDir), "tmp", "cache-keeper-readings-v2.json"))).toBe(false);
+
+		// Calling again on warm catalog writes nothing (inode unchanged) and fetches nothing.
+		await keeper.getBridge()!.ensureReadingsProviders(["openai"]);
+		expect(statSync(cacheFile).ino).toBe(firstStat.ino);
+		expect(counts).toEqual({ meta: 1, openai: 1, google: 0 });
+
+		// Requesting direct-only shard `google` fetches ONLY /readings/google with 0 extra /meta.
+		const cat = await keeper.getBridge()!.ensureReadingsProviders(["google"]);
+		expect(counts).toEqual({ meta: 1, openai: 1, google: 1 });
+		expect(cat.hasProvider("openai")).toBe(true);
+		expect(cat.hasProvider("google")).toBe(true);
+
+		await mock.emit("session_shutdown", { reason: "quit" });
+	});
+
+	it("writes the v2 readings cache atomically once when overlapping cold callers finish concurrently", async () => {
+		const agentDir = makeTempDir("pi-provimux-writes-");
+		const data = exampleDataset();
+		let metaCount = 0;
+		let openaiCount = 0;
+		const gateMeta = deferred<void>();
+		const gateShard = deferred<void>();
+		const client = new ReadingsClient({
+			agentDir,
+			fetch: (async (input: string | URL | Request, init?: RequestInit) => {
+				const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+				if (url.endsWith("/meta")) {
+					metaCount++;
+					await gateMeta.promise;
+				}
+				if (url.endsWith("/readings/openai")) {
+					openaiCount++;
+					await gateShard.promise;
+				}
+				return providersDevAnswer(data, url, undefined, 200, init)!;
+			}) as typeof fetch,
+		});
+
+		const p1 = client.ensureProviders(["openai"]);
+		await vi.waitFor(() => expect(metaCount).toBe(1));
+		gateMeta.resolve();
+		await vi.waitFor(() => expect(openaiCount).toBe(1));
+		// Second caller arrives AFTER /meta resolved and cleared metaFlight, while /readings/openai is still running!
+		const p2 = client.ensureProviders(["openai"]);
+		const inos: number[] = [];
+		const done1 = p1.then(() => {
+			inos.push(statSync(client.cachePath).ino);
+		});
+		const done2 = p2.then(() => {
+			inos.push(statSync(client.cachePath).ino);
+		});
+		gateShard.resolve();
+		await Promise.all([done1, done2]);
+
+		expect(metaCount).toBe(1);
+		expect(openaiCount).toBe(1);
+		expect(inos).toHaveLength(2);
+		expect(inos[0]).toBe(inos[1]); // Same inode proves single atomic rename (1 disk write)!
+	});
+});
+
+describe("rebindPending gating, unattributed_ordinary invalidation, and Keeper fetch bypass", () => {
+	it("holds rebindPending until first session_start settles so early-loaded Keeper never sees keyA answered[]", async () => {
+		const agentDir = makeTempDir("pi-provimux-rebind-");
+		writeConfig(agentDir, "http://127.0.0.1:19301", "keyA");
+		const refA = "claude-subscription/model-a" as Ref;
+		const refB = "claude-subscription/model-b" as Ref;
+		const acctA = marker("rebind-a");
+		const acctB = marker("rebind-b");
+
+		vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+			const url = String(input);
+			const headers = new Headers(init?.headers);
+			const auth = headers.get("authorization");
+			if (url.includes("client_version")) {
+				return Response.json({ models: [{ slug: "claude-model", display_name: "Claude" }] });
+			}
+			if (url.includes("/v1/models") && hasProtocol3Header(init?.headers)) {
+				const isB = auth === "Bearer keyB";
+				return Response.json(
+					provimuxList([
+						{
+							id: "claude-model",
+							owned_by: "anthropic",
+							accounts: [
+								{
+									provider: "claude",
+									kind: "oauth",
+									account: isB ? acctB : acctA,
+									answered: [isB ? refB : refA],
+								},
+							],
+						},
+					]),
+				);
+			}
+			return new Response("not found", { status: 404 });
+		});
+
+		const snapshots: Array<{
+			phase: string;
+			rebindPending: boolean;
+			reason?: string;
+			pin: boolean;
+			auth: unknown;
+			route: unknown;
+			allSize: number;
+		}> = [];
+		const recordSnap = (phase: string, b: ProvimuxBridgeV3) => {
+			const caps = b.getCapabilities();
+			snapshots.push({
+				phase,
+				rebindPending: caps.rebindPending,
+				reason: caps.protocol.supported ? undefined : caps.protocol.reason,
+				pin: caps.keeperPinSupported,
+				auth: caps.getAuthHeaders(),
+				route: b.getModelRoute("claude-model")?.accounts[0]?.forecast?.answered,
+				allSize: b.getAllModelRoutes().size,
+			});
+		};
+
+		const mock = createMockPi();
+		// Load Keeper FIRST so Keeper's session_start handler executes BEFORE Provimux's session_start handler!
+		const keeper = createKeeperMock({
+			agentDir,
+			onReady: (b) => recordSnap("ready", b),
+			onSessionStart: (b) => {
+				if (b) recordSnap("keeper_session_start", b);
+			},
+			onUpdate: (b) => recordSnap("update", b),
+		});
+		await keeper.factory(mock.pi);
+		await createProvimuxExtension({ agentDir })(mock.pi);
+		recordSnap("after_factory", keeper.getBridge()!);
+
+		const ctxKeyB = {
+			hasUI: false,
+			ui: { notify: vi.fn() },
+			model: { provider: PROVIDER_ID, id: "claude-model" },
+			modelRegistry: {
+				getProviderAuthStatus: () => ({ source: "runtime" }),
+				getAll: () => [{ provider: PROVIDER_ID, id: "claude-model" }],
+				getApiKeyAndHeaders: async () => ({ ok: true, apiKey: "keyB" }),
+			},
+		} as unknown as ExtensionContext;
+		await mock.emit("session_start", { reason: "startup" }, ctxKeyB);
+
+		// NEVER observed refA ("claude-subscription/model-a") or keyA at any point!
+		expect(JSON.stringify(snapshots)).not.toContain(refA);
+		expect(JSON.stringify(snapshots)).not.toContain("keyA");
+
+		const early = snapshots.filter((s) => s.phase !== "update");
+		expect(early.map((s) => s.phase)).toEqual(["ready", "after_factory", "keeper_session_start"]);
+		for (const snap of early) {
+			expect(snap.rebindPending).toBe(true);
+			expect(snap.reason).toBe("rebind_pending");
+			expect(snap.pin).toBe(false);
+			expect(snap.auth).toBeNull();
+			expect(snap.route).toBeUndefined();
+			expect(snap.allSize).toBe(0);
+		}
+
+		const final = snapshots.at(-1)!;
+		expect(final.rebindPending).toBe(false);
+		expect(final.pin).toBe(true);
+		expect(final.auth).toEqual({ Authorization: "Bearer keyB" });
+		expect(final.route).toEqual([refB]);
+		expect(final.allSize).toBe(1);
+
+		await mock.emit("session_shutdown", { reason: "quit" });
+	});
+
+	it("releases rebindPending and emits onStartupUpdate on first session_start when key is unchanged", async () => {
+		const agentDir = makeTempDir("pi-provimux-norebind-");
+		writeConfig(agentDir, "http://127.0.0.1:19302", "keyA");
+		const refA = "claude-subscription/model-a" as Ref;
+		vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+			if (String(input).includes("client_version")) {
+				return Response.json({ models: [{ slug: "claude-model", display_name: "Claude" }] });
+			}
+			return Response.json(
+				provimuxList([
+					{
+						id: "claude-model",
+						owned_by: "anthropic",
+						accounts: [{ provider: "claude", kind: "oauth", account: marker("same"), answered: [refA] }],
+					},
+				]),
+			);
+		});
+		const mock = createMockPi();
+		const keeper = createKeeperMock({ agentDir });
+		await keeper.factory(mock.pi);
+		await createProvimuxExtension({ agentDir })(mock.pi);
+		expect(keeper.getBridge()!.getCapabilities().rebindPending).toBe(true);
+		expect(keeper.getBridge()!.getModelRoute("claude-model")).toBeUndefined();
+
+		const updatesBefore = keeper.getUpdates();
+		await mock.emit("session_start", { reason: "startup" }, {
+			hasUI: false,
+			ui: { notify: vi.fn() },
+			modelRegistry: {
+				getProviderAuthStatus: () => ({ source: "config" }),
+				getAll: () => [],
+				getApiKeyAndHeaders: async () => ({ ok: true, apiKey: "keyA" }),
+			},
+		} as unknown as ExtensionContext);
+		expect(keeper.getUpdates()).toBeGreaterThan(updatesBefore);
+		expect(keeper.getBridge()!.getCapabilities().rebindPending).toBe(false);
+		expect(keeper.getBridge()!.getModelRoute("claude-model")?.accounts[0]?.forecast?.answered).toEqual([refA]);
+
+		await mock.emit("session_shutdown", { reason: "quit" });
+	});
+
+	it("handles unattributed_ordinary invalidation, builtin_warm isolation, warmGuard, and disposal", () => {
+		const gateway = new GatewayState({
+			protocol: { supported: true, version: 3 },
+			owners: new Map([["m", "anthropic"]]),
+			accounts: new Map(),
+			read: true,
+			keeperPinSupported: true,
+		});
+		const lifetimes = new CacheLifetimes({ rows: () => undefined, catalog: () => createReadingsCatalog(null, []) });
+		const mock = createMockPi();
+		const agentDir = makeTempDir("pi-provimux-outcome-");
+		const host = new ProvimuxBridgeHost({
+			pi: mock.pi,
+			agentDir: canonicalDir(agentDir),
+			gateway,
+			readingsClient: new ReadingsClient({ offline: () => true }),
+			lifetimes,
+			hasStartRecord: () => true,
+			isSessionStartSettled: () => true,
+			getConnection: () => ({ baseUrlInput: "http://127.0.0.1:19999", apiKey: "sk" }),
+			getModelById: () => undefined,
+		});
+		host.register();
+
+		// Simulated Keeper pin eligibility + cache clock state.
+		let pinnedAccount: string | null = null;
+		let cacheClock = 0;
+		const seen: ConfirmedTurnOutcomeEvent[] = [];
+		host.bridge.onConfirmedTurnOutcome((ev) => {
+			seen.push(ev);
+			if (ev.operation === "ordinary") {
+				if (ev.kind === "attributed") {
+					pinnedAccount = ev.receipt.account;
+					cacheClock++;
+				} else {
+					// unattributed_ordinary clears prior proven answer A without advancing cache clock!
+					pinnedAccount = null;
+				}
+			}
+		});
+
+		const baseAttempt = (
+			operation: "ordinary" | "builtin_warm",
+			receipt: ConfirmedAttempt["receipt"],
+		): ConfirmedAttempt => ({
+			version: 3,
+			providerId: PROVIDER_ID,
+			modelId: "m",
+			registeredApi: "anthropic-messages",
+			operation,
+			protocolNegotiated: true,
+			dispatchAt: "2026-12-06T00:00:00.000Z",
+			completedAt: "2026-12-06T00:00:01.000Z",
+			receipt,
+			auth: null,
+			sentBody: undefined,
+			sentServiceTier: null,
+			usage: { input: 10, output: 5, cacheRead: 0, cacheWrite: 0 },
+			stopReason: "stop",
+		});
+
+		const acctA = marker("ordinary-a");
+		const acctWarm = marker("warm-b");
+		const recA = answeredAttempt({ account: acctA, entry: "anthropic/claude-fable" as Ref, api: "messages" });
+		const recWarm = answeredAttempt({ account: acctWarm, entry: "anthropic/claude-fable" as Ref, api: "messages" });
+
+		// 1. Proven ordinary answer A -> pins A and advances cache clock.
+		host.onTurnOutcome({ kind: "attributed", attempt: baseAttempt("ordinary", recA), receipt: recA });
+		expect(pinnedAccount).toBe(acctA);
+		expect(cacheClock).toBe(1);
+
+		// 2. Built-in warm attributed -> emitted with operation: "builtin_warm", does NOT overwrite ordinary A.
+		host.onTurnOutcome({ kind: "attributed", attempt: baseAttempt("builtin_warm", recWarm), receipt: recWarm });
+		expect(pinnedAccount).toBe(acctA);
+		expect(cacheClock).toBe(1);
+
+		// 3. Built-in warm unattributed -> ignored completely (never emits unattributed_ordinary).
+		host.onTurnOutcome({
+			kind: "unattributed_ordinary",
+			attempt: baseAttempt("builtin_warm", null),
+			reason: "no_receipt",
+		});
+		expect(seen).toHaveLength(2);
+		expect(pinnedAccount).toBe(acctA);
+
+		// 4. Ordinary unattributed answer B -> clears A without advancing cache clock.
+		host.onTurnOutcome({
+			kind: "unattributed_ordinary",
+			attempt: baseAttempt("ordinary", null),
+			reason: "no_receipt",
+		});
+		expect(pinnedAccount).toBeNull();
+		expect(cacheClock).toBe(1);
+		expect(seen[2]).toMatchObject({ kind: "unattributed_ordinary", operation: "ordinary", reason: "no_receipt" });
+
+		// 5. warmGuard.setKeeperActive(true) yields built-in warming.
+		host.bridge.warmGuard.setKeeperActive(true);
+		expect(lifetimes.decide("m", "warm")).toBe("stop");
+		expect(lifetimes.decide("m", "stop")).toBeUndefined();
+
+		// 6. Disposal clears listeners, stops answering discover, and invalidates Keeper fetches.
+		const dummyFetch = (async () => new Response("ok")) as typeof fetch;
+		host.bridge.registerKeeperFetch(dummyFetch, "guarded_messages");
+		expect(host.getKeeperFetchMode(dummyFetch)).toBe("guarded_messages");
+		host.dispose();
+		expect(host.getKeeperFetchMode(dummyFetch)).toBeUndefined();
+		expect(host.bridge.getCapabilities().getAuthHeaders()).toBeNull();
+		expect(host.bridge.getModelRoute("m")).toBeUndefined();
+		let replied = false;
+		mock.pi.events.emit(PROVIMUX_BRIDGE_CHANNEL, {
+			kind: "discover",
+			version: 3,
+			agentDir,
+			reply: () => {
+				replied = true;
+			},
+		});
+		expect(replied).toBe(false);
+		host.onTurnOutcome({ kind: "attributed", attempt: baseAttempt("ordinary", recA), receipt: recA });
+		expect(seen).toHaveLength(3);
+	});
+
+	it("registerKeeperFetch guarded_messages bypasses protocol 3 (1 POST, 0 X-Provimux-Protocol: 3, local 412, message_stop provimux_account, 0 ordinary outcomes) and unpinned_responses emits 0 outcomes", async () => {
+		const keeperAcct = marker("keeper-pin");
+		let mode: "ok" | "refuse412" | "responses" = "ok";
+		const requests: Array<{ url: string; p3: string | null; pin: string | null; auth: string | null }> = [];
+		const baseUrl = await startHttpServer((req, res) => {
+			req.resume();
+			req.on("end", () => {
+				requests.push({
+					url: req.url ?? "",
+					p3: (req.headers["x-provimux-protocol"] as string | undefined) ?? null,
+					pin: (req.headers[PROVIMUX_KEEPER_PIN_HEADER] as string | undefined) ?? null,
+					auth: (req.headers.authorization as string | undefined) ?? null,
+				});
+				if (mode === "refuse412") {
+					res.writeHead(412, { "content-type": "application/json" });
+					res.end(JSON.stringify({ error: { code: "keeper_pin_mismatch", reserved: true } }));
+					return;
+				}
+				if (mode === "responses") {
+					const reqId = "resp-keep-1";
+					const receipt = answeredAttempt({
+						request_id: reqId,
+						account: keeperAcct,
+						entry: "openai/gpt-5" as Ref,
+						api: "responses",
+					});
+					res.writeHead(200, {
+						"content-type": "text/event-stream",
+						"X-Provimux-Request-Id": reqId,
+					});
+					res.write(sseAnsweredFrame(receipt));
+					res.end(
+						'event: response.completed\ndata: {"type":"response.completed","response":{"id":"r1","status":"completed"}}\n\n',
+					);
+					return;
+				}
+				res.writeHead(200, { "content-type": "text/event-stream" });
+				const frames = [
+					{
+						type: "message_start",
+						message: {
+							id: "m1",
+							type: "message",
+							role: "assistant",
+							model: "claude-opus-5-5",
+							content: [],
+							stop_reason: null,
+							usage: { input_tokens: 5, output_tokens: 0 },
+						},
+					},
+					{ type: "content_block_start", index: 0, content_block: { type: "text", text: "" } },
+					{ type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "ok" } },
+					{ type: "content_block_stop", index: 0 },
+					{ type: "message_delta", delta: { stop_reason: "end_turn" }, usage: { output_tokens: 1 } },
+					{ type: "message_stop", provimux_account: keeperAcct },
+				];
+				for (const f of frames) res.write(`event: ${f.type}\ndata: ${JSON.stringify(f)}\n\n`);
+				res.end();
+			});
+		});
+
+		const agentDir = makeTempDir("pi-provimux-keeper-bypass-");
+		const gateway = new GatewayState({
+			protocol: { supported: true, version: 3 },
+			owners: new Map([["claude-opus-5-5", "anthropic"]]),
+			accounts: new Map(),
+			read: true,
+			keeperPinSupported: true,
+		});
+		const host = new ProvimuxBridgeHost({
+			pi: createMockPi().pi,
+			agentDir: canonicalDir(agentDir),
+			gateway,
+			readingsClient: new ReadingsClient({ offline: () => true }),
+			lifetimes: new CacheLifetimes({ rows: () => undefined, catalog: () => createReadingsCatalog(null, []) }),
+			hasStartRecord: () => true,
+			isSessionStartSettled: () => true,
+			getConnection: () => ({ baseUrlInput: baseUrl, apiKey: "sk-pinned" }),
+			getModelById: () => undefined,
+		});
+		const outcomes: ConfirmedTurnOutcomeEvent[] = [];
+		host.bridge.onConfirmedTurnOutcome((e) => outcomes.push(e));
+
+		const onOutcome = (ev: TurnOutcomeEvent) => host.onTurnOutcome(ev);
+		const binding: ModelBinding = {
+			agentDir: canonicalDir(agentDir),
+			instanceId: "keeper-bypass-inst",
+			providerId: PROVIDER_ID,
+			getConnection: () => ({ baseUrlInput: baseUrl, apiKey: "sk-pinned" }),
+			protocol3Enabled: () => true,
+			isKeeperFetch: (fn) => host.getKeeperFetchMode(fn),
+			keeperMessagesUrl: () => `${baseUrl}/v1/provimux/keeper/messages`,
+			transport: {
+				providerId: PROVIDER_ID,
+				isProtocol3: () => true,
+				getApiKey: () => "sk-pinned",
+				getKeeperFetchMode: (fn) => host.getKeeperFetchMode(fn),
+				onOutcome,
+			},
+		};
+
+		const wrapSpy = vi.fn((orig: any, b: ModelBinding) => wrapStreamWithProtocol3(orig, b.transport));
+		const releaseAnthropic = registerNativeApiWrap({
+			api: "anthropic-messages",
+			getApiProvider,
+			instanceId: binding.instanceId,
+			agentDir: binding.agentDir,
+			binding,
+			wrapStream: wrapSpy,
+		});
+		try {
+			// Inner Keeper fetch rewrites URL to /v1/provimux/keeper/messages and adds X-Provimux-Keeper-Pin.
+			const inspected412: unknown[] = [];
+			const keeperInnerFetch = (async (_input: string | URL | Request, init?: RequestInit) => {
+				const h = new Headers(init?.headers);
+				h.set(PROVIMUX_KEEPER_PIN_HEADER, keeperAcct);
+				const res = await fetch(`${baseUrl}/v1/provimux/keeper/messages`, { ...init, headers: h });
+				if (res.status === 412) {
+					inspected412.push(await res.clone().json());
+				}
+				return res;
+			}) as typeof fetch;
+			const unreg = host.bridge.registerKeeperFetch(keeperInnerFetch, "guarded_messages");
+
+			const boundClaude = attachModelBinding(
+				{
+					id: "claude-opus-5-5",
+					name: "claude-opus-5-5",
+					api: "anthropic-messages" as const,
+					provider: PROVIDER_ID,
+					baseUrl,
+					reasoning: false,
+					input: ["text" as const],
+					cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+					contextWindow: 200_000,
+					maxTokens: 1000,
+				},
+				binding,
+			);
+			const ctx: Context = { messages: [{ role: "user", content: "ping", timestamp: 0 }] };
+
+			// 1. Successful guarded_messages POST -> 1 POST, 0 X-Provimux-Protocol: 3, message_stop provimux_account intact, wrapStream NOT even invoked!
+			const stopEvents: unknown[] = [];
+			const authHeaders = host.bridge.getCapabilities().getAuthHeaders()!;
+			const streamOk = (getApiProvider("anthropic-messages") as any).stream(boundClaude, normalizeContext(ctx), {
+				apiKey: "sk-pinned",
+				headers: authHeaders,
+				maxRetries: 0,
+				fetch: keeperInnerFetch,
+				onProviderStreamEvent: (ev: any) => {
+					if (ev?.type === "message_stop") stopEvents.push(ev);
+				},
+			});
+			const msgOk = await streamOk.result();
+			expect(msgOk.stopReason).toBe("stop");
+			expect(wrapSpy).not.toHaveBeenCalled();
+			expect(requests).toEqual([
+				{
+					url: "/v1/provimux/keeper/messages",
+					p3: null,
+					pin: keeperAcct,
+					auth: "Bearer sk-pinned",
+				},
+			]);
+			expect(stopEvents).toEqual([{ type: "message_stop", provimux_account: keeperAcct }]);
+			expect(outcomes).toEqual([]);
+
+			// 2. Local 412 refusal -> 1 physical POST, 0 X-Provimux-Protocol: 3, JSON refusal inspected locally before SDK, 0 outcomes.
+			requests.length = 0;
+			mode = "refuse412";
+			const stream412 = (getApiProvider("anthropic-messages") as any).stream(boundClaude, normalizeContext(ctx), {
+				apiKey: "sk-pinned",
+				headers: authHeaders,
+				maxRetries: 0,
+				fetch: keeperInnerFetch,
+			});
+			const msg412 = await stream412.result();
+			expect(msg412.stopReason).toBe("error");
+			expect(requests).toHaveLength(1);
+			expect(requests[0]!.p3).toBeNull();
+			expect(inspected412).toEqual([{ error: { code: "keeper_pin_mismatch", reserved: true } }]);
+			expect(outcomes).toEqual([]);
+			expect(wrapSpy).not.toHaveBeenCalled();
+			unreg();
+
+			// 3. unpinned_responses -> strips sideband receipt cleanly, sends X-Provimux-Protocol: 3, emits 0 outcomes!
+			requests.length = 0;
+			mode = "responses";
+			const respFetch = (async (input: string | URL | Request, init?: RequestInit) =>
+				fetch(input, init)) as typeof fetch;
+			host.bridge.registerKeeperFetch(respFetch, "unpinned_responses");
+			let seenBySdk = "";
+			const fakeResponsesImpl = {
+				stream: (_m: any, _c: any, opts: any) => {
+					const run = (async () => {
+						const res = await opts.fetch(`${baseUrl}/v1/responses`, { method: "POST" });
+						seenBySdk = await res.text();
+						opts.onProviderStreamEvent?.({
+							type: "response.completed",
+							response: { id: "r1", status: "completed" },
+						});
+						return {
+							role: "assistant",
+							provider: PROVIDER_ID,
+							model: "gpt-5",
+							stopReason: "stop",
+							usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0 },
+						};
+					})();
+					return { result: () => run };
+				},
+				streamSimple: () => {
+					throw new Error("unused");
+				},
+			};
+			const releaseResp = registerNativeApiWrap({
+				api: "test-unpinned-responses",
+				getApiProvider: () => fakeResponsesImpl,
+				instanceId: binding.instanceId,
+				agentDir: binding.agentDir,
+				binding,
+				wrapStream: (orig, b) => wrapStreamWithProtocol3(orig, b.transport),
+			});
+			try {
+				const boundResp = attachModelBinding(
+					{ provider: PROVIDER_ID, id: "gpt-5", api: "openai-responses", baseUrl },
+					binding,
+				);
+				await (fakeResponsesImpl.stream as any)(boundResp, {}, { fetch: respFetch }).result();
+				expect(requests).toHaveLength(1);
+				expect(requests[0]!.p3).toBe("3");
+				expect(seenBySdk).not.toContain("provimux.answered_attempt");
+				expect(seenBySdk).toContain("response.completed");
+				expect(outcomes).toEqual([]);
+			} finally {
+				releaseResp();
+			}
+		} finally {
+			releaseAnthropic();
+			expect(getRuntime().apiWraps.size).toBe(0);
+		}
+	});
+});

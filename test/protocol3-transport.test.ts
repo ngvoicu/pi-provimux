@@ -35,10 +35,11 @@ import {
 	patchCodexSource,
 	resolveOriginalCodexModulePath,
 } from "../extensions/codex-stream.ts";
+import { CONFIG_FILE_NAME } from "../extensions/config.ts";
 import { fetchGatewaySources, parseLiveAccountForecast, parseLiveAnsweredAttempt } from "../extensions/gateway.ts";
 import providerExtension from "../extensions/index.ts";
-import { CONFIG_FILE_NAME, type PiProviderModel } from "../extensions/lib.ts";
 import { CLIENT_PATH } from "../extensions/lifetimes.ts";
+import type { PiProviderModel } from "../extensions/model-map.ts";
 import {
 	AttemptTracker,
 	type ConfirmedAttempt,

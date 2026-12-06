@@ -30,11 +30,12 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { ANSWERED_STATUS_KEY } from "../extensions/answered-footer.ts";
+import { PROVIMUX_BRIDGE_CHANNEL, type ProvimuxBridgeV3 } from "../extensions/bridge.ts";
+import { MODELS_CACHE_FILE_NAME } from "../extensions/config.ts";
 import providerExtension from "../extensions/index.ts";
-import { MODELS_CACHE_FILE_NAME, resolveMappedModels } from "../extensions/lib.ts";
+import { resolveMappedModels } from "../extensions/models-cache.ts";
 import { type ClaudeTtl, type Reading, type Ref, readingsCachePath } from "../extensions/readings/index.ts";
 import { resetStartRecords } from "../extensions/start.ts";
-import { ANSWERED_EVENT, REQUEST_EVENT, UPSTREAMS_EVENT } from "../extensions/upstreams.ts";
 import {
 	exampleDataset,
 	providersDevAnswer,
@@ -649,15 +650,42 @@ async function startPi(options: StartOptions = {}): Promise<Harness> {
 				...(event.payload as Record<string, unknown>),
 				service_tier: options.sentTier,
 			}));
-		// pi-cache-keeper's part: it asks for the routes and hears what answered.
-		pi.on("session_start", () => {
-			if (ask) pi.events.emit(REQUEST_EVENT, {});
-		});
-		pi.events.on(UPSTREAMS_EVENT, () => {
+		// pi-cache-keeper's part: connects via provimux:bridge:v3 and hears post-completion turn outcomes.
+		let attachedBridge: ProvimuxBridgeV3 | undefined;
+		const attach = (bridge: ProvimuxBridgeV3) => {
+			if (attachedBridge === bridge) return;
+			attachedBridge = bridge;
 			routesTold = true;
-		});
-		pi.events.on(ANSWERED_EVENT, (report) => {
-			reports.push(report);
+			bridge.onStartupUpdate(() => {
+				routesTold = true;
+			});
+			bridge.onConfirmedTurnOutcome((event) => {
+				if (event.operation !== "ordinary") return;
+				if (event.kind === "attributed") {
+					const entry = event.receipt.entry;
+					const slash = entry ? entry.indexOf("/") : -1;
+					const upstreams =
+						entry && slash > 0 ? [{ provider: entry.slice(0, slash), model: entry.slice(slash + 1), entry }] : [];
+					reports.push({ provider: event.providerId, model: event.modelId, upstreams });
+				} else if (event.reason !== "protocol_unnegotiated") {
+					reports.push({ provider: event.providerId, model: event.modelId, upstreams: [] });
+				}
+			});
+		};
+		if (ask) {
+			pi.events.on(PROVIMUX_BRIDGE_CHANNEL, (msg: unknown) => {
+				const rec = msg as { kind?: string; version?: number; bridge?: ProvimuxBridgeV3 } | undefined;
+				if (rec?.kind === "ready" && rec.version === 3 && rec.bridge) attach(rec.bridge);
+			});
+		}
+		pi.on("session_start", () => {
+			if (!ask || attachedBridge) return;
+			pi.events.emit(PROVIMUX_BRIDGE_CHANNEL, {
+				kind: "discover",
+				version: 3,
+				agentDir,
+				reply: attach,
+			});
 		});
 		pi.on("after_provider_response", (event) => {
 			const id = event.headers["x-fixture-request"];
@@ -806,9 +834,9 @@ const context = (marker: string): Context => ({
 
 const report = (model: string, upstreams: unknown[]) => ({ provider: PROVIDER, model, upstreams });
 /** What an answer is told as: the entry it named, from a login (subscription) or a key. */
-const named_ = (entry: string, subscription: boolean) => {
+const named_ = (entry: string, _subscription: boolean) => {
 	const [provider, ...model] = entry.split("/");
-	return { provider, model: model.join("/"), subscription, entry };
+	return { provider, model: model.join("/"), entry };
 };
 const CLAUDE_LOGIN = named_("claude-subscription/claude-opus-5-5", true);
 const CLAUDE_KEY = named_("anthropic/claude-opus-5-5", false);

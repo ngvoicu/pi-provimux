@@ -60,7 +60,12 @@ export default function observe(pi: any) {
 		while (!existsSync(process.env.RELEASED!) && Date.now() < deadline) await new Promise((r) => setTimeout(r, 10));
 		note("held", existsSync(process.env.RELEASED!));
 	} });
-	pi.events.on("model-upstreams", () => note("routes", null));
+	let bridgeV3: any;
+	pi.events.on("provimux:bridge:v3", (msg: any) => {
+		if (msg?.kind === "ready" && msg?.version === 3 && !bridgeV3) {
+			bridgeV3 = msg.bridge;
+		}
+	});
 	// What /model's picker shows: every catalog refreshed, then the available models.
 	pi.registerCommand("observe-picker", { description: "picker", handler: async (_args: string, ctx: any) => {
 		await ctx.modelRegistry.runtime.refresh({ signal: AbortSignal.timeout(20_000) });
@@ -105,7 +110,17 @@ export default function observe(pi: any) {
 	} });
 	pi.on("session_start", (event: any, ctx: any) => {
 		note("start", { reason: event.reason, model: ctx.model?.id, level: pi.getThinkingLevel() });
-		if (process.env.ASK_ROUTES) pi.events.emit("model-upstreams:request", {});
+		if (process.env.ASK_ROUTES) {
+			if (!bridgeV3) {
+				pi.events.emit("provimux:bridge:v3", {
+					kind: "discover",
+					version: 3,
+					agentDir: process.env.PI_CODING_AGENT_DIR!,
+					reply: (b: any) => { bridgeV3 = b; },
+				});
+			}
+			if (bridgeV3) note("routes", bridgeV3.getAllModelRoutes().size);
+		}
 	});
 	pi.on("session_shutdown", (event: any) => note("shutdown", event.reason));
 	// Another provider with a key, when the case asks for one: what pi falls back to if Provimux is not configured.

@@ -4,7 +4,7 @@
  */
 import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
 import { PROVIMUX_CODEX_API } from "../extensions/codex-stream.ts";
-import { ANTHROPIC_MESSAGES_API } from "../extensions/lib.ts";
+import { ANTHROPIC_MESSAGES_API } from "../extensions/config.ts";
 import { registerRouteCommand } from "../extensions/route.ts";
 
 export const SESSION_ID = "0c9b1f0e-6a51-4c58-9b1e-2f6f3f1f7a10";

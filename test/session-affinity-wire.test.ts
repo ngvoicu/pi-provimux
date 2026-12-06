@@ -10,7 +10,8 @@ import type { Api, Model } from "@earendil-works/pi-ai";
 import { stream as anthropicStream } from "@earendil-works/pi-ai/api/anthropic-messages";
 import { normalizeContext } from "@earendil-works/pi-ai/utils/transcript";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { ANTHROPIC_MESSAGES_API, withSessionAffinity } from "../extensions/lib.ts";
+import { ANTHROPIC_MESSAGES_API } from "../extensions/config.ts";
+import { withSessionAffinity } from "../extensions/model-map.ts";
 
 const seen: Array<{ headers: IncomingHttpHeaders; body: string }> = [];
 let server: Server;
