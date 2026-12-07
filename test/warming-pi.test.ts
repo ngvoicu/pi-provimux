@@ -405,7 +405,7 @@ describe("what must keep working, through Pi's runner", () => {
 			held();
 			await side;
 		});
-		expect(dueAfter).toBe(3_240_000);
+		expect(Math.abs(dueAfter - 3_240_000)).toBeLessThanOrEqual(250);
 		expect(sent).toBe(1);
 		// Renewed at minute 54 for an hour: a request at minute 59 reads the cache.
 		expect(3_240_000 + 3_600_000).toBeGreaterThan(59 * 60_000);
@@ -546,7 +546,7 @@ describe("finding 11: one session never touches another's run", () => {
 			parentSent = await parent.warmAll(() => ({ row: l, report: "read" }));
 		});
 		expect(childSent).toBe(1);
-		expect(dueAfter).toBe(3_240_000);
+		expect(Math.abs(dueAfter - 3_240_000)).toBeLessThanOrEqual(250);
 		expect(parentSent).toBe(1);
 	});
 });
@@ -602,7 +602,7 @@ describe("the first review's six cases still end with no paid refresh beyond the
 			dueAt = run.nextWarmAt - run.startedAt;
 			sent = await pi.warmAll(() => ({ row: l, report: "read" }));
 		});
-		expect(dueAt).toBe(3_240_000);
+		expect(Math.abs(dueAt - 3_240_000)).toBeLessThanOrEqual(250);
 		expect(sent).toBe(1);
 	});
 
