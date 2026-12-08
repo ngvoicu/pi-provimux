@@ -204,6 +204,7 @@ const safeCall = (fn: () => void): void => {
 /** Instance-scoped host implementing `provimux:bridge:v3` for `pi-cache-keeper` and router-model extensions. */
 export class ProvimuxBridgeHost {
 	readonly bridge: ProvimuxBridgeV3;
+	private readonly opts: BridgeHostOptions;
 	private readonly agentDir: string;
 	private readonly keeperFetches = new WeakMap<typeof fetch, KeeperFetchMode>();
 	private readonly startupListeners = new Set<() => void>();
@@ -213,7 +214,8 @@ export class ProvimuxBridgeHost {
 	private disposed = false;
 	private namedBefore = false;
 
-	constructor(private readonly opts: BridgeHostOptions) {
+	constructor(opts: BridgeHostOptions) {
+		this.opts = opts;
 		this.agentDir = R.canonicalDir(opts.agentDir);
 		const scopeProp = opts.instanceScope !== undefined ? { instanceScope: opts.instanceScope } : {};
 		const warmGuard: WarmGuardView = Object.freeze({
@@ -310,7 +312,7 @@ export class ProvimuxBridgeHost {
 	onTurnOutcome(event: P3.TurnOutcomeEvent): void {
 		if (this.disposed) return;
 		const { attempt } = event;
-		if (attempt.providerId !== PROVIDER_ID || attempt.operation === "keeper_paid") return;
+		if (attempt.providerId !== PROVIDER_ID) return;
 		const catalog = this.opts.readingsClient.getCatalog();
 		const base: ConfirmedTurnBase = {
 			version: PROVIMUX_BRIDGE_VERSION,

@@ -955,7 +955,7 @@ describe("rebindPending gating, unattributed_ordinary invalidation, and Keeper f
 		expect(cacheClock).toBe(1);
 		expect(seen[2]).toMatchObject({ kind: "unattributed_ordinary", operation: "ordinary", reason: "no_receipt" });
 
-		// 5. warmGuard.setKeeperActive(true) yields built-in warming.
+		// 5. warmGuard.setKeeperActive(true) is a backward-compatible no-op; safety guard still blocks unsettled runs.
 		host.bridge.warmGuard.setKeeperActive(true);
 		expect(lifetimes.decide("m", "warm")).toBe("stop");
 		expect(lifetimes.decide("m", "stop")).toBeUndefined();
@@ -1215,7 +1215,14 @@ describe("rebindPending gating, unattributed_ordinary invalidation, and Keeper f
 				expect(requests[0]!.p3).toBe("3");
 				expect(seenBySdk).not.toContain("provimux.answered_attempt");
 				expect(seenBySdk).toContain("response.completed");
-				expect(outcomes).toEqual([]);
+				expect(outcomes).toHaveLength(1);
+				expect(outcomes[0]).toMatchObject({
+					kind: "attributed",
+					operation: "keeper_paid",
+					modelId: "gpt-5",
+					registeredApi: "openai-responses",
+					receipt: { request_id: "resp-keep-1", entry: "openai/gpt-5" },
+				});
 			} finally {
 				releaseResp();
 			}

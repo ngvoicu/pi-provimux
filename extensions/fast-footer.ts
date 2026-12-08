@@ -57,16 +57,27 @@ export function showUnknownWindow(lines: string[]): string[] {
 
 /** Adds the active speed, price-unknown, and paused labels to Pi's built-in footer via `runtime.footerPatch`. */
 export class FastFooterController implements FooterControllerLike {
+	private readonly providerId: string;
+	private readonly fastMode: FastModeController;
+	private readonly resolveCompactionSettings: () => ProactiveCompactionSettings | undefined;
+	private readonly pauseMode: PauseController;
+	readonly instanceId?: string;
 	private activeContext: ExtensionContext | undefined;
 	private patchInstalled = false;
 
 	constructor(
-		private readonly providerId: string,
-		private readonly fastMode: FastModeController,
-		private readonly resolveCompactionSettings: () => ProactiveCompactionSettings | undefined = () => undefined,
-		private readonly pauseMode: PauseController = new PauseController(),
-		readonly instanceId?: string,
-	) {}
+		providerId: string,
+		fastMode: FastModeController,
+		resolveCompactionSettings: () => ProactiveCompactionSettings | undefined = () => undefined,
+		pauseMode: PauseController = new PauseController(),
+		instanceId?: string,
+	) {
+		this.providerId = providerId;
+		this.fastMode = fastMode;
+		this.resolveCompactionSettings = resolveCompactionSettings;
+		this.pauseMode = pauseMode;
+		this.instanceId = instanceId;
+	}
 
 	register(pi: ExtensionAPI): void {
 		pi.on("session_start", (_event, ctx) => {

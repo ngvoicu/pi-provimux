@@ -664,7 +664,12 @@ describe("2. Protocol-3 transport stripping, header gating, and guarded Keeper p
 			{ url: "http://gw.invalid/v1/responses", p3: false, pin: null },
 			{ url: "http://gw.invalid/v1/responses", p3: true, pin: null },
 		]);
-		expect(outcomes).toEqual([]);
+		expect(outcomes).toHaveLength(1);
+		expect(outcomes[0]).toMatchObject({
+			kind: "attributed",
+			attempt: { operation: "keeper_paid", modelId: "m", registeredApi: "openai-responses" },
+			receipt: { request_id: "req-k", account: "a.cbe7nfnm7t6vg5vo3p6h", entry: "anthropic/claude-fable-5-2" },
+		});
 		expect(dispatches).toEqual([]);
 	});
 });

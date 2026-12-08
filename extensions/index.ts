@@ -65,7 +65,7 @@ export function createProvimuxExtension(options?: ProvimuxExtensionOptions): Ext
 				start.logWarn(cfg.RENAME_NOTICE);
 				s.renameNoticePending = true;
 			},
-			{ offline },
+			{ offline, ...(instanceScope !== undefined ? { instanceScope } : {}) },
 		);
 		const defaultBaseUrl = start.safeDefaultBaseUrl(oauth.resolveDefaultBaseUrl(agentDir, start.logWarn));
 		const pauseMode = startState.pauseController;
@@ -191,6 +191,7 @@ export function createProvimuxExtension(options?: ProvimuxExtensionOptions): Ext
 		const providerBase = {
 			defaultBaseUrl,
 			agentDir,
+			...(instanceScope !== undefined ? { instanceScope } : {}),
 			streamSimple,
 			load: loginLoad,
 			modelBinding,

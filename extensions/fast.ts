@@ -16,7 +16,11 @@ export class FastModeController {
 	/** Models whose last answer named an entry whose price is unknown: counted 0, and said. */
 	private answerPriceUnknown = new Set<string>();
 
-	constructor(private preference: FastPreference) {}
+	private preference: FastPreference;
+
+	constructor(preference: FastPreference) {
+		this.preference = preference;
+	}
 
 	getPreference(): FastPreference {
 		return this.preference;

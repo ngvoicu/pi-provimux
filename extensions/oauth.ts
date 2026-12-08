@@ -43,7 +43,13 @@ import {
 	type TurnOutcomeEvent,
 	wrapStreamWithProtocol3,
 } from "./protocol3-transport.ts";
-import { attachModelBinding, type ModelBinding, registerCompatEntry, registerNativeApiWrap } from "./runtime.ts";
+import {
+	attachModelBinding,
+	ensureNativeApiWrap,
+	type ModelBinding,
+	registerCompatEntry,
+	registerNativeApiWrap,
+} from "./runtime.ts";
 import * as start from "./start.ts";
 
 export class ConfigPersistenceError extends Error {
@@ -132,12 +138,13 @@ async function promptConnection(
 
 export function createOAuthHandlers(options: {
 	agentDir: string;
+	instanceScope?: string;
 	defaultBaseUrl: string;
 	load: ConnectionLoader;
 	onInfo: (msg: string) => void;
 	onWarn: (msg: string) => void;
 }) {
-	const { agentDir, defaultBaseUrl, load, onInfo, onWarn } = options;
+	const { agentDir, instanceScope, defaultBaseUrl, load, onInfo, onWarn } = options;
 	return {
 		name: PROVIDER_NAME,
 		async login(callbacks: OAuthLoginCallbacks): Promise<OAuthCredentials> {
@@ -177,7 +184,7 @@ export function createOAuthHandlers(options: {
 			throw new Error(`This ${PROVIDER_NAME} login expired. Run /login ${PROVIDER_NAME} to sign in again.`);
 		},
 		getApiKey(): string {
-			return start.startRecord(agentDir)?.connection?.apiKey ?? "";
+			return start.startRecord(agentDir, instanceScope)?.connection?.apiKey ?? "";
 		},
 	};
 }
@@ -190,6 +197,7 @@ export function registerProvider(
 		models?: PiProviderModel[];
 		defaultBaseUrl: string;
 		agentDir: string;
+		instanceScope?: string;
 		streamSimple: ProvimuxCodexStreamSimple;
 		load: ConnectionLoader;
 		modelBinding: ModelBinding;
@@ -197,11 +205,22 @@ export function registerProvider(
 		onWarn: (msg: string) => void;
 	},
 ): void {
-	const { baseUrlInput, apiKey, models, defaultBaseUrl, agentDir, streamSimple, load, modelBinding, onInfo, onWarn } =
-		options;
+	const {
+		baseUrlInput,
+		apiKey,
+		models,
+		defaultBaseUrl,
+		agentDir,
+		instanceScope,
+		streamSimple,
+		load,
+		modelBinding,
+		onInfo,
+		onWarn,
+	} = options;
 	const endpoints = resolveEndpoints(baseUrlInput);
-	const oauth = createOAuthHandlers({ agentDir, defaultBaseUrl, load, onInfo, onWarn });
-	const requestKey = () => start.startRecord(agentDir)?.connection?.apiKey;
+	const oauth = createOAuthHandlers({ agentDir, instanceScope, defaultBaseUrl, load, onInfo, onWarn });
+	const requestKey = () => start.startRecord(agentDir, instanceScope)?.connection?.apiKey;
 	const builtinClassify = models?.some((model) => model.decisions === true)
 		? builtinProviders().find((provider) => provider.id === "openai")?.classify
 		: undefined;
@@ -424,20 +443,36 @@ export async function setupNativeApiWraps(options: {
 }): Promise<void> {
 	try {
 		const { getApiProvider } = await import("@earendil-works/pi-ai/compat");
-		for (const api of [ANTHROPIC_MESSAGES_API, OPENAI_RESPONSES_API]) {
-			options.pi.on(
-				"session_shutdown",
-				registerNativeApiWrap({
-					api,
-					getApiProvider,
-					instanceId: options.instanceId,
-					agentDir: options.agentDir,
-					instanceScope: options.instanceScope,
-					binding: options.modelBinding,
-					wrapStream: (orig, b) => wrapStreamWithProtocol3(orig, b.transport),
-				}),
-			);
-		}
+		const apis = [ANTHROPIC_MESSAGES_API, OPENAI_RESPONSES_API] as const;
+		let disposed = false;
+		const rewrap = () => {
+			if (disposed) return;
+			for (const api of apis) ensureNativeApiWrap(api, getApiProvider);
+		};
+		const releases = apis.map((api) =>
+			registerNativeApiWrap({
+				api,
+				getApiProvider,
+				instanceId: options.instanceId,
+				agentDir: options.agentDir,
+				instanceScope: options.instanceScope,
+				binding: options.modelBinding,
+				wrapStream: (orig, b) => wrapStreamWithProtocol3(orig, b.transport),
+			}),
+		);
+		options.pi.on("turn_start", rewrap);
+		options.pi.on("session_before_compact", () => {
+			rewrap();
+			return undefined;
+		});
+		options.pi.on("cache_warming_decision", () => {
+			rewrap();
+			return undefined;
+		});
+		options.pi.on("session_shutdown", () => {
+			disposed = true;
+			for (const release of releases) release();
+		});
 	} catch (error) {
 		options.onWarn(
 			`what answered Claude Messages and OpenAI Responses requests is not told: ${error instanceof Error ? error.message : String(error)}`,

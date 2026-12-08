@@ -16,6 +16,12 @@ const RUNTIME_KEY = Symbol.for("pi-provimux.runtime.v3");
 
 export const COMPAT_SOURCE_ID = "pi-provimux-global";
 
+/** Canonical isolation key partitioning process state by `(canonicalDir(agentDir), instanceScope)`. */
+export function scopeKey(agentDir: string, instanceScope?: string): string {
+	const dir = canonicalDir(agentDir);
+	return instanceScope === undefined ? `${dir}\0` : `${dir}\0s:${instanceScope}`;
+}
+
 /** Instance-owned metadata attached to every registered Pi chat model via `runtime.modelBindingKey`. */
 export interface ModelBinding {
 	readonly agentDir: string;
@@ -175,6 +181,54 @@ function unwrapApi(wrap: ApiWrap): void {
 		wrap.implementation.streamSimple = wrap.originals.streamSimple;
 }
 
+function installApiWrap(api: string, implementation: ApiImplementation, instances: ApiWrap["instances"]): ApiWrap {
+	const originals = { stream: implementation.stream, streamSimple: implementation.streamSimple };
+	const make =
+		(original: ApiImplementation[ApiMethod]): ApiImplementation[ApiMethod] =>
+		(model, context, callOptions) => {
+			const binding = modelBindingOf(model);
+			if (!binding) return original(model, context, callOptions);
+			const entry = resolveActiveApiEntry(currentWrap, binding);
+			if (!entry) return original(model, context, callOptions);
+			const effective = entry.binding ?? binding;
+			if (isGuardedKeeperCall(model, callOptions, effective)) {
+				const startupKey = effective.getConnection()?.apiKey;
+				const pass =
+					startupKey !== undefined &&
+					callOptions?.apiKey === undefined &&
+					!hasAuthorizationHeader(callOptions?.headers)
+						? { ...(callOptions ?? {}), apiKey: startupKey }
+						: callOptions;
+				return original(model, context, pass);
+			}
+			return entry.wrap(original, effective)(model, context, callOptions);
+		};
+	const wrappers = { stream: make(originals.stream), streamSimple: make(originals.streamSimple) };
+	const currentWrap: ApiWrap = { implementation, originals, wrappers, instances };
+	implementation.stream = wrappers.stream;
+	implementation.streamSimple = wrappers.streamSimple;
+	getRuntime().apiWraps.set(api, currentWrap);
+	return currentWrap;
+}
+
+/**
+ * Re-wrap a native Pi API provider if `resetApiProviders()` replaced the underlying provider object
+ * while instances are still registered. Does not re-wrap when only an external outer stream wrapper
+ * sits on the same `implementation` object.
+ */
+export function ensureNativeApiWrap(api: string, getApiProvider: (api: string) => unknown): boolean {
+	const runtime = getRuntime();
+	const wrap = runtime.apiWraps.get(api);
+	if (!wrap || wrap.instances.size === 0) return false;
+	const implementation = getApiProvider(api) as ApiImplementation | undefined;
+	if (!implementation || wrap.implementation === implementation) return false;
+	const carried = new Map(wrap.instances);
+	wrap.instances.clear();
+	unwrapApi(wrap);
+	installApiWrap(api, implementation, carried);
+	return true;
+}
+
 /**
  * Wrap one of Pi's native API providers (`anthropic-messages`, `openai-responses`) in `runtime.apiWraps`,
  * dispatching strictly by `model[runtime.modelBindingKey]` and bypassing guarded Keeper sends BEFORE
@@ -207,34 +261,7 @@ export function registerNativeApiWrap(options: {
 		runtime.apiWraps.delete(options.api);
 	}
 	if (implementation && !wrap) {
-		const originals = { stream: implementation.stream, streamSimple: implementation.streamSimple };
-		const instances: ApiWrap["instances"] = carriedInstances ?? new Map();
-		const make =
-			(original: ApiImplementation[ApiMethod]): ApiImplementation[ApiMethod] =>
-			(model, context, callOptions) => {
-				const binding = modelBindingOf(model);
-				if (!binding) return original(model, context, callOptions);
-				const entry = resolveActiveApiEntry(currentWrap, binding);
-				if (!entry) return original(model, context, callOptions);
-				const effective = entry.binding ?? binding;
-				if (isGuardedKeeperCall(model, callOptions, effective)) {
-					const startupKey = effective.getConnection()?.apiKey;
-					const pass =
-						startupKey !== undefined &&
-						callOptions?.apiKey === undefined &&
-						!hasAuthorizationHeader(callOptions?.headers)
-							? { ...(callOptions ?? {}), apiKey: startupKey }
-							: callOptions;
-					return original(model, context, pass);
-				}
-				return entry.wrap(original, effective)(model, context, callOptions);
-			};
-		const wrappers = { stream: make(originals.stream), streamSimple: make(originals.streamSimple) };
-		const currentWrap: ApiWrap = { implementation, originals, wrappers, instances };
-		implementation.stream = wrappers.stream;
-		implementation.streamSimple = wrappers.streamSimple;
-		runtime.apiWraps.set(options.api, currentWrap);
-		wrap = currentWrap;
+		wrap = installApiWrap(options.api, implementation, carriedInstances ?? new Map());
 	}
 	wrap?.instances.set(options.instanceId, {
 		agentDir: options.agentDir,

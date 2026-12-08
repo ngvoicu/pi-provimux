@@ -16,8 +16,8 @@ export const PROVIMUX_REQUEST_ID_FIELD = "provimux_request_id" as const;
 export const PROVIMUX_KEEPER_PIN_HEADER = "x-provimux-keeper-pin" as const;
 export const PROVIMUX_KEEPER_MESSAGES_PATH = "/v1/provimux/keeper/messages" as const;
 
-export type TurnOperationKind = "ordinary" | "builtin_warm";
-export type InternalOperationKind = TurnOperationKind | "keeper_paid";
+export type TurnOperationKind = "ordinary" | "builtin_warm" | "keeper_paid";
+export type InternalOperationKind = TurnOperationKind;
 export type KeeperFetchMode = "guarded_messages" | "unpinned_responses";
 export type UnattributedReason = "no_receipt" | "uncorrelated" | "invalid_receipt" | "protocol_unnegotiated";
 export type AuthHeaderInfo = { readonly kind?: string; readonly provider?: string; readonly host?: string };
@@ -131,13 +131,15 @@ const fresh = () => ({
 
 export class AttemptTracker {
 	readonly dispatchAt: string;
+	private readonly o: AttemptTrackerOptions;
 	private s = fresh();
 	private bypassed = false;
 	private finalized = false;
 	private httpSeen = false;
 	private sentBody: unknown;
 
-	constructor(private readonly o: AttemptTrackerOptions) {
+	constructor(o: AttemptTrackerOptions) {
+		this.o = o;
 		this.dispatchAt = new Date((o.now ?? Date.now)()).toISOString();
 	}
 	private active = () => !this.bypassed && !this.finalized;
@@ -239,11 +241,8 @@ export class AttemptTracker {
 			stopReason: stop,
 		};
 		attachConfirmedAttempt(msg, attempt);
-		if (meta.operation !== "keeper_paid") {
-			if (receipt) onOutcome?.({ kind: "attributed", attempt, receipt });
-			else if (meta.operation === "ordinary")
-				onOutcome?.({ kind: "unattributed_ordinary", attempt, reason: reason! });
-		}
+		if (receipt) onOutcome?.({ kind: "attributed", attempt, receipt });
+		else if (meta.operation === "ordinary") onOutcome?.({ kind: "unattributed_ordinary", attempt, reason: reason! });
 		return attempt;
 	}
 }
@@ -256,17 +255,48 @@ export const confirmedAttemptOf = (m: unknown): ConfirmedAttempt | undefined =>
 	symGet(m, getRuntime().confirmedAttemptKey);
 export const sentAttemptOf = (m: unknown): SentAttemptHandle | undefined => symGet(m, getRuntime().sentAttemptKey);
 
-const sseFrameEnd = (b: Uint8Array): number => {
-	for (let i = 0; i < b.length; i++) {
-		if (b[i] === 10 && b[i + 1] === 10) return i + 2;
-		if (b[i] === 13 && b[i + 1] === 10 && b[i + 2] === 13 && b[i + 3] === 10) return i + 4;
+const RECEIPT_EVENT_BYTES = Buffer.from(PROVIMUX_ANSWERED_ATTEMPT_EVENT, "utf8");
+
+const sseFrameEnd = (b: Uint8Array, start = 0): number => {
+	for (let i = start; i < b.length; i++) {
+		if (b[i] === 10 && b[i + 1] === 10) return i + 2 - start;
+		if (b[i] === 13 && b[i + 1] === 10 && b[i + 2] === 13 && b[i + 3] === 10) return i + 4 - start;
 		if ((b[i] === 10 && b[i + 1] === 13 && b[i + 2] === 10) || (b[i] === 13 && b[i + 1] === 10 && b[i + 2] === 10))
-			return i + 3;
+			return i + 3 - start;
 	}
 	return 0;
 };
 
+const sseBoundaryEndInChunk = (tail: Uint8Array, chunk: Uint8Array, chunkOff: number): number => {
+	const tLen = tail.byteLength;
+	const total = tLen + (chunk.byteLength - chunkOff);
+	const at = (i: number) => (i < tLen ? tail[i] : chunk[chunkOff + i - tLen]);
+	for (let i = 0; i < tLen; i++) {
+		if (i + 1 < total && at(i) === 10 && at(i + 1) === 10) return i + 2 - tLen;
+		if (i + 3 < total && at(i) === 13 && at(i + 1) === 10 && at(i + 2) === 13 && at(i + 3) === 10)
+			return i + 4 - tLen;
+		if (
+			i + 2 < total &&
+			((at(i) === 10 && at(i + 1) === 13 && at(i + 2) === 10) ||
+				(at(i) === 13 && at(i + 1) === 10 && at(i + 2) === 10))
+		)
+			return i + 3 - tLen;
+	}
+	return sseFrameEnd(chunk, chunkOff);
+};
+
+const nextTail = (prev: Uint8Array, part: Uint8Array): Uint8Array => {
+	if (part.byteLength >= 3) return part.slice(part.byteLength - 3);
+	const keep = Math.min(3 - part.byteLength, prev.byteLength);
+	const out = new Uint8Array(keep + part.byteLength);
+	if (keep > 0) out.set(prev.subarray(prev.byteLength - keep), 0);
+	out.set(part, keep);
+	return out;
+};
+
 function parseSseReceipt(frame: Uint8Array, dec: InstanceType<typeof TextDecoder>): unknown {
+	if (Buffer.from(frame.buffer, frame.byteOffset, frame.byteLength).indexOf(RECEIPT_EVENT_BYTES) === -1)
+		return NOT_RECEIPT;
 	let ev = "";
 	const data: string[] = [];
 	for (const l of dec.decode(frame).split(/\r?\n/)) {
@@ -287,7 +317,9 @@ function parseSseReceipt(frame: Uint8Array, dec: InstanceType<typeof TextDecoder
 
 export function createSseReceiptStripper(tracker: AttemptTracker): TransformStream<Uint8Array, Uint8Array> {
 	const dec = new TextDecoder("utf-8", { fatal: false });
-	let pending = new Uint8Array(0);
+	let chunks: Uint8Array[] = [];
+	let pendingLen = 0;
+	let tail: Uint8Array = new Uint8Array(0);
 	const emit = (f: Uint8Array, c: TransformStreamDefaultController<Uint8Array>) => {
 		const p = parseSseReceipt(f, dec);
 		if (p !== NOT_RECEIPT) tracker.onProvisionalReceipt(p);
@@ -296,15 +328,30 @@ export function createSseReceiptStripper(tracker: AttemptTracker): TransformStre
 	return new TransformStream({
 		transform(chunk, c) {
 			if (!chunk.byteLength) return;
-			const buf = Buffer.concat([pending, chunk]);
 			let off = 0;
-			for (let n = sseFrameEnd(buf); n > 0; off += n, n = sseFrameEnd(buf.subarray(off)))
-				emit(buf.subarray(off, off + n), c);
-			pending = off < buf.byteLength ? buf.subarray(off) : new Uint8Array(0);
+			while (off < chunk.byteLength) {
+				const n = tail.byteLength > 0 ? sseBoundaryEndInChunk(tail, chunk, off) : sseFrameEnd(chunk, off);
+				if (n <= 0) break;
+				const part = chunk.subarray(off, off + n);
+				const frame = chunks.length > 0 ? Buffer.concat([...chunks, part], pendingLen + n) : part;
+				chunks = [];
+				pendingLen = 0;
+				tail = new Uint8Array(0);
+				emit(frame, c);
+				off += n;
+			}
+			if (off < chunk.byteLength) {
+				const rem = chunk.subarray(off);
+				chunks.push(rem);
+				pendingLen += rem.byteLength;
+				tail = nextTail(tail, rem);
+			}
 		},
 		flush(c) {
-			if (pending.byteLength) emit(pending, c);
-			pending = new Uint8Array(0);
+			if (pendingLen > 0) emit(chunks.length === 1 ? chunks[0]! : Buffer.concat(chunks, pendingLen), c);
+			chunks = [];
+			pendingLen = 0;
+			tail = new Uint8Array(0);
 		},
 	});
 }

@@ -111,16 +111,16 @@ export function createProactiveCompactionStream(model: Model<Api>, contextTokens
 }
 
 export class ProactiveCompactionController {
+	private readonly agentDir: string;
+	private readonly providerId: string;
 	private settingsManager: CompactionSettingsSource | undefined;
 	private cachedCompactionSettings: ProactiveCompactionSettings | undefined;
 	private pending: { modelKey: string; contextTokens: number; threshold: number } | undefined;
 	private closeWebSocketSessions: CloseCodexWebSocketSessions | undefined;
 
-	constructor(
-		private readonly agentDir: string,
-		private readonly providerId: string,
-		closeWebSocketSessions?: CloseCodexWebSocketSessions,
-	) {
+	constructor(agentDir: string, providerId: string, closeWebSocketSessions?: CloseCodexWebSocketSessions) {
+		this.agentDir = agentDir;
+		this.providerId = providerId;
 		this.closeWebSocketSessions = closeWebSocketSessions;
 	}
 
@@ -171,7 +171,14 @@ export class ProactiveCompactionController {
 			if (message.role !== "assistant" || message.provider !== this.providerId) {
 				return;
 			}
-			if (!ctx.model || ctx.model.provider !== this.providerId || ctx.model.id !== message.model) {
+			const physicalModel =
+				ctx.model &&
+				ctx.model.api !== "pi-virtual" &&
+				ctx.model.provider === this.providerId &&
+				ctx.model.id === message.model
+					? ctx.model
+					: ctx.modelRegistry?.find?.(this.providerId, message.model);
+			if (!physicalModel || physicalModel.api === "pi-virtual") {
 				return;
 			}
 
@@ -192,14 +199,14 @@ export class ProactiveCompactionController {
 			if (contextTokens === null || contextTokens === undefined) {
 				return;
 			}
-			if (!shouldScheduleProactiveCompaction(message, contextTokens, ctx.model.contextWindow, settings)) {
+			if (!shouldScheduleProactiveCompaction(message, contextTokens, physicalModel.contextWindow, settings)) {
 				return;
 			}
 
 			this.pending = {
-				modelKey: this.modelKey(ctx.model),
+				modelKey: this.modelKey(physicalModel),
 				contextTokens,
-				threshold: ctx.model.contextWindow - settings.reserveTokens,
+				threshold: physicalModel.contextWindow - settings.reserveTokens,
 			};
 		});
 	}

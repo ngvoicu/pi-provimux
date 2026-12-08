@@ -2,13 +2,29 @@
  * Physical resolution, import rewriting, cache path hashing, and base WebSocket transport patch
  * for `@earendil-works/pi-ai`'s `openai-codex-responses.js` module.
  */
-import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
+import { createHash, randomUUID } from "node:crypto";
+import {
+	chmodSync,
+	closeSync,
+	constants,
+	existsSync,
+	fstatSync,
+	lstatSync,
+	mkdirSync,
+	openSync,
+	readFileSync,
+	realpathSync,
+	renameSync,
+	statSync,
+	unlinkSync,
+	writeFileSync,
+} from "node:fs";
 import { createRequire, isBuiltin } from "node:module";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { getPackageDir } from "@earendil-works/pi-coding-agent";
+import { canonicalDir } from "./readings/cache.ts";
 
 const IMPORT_FROM_SPECIFIER = /from\s+(["'])([^"']+)\1/g;
 const CODEX_DIST_SUBPATH = join("dist", "api", "openai-codex-responses.js");
@@ -77,10 +93,104 @@ export function rewritePatchedModuleImports(source: string, originalPath: string
 	);
 }
 
-/** Write a patched `.mjs` module cache file with rewritten absolute file URL imports. */
+/** Default private cache directory for patched Codex modules (under `agentDir/tmp/codex-cache` when known). */
+export function defaultCodexCacheDir(agentDir?: string): string {
+	if (agentDir?.trim()) return join(canonicalDir(agentDir), "tmp", "codex-cache");
+	const uid = typeof process.getuid === "function" ? String(process.getuid()) : "local";
+	return join(tmpdir(), `pi-provimux-${uid}`);
+}
+
+/** Create and verify a non-symlink, owner-only (`0o700`) cache directory. */
+export function ensureSecureCacheDir(dir: string): void {
+	let existing: ReturnType<typeof lstatSync> | undefined;
+	try {
+		existing = lstatSync(dir);
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException)?.code !== "ENOENT") throw error;
+	}
+	if (existing) {
+		if (existing.isSymbolicLink() || !existing.isDirectory()) {
+			throw new Error(`Refusing insecure codex cache directory: ${dir}`);
+		}
+	} else {
+		mkdirSync(dir, { recursive: true, mode: 0o700 });
+	}
+	const st = lstatSync(dir);
+	if (st.isSymbolicLink() || !st.isDirectory()) {
+		throw new Error(`Refusing insecure codex cache directory: ${dir}`);
+	}
+	if (typeof process.getuid === "function" && st.uid !== process.getuid()) {
+		throw new Error(`Refusing codex cache directory owned by uid ${st.uid}: ${dir}`);
+	}
+	if (process.platform !== "win32" && (st.mode & 0o077) !== 0) {
+		chmodSync(dir, 0o700);
+	}
+}
+
+function writePatchedContentAtomic(outputPath: string, content: string): void {
+	ensureSecureCacheDir(dirname(outputPath));
+	const tmpPath = `${outputPath}.${process.pid}.${randomUUID()}.tmp`;
+	const flags =
+		constants.O_WRONLY |
+		constants.O_CREAT |
+		constants.O_EXCL |
+		(typeof constants.O_NOFOLLOW === "number" ? constants.O_NOFOLLOW : 0);
+	let fd: number | undefined;
+	try {
+		fd = openSync(tmpPath, flags, 0o600);
+		writeFileSync(fd, content, "utf8");
+		closeSync(fd);
+		fd = undefined;
+		if (process.platform !== "win32") chmodSync(tmpPath, 0o600);
+		renameSync(tmpPath, outputPath);
+	} catch (error) {
+		if (fd !== undefined) {
+			try {
+				closeSync(fd);
+			} catch {}
+		}
+		try {
+			unlinkSync(tmpPath);
+		} catch {}
+		throw error;
+	}
+}
+
+/** Atomically write a patched `.mjs` module cache file (`0o600`) with rewritten absolute file URL imports. */
 export function writePatchedModuleCache(outputPath: string, source: string, originalPath: string): void {
-	mkdirSync(dirname(outputPath), { recursive: true });
-	writeFileSync(outputPath, rewritePatchedModuleImports(source, originalPath), "utf8");
+	writePatchedContentAtomic(outputPath, rewritePatchedModuleImports(source, originalPath));
+}
+
+/** Verify existing cached `.mjs` ownership and SHA-256, atomically writing or replacing it when absent or mismatched. */
+export function ensurePatchedModuleCache(outputPath: string, source: string, originalPath: string): void {
+	const content = rewritePatchedModuleImports(source, originalPath);
+	ensureSecureCacheDir(dirname(outputPath));
+	const expectedHash = createHash("sha256").update(content, "utf8").digest("hex");
+	const readFlags = constants.O_RDONLY | (typeof constants.O_NOFOLLOW === "number" ? constants.O_NOFOLLOW : 0);
+	let fd: number | undefined;
+	try {
+		fd = openSync(outputPath, readFlags);
+		const st = fstatSync(fd);
+		const owned = typeof process.getuid !== "function" || st.uid === process.getuid();
+		if (st.isFile() && owned) {
+			const actualHash = createHash("sha256").update(readFileSync(fd)).digest("hex");
+			closeSync(fd);
+			fd = undefined;
+			if (actualHash === expectedHash) {
+				if (process.platform !== "win32" && (st.mode & 0o077) !== 0) chmodSync(outputPath, 0o600);
+				return;
+			}
+		}
+	} catch {
+		// Missing, symlink, or unreadable: fall through to atomic write/replace.
+	} finally {
+		if (fd !== undefined) {
+			try {
+				closeSync(fd);
+			} catch {}
+		}
+	}
+	writePatchedContentAtomic(outputPath, content);
 }
 
 export function patchWebSocketTransport(source: string): string {
@@ -226,7 +336,7 @@ function resolveManagedInstallCandidates(homeDirectory: string): string[] {
 export function computePatchedModuleCachePath(
 	originalPath: string,
 	patchedSource: string,
-	cacheDir: string = join(tmpdir(), "pi-provimux"),
+	cacheDir: string = defaultCodexCacheDir(),
 ): string {
 	const hash = createHash("sha1")
 		.update("resolved-imports-v3\n")

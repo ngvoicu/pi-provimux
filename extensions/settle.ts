@@ -18,6 +18,7 @@ import {
 	evaluateReading,
 	isObj,
 	observeCacheBody,
+	price,
 	type ReadingsCatalog,
 	type Reference,
 	settleClaudeWrite,
@@ -186,7 +187,18 @@ export function settleConfirmedAttempt(
 		writeUsd = usage.cacheWrite === 0 ? 0 : pWrite !== null ? (pWrite / 1_000_000) * usage.cacheWrite : null;
 	}
 
-	const allNullCard = pIn === null && pOut === null && pRead === null && pWrite === null && writeUsd === null;
+	const matchedCard = price(reading.pricing.rates.text, evalFacts, genAt, (c) => c);
+	const noCacheWriteRates =
+		matchedCard === null ||
+		Object.keys(matchedCard.cache_write).length === 0 ||
+		Object.values(matchedCard.cache_write).every((v) => v === null);
+	const allNullCard =
+		pIn === null &&
+		pOut === null &&
+		pRead === null &&
+		pWrite === null &&
+		noCacheWriteRates &&
+		(usage.cacheWrite === 0 || writeUsd === null);
 	const missingIn = usage.input > 0 && pIn === null;
 	const missingOut = usage.output > 0 && pOut === null;
 	const missingRead = usage.cacheRead > 0 && pRead === null;
@@ -197,7 +209,7 @@ export function settleConfirmedAttempt(
 	const outputUsd = usage.output > 0 && pOut !== null ? (pOut / 1_000_000) * usage.output : 0;
 	const cacheReadUsd = usage.cacheRead > 0 && pRead !== null ? (pRead / 1_000_000) * usage.cacheRead : 0;
 	const cacheWriteUsd = writeUsd ?? 0;
-	const totalUsd = inputUsd + outputUsd + cacheReadUsd + cacheWriteUsd;
+	const totalUsd = priceUnknown ? 0 : inputUsd + outputUsd + cacheReadUsd + cacheWriteUsd;
 
 	return {
 		cost: {

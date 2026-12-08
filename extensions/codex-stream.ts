@@ -3,8 +3,7 @@
  * and strictly partitioned per-instance authenticated WebSocket socket caches.
  */
 import { createHash, randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync } from "node:fs";
-import { dirname } from "node:path";
+import { readFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 import type { Api, AssistantMessageEventStream, Context, Model, SimpleStreamOptions } from "@earendil-works/pi-ai";
 import {
@@ -15,11 +14,12 @@ import {
 } from "./codex-effort.ts";
 import {
 	computePatchedModuleCachePath,
+	defaultCodexCacheDir,
 	EXTRACT_ACCOUNT_ID_PATCH,
+	ensurePatchedModuleCache,
 	patchWebSocketTransport,
 	resolveOriginalCodexModulePath,
 	SERVICE_TIER_PRICING_PATCH,
-	writePatchedModuleCache,
 } from "./codex-loader.ts";
 import type { FastServiceTier } from "./fast.ts";
 import { canonicalDir } from "./readings/cache.ts";
@@ -34,6 +34,9 @@ export {
 } from "./codex-effort.ts";
 export {
 	computePatchedModuleCachePath,
+	defaultCodexCacheDir,
+	ensurePatchedModuleCache,
+	ensureSecureCacheDir,
 	type ResolveOriginalCodexModulePathOptions,
 	resolveCodexModuleFromNodeEntry,
 	resolveOriginalCodexModulePath,
@@ -77,6 +80,7 @@ export interface ProvimuxCodexStreamOptions {
 	resolveServiceTier?: (model: Model<Api>) => FastServiceTier | undefined;
 	instanceId?: string;
 	agentDir?: string;
+	cacheDir?: string;
 }
 
 /** Authenticated internal partition key isolating Codex WS sockets/continuations per extension instance. */
@@ -339,9 +343,9 @@ export async function loadProvimuxCodexStreams(
 ): Promise<ProvimuxCodexStreams> {
 	const { path: originalPath } = resolveOriginalCodexModulePath();
 	const patched = patchCodexSource(readFileSync(originalPath, "utf8"), providerIds);
-	const outPath = computePatchedModuleCachePath(originalPath, patched);
-	mkdirSync(dirname(outPath), { recursive: true });
-	if (!existsSync(outPath)) writePatchedModuleCache(outPath, patched, originalPath);
+	const cacheDir = options.cacheDir?.trim() || defaultCodexCacheDir(options.agentDir);
+	const outPath = computePatchedModuleCachePath(originalPath, patched, cacheDir);
+	ensurePatchedModuleCache(outPath, patched, originalPath);
 
 	const mod = (await import(pathToFileURL(outPath).href)) as {
 		streamSimple: ProvimuxCodexStreamSimple;

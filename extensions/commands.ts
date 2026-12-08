@@ -57,7 +57,8 @@ export function effortGapsReport(gaps: readonly EffortGap[] | undefined): string
 export function registerUnknownWindowGuard(pi: ExtensionAPI, providerId: string): void {
 	pi.on("session_before_compact", (event, ctx) => {
 		const model = ctx.model;
-		if (event.reason !== "threshold" || model?.provider !== providerId) return undefined;
+		if (event.reason !== "threshold" || model?.provider !== providerId || model.api === "pi-virtual")
+			return undefined;
 		return model.contextWindow === UNKNOWN_WINDOW ? { cancel: true } : undefined;
 	});
 }
@@ -117,8 +118,18 @@ export function registerPauseCommands(options: {
 
 export function registerPauseGuard(options: { pi: ExtensionAPI; agentDir: string; pauseMode: PauseController }): void {
 	const { pi, agentDir, pauseMode } = options;
-	pi.on("before_provider_request", async () => {
-		await waitForPauseToEnd(agentDir, pauseMode);
+	let shutdown = new AbortController();
+	pi.on("session_start", () => {
+		if (shutdown.signal.aborted) shutdown = new AbortController();
+	});
+	pi.on("session_shutdown", () => {
+		shutdown.abort();
+	});
+	pi.on("before_provider_request", async (event) => {
+		const eventSignal = (event as { signal?: unknown } | undefined)?.signal;
+		const signal =
+			eventSignal instanceof AbortSignal ? AbortSignal.any([shutdown.signal, eventSignal]) : shutdown.signal;
+		await waitForPauseToEnd(agentDir, pauseMode, signal);
 	});
 }
 

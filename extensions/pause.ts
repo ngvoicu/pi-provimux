@@ -63,11 +63,26 @@ export function readPauseSetting(agentDir: string, fallback = false): boolean {
 	}
 }
 
-export async function waitForPauseToEnd(agentDir: string, controller: PauseController): Promise<void> {
-	while (true) {
+export async function waitForPauseToEnd(
+	agentDir: string,
+	controller: PauseController,
+	signal?: AbortSignal,
+): Promise<void> {
+	while (!signal?.aborted) {
 		const enabled = readPauseSetting(agentDir, controller.isEnabled());
 		controller.setEnabled(enabled);
 		if (!enabled) return;
-		await new Promise<void>((resolve) => setTimeout(resolve, PAUSE_POLL_INTERVAL_MS));
+		await new Promise<void>((resolve) => {
+			if (signal?.aborted) return resolve();
+			const onAbort = () => {
+				clearTimeout(timer);
+				resolve();
+			};
+			const timer = setTimeout(() => {
+				signal?.removeEventListener("abort", onAbort);
+				resolve();
+			}, PAUSE_POLL_INTERVAL_MS);
+			signal?.addEventListener("abort", onAbort, { once: true });
+		});
 	}
 }

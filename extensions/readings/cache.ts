@@ -387,7 +387,22 @@ export class ReadingsClient {
 		let uncond = false;
 		if (!opts.force && held && age >= 0 && age < this.o.ttlMs) {
 			const missing = req.filter((p) => this.catalog.isListedProvider(p) && !this.catalog.hasProvider(p));
-			if (missing.length === 0) return this.catalog;
+			if (missing.length === 0) {
+				if (allowDisk() && this.sig(held) !== this.persistedSig) {
+					const flush = this.writeChain.then(() => {
+						const cur = this.cache;
+						if (!cur || !allowDisk()) return;
+						const s = this.sig(cur);
+						if (s !== this.persistedSig && writeDiskCacheAtomic(this.cachePath, cur)) this.persistedSig = s;
+					});
+					this.writeChain = flush.then(
+						() => {},
+						() => {},
+					);
+					await flush;
+				}
+				return this.catalog;
+			}
 			try {
 				const got = await this.loadShards(held.snapshot, missing, () => null, opts.signal);
 				const r: MetaRound = {
@@ -435,7 +450,7 @@ export class ReadingsClient {
 					continue;
 				}
 				this.warn("providers.dev refresh failed", err, opts.signal);
-				if (newer) this.catalog = this.rebuild(this.cache, false);
+				if (newer && !opts.signal?.aborted) this.catalog = this.rebuild(this.cache, false);
 				return this.catalog;
 			} finally {
 				if (--this.roundUsers === 0) this.activeRound = null;

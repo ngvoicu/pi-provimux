@@ -30,7 +30,7 @@ import { isUnauthorizedModelsError, type MappedModels, type PiProviderModel } fr
 import { OfflineNoCacheError, resolveMappedModels, resolveSavedModels } from "./models-cache.ts";
 import { PauseController } from "./pause.ts";
 import { canonicalDir, type ReadingsCatalog, ReadingsClient } from "./readings/index.ts";
-import { getRuntime } from "./runtime.ts";
+import { getRuntime, scopeKey } from "./runtime.ts";
 import { changeLines, listChanges, logInfo, logWarn, sayLoaded } from "./start-diff.ts";
 import type { ListRead } from "./thinking-levels.ts";
 
@@ -70,9 +70,10 @@ export interface StartRecord {
 	keeperPinSupported?: boolean;
 }
 
-/** Process startup state scoped strictly to one canonical `agentDir`. */
+/** Process startup state scoped strictly to one `(canonicalAgentDir, instanceScope)`. */
 export interface ProcessStart {
 	readonly agentDir: string;
+	readonly instanceScope?: string;
 	readonly pauseController: PauseController;
 	readonly readingsClient: ReadingsClient;
 	record?: StartRecord;
@@ -96,18 +97,20 @@ export interface CatalogRead {
 
 const starts = (): Map<string, ProcessStart> => getRuntime().starts;
 
-/** Return or create this process's `ProcessStart` for `agentDir` (canonicalized via `realpathSync.native`). */
+/** Return or create this process's `ProcessStart` for `(canonicalDir(agentDir), instanceScope)`. */
 export function processStart(
 	agentDir: string,
 	onFirstStart: (start: ProcessStart) => void,
-	options: { offline?: boolean } = {},
+	options: { offline?: boolean; instanceScope?: string } = {},
 ): ProcessStart {
 	const dir = canonicalDir(agentDir);
-	let start = starts().get(dir);
+	const key = scopeKey(dir, options.instanceScope);
+	let start = starts().get(key);
 	if (!start) {
 		const offline = options.offline === true;
 		start = {
 			agentDir: dir,
+			...(options.instanceScope !== undefined ? { instanceScope: options.instanceScope } : {}),
 			pauseController: new PauseController(),
 			readingsClient: new ReadingsClient({
 				agentDir: dir,
@@ -119,13 +122,14 @@ export function processStart(
 			listeners: new Set(),
 			saves: 0,
 		};
-		starts().set(dir, start);
+		starts().set(key, start);
 		onFirstStart(start);
 	}
 	return start;
 }
 
-export const startRecord = (agentDir: string): StartRecord | undefined => starts().get(canonicalDir(agentDir))?.record;
+export const startRecord = (agentDir: string, instanceScope?: string): StartRecord | undefined =>
+	starts().get(scopeKey(agentDir, instanceScope))?.record;
 
 export function setStartRecord(start: ProcessStart, record: StartRecord): void {
 	start.record = record;

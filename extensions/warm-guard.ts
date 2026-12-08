@@ -190,14 +190,15 @@ export class CacheLifetimes {
 	private against = new Set<string>();
 	private readFor = new Set<string>();
 	private sent = new WeakMap<SentAttemptHandle, { scheduledMs: number | undefined; tier: Tier | undefined }>();
+	private readonly options: CacheLifetimesOptions;
 	private run: Run = { answering: false, spoiled: false, inFlight: 0 };
-	private keeperActive = false;
 
-	constructor(private readonly options: CacheLifetimesOptions) {}
-
-	setKeeperActive(active: boolean): void {
-		this.keeperActive = active;
+	constructor(options: CacheLifetimesOptions) {
+		this.options = options;
 	}
+
+	/** Retained on `provimux:bridge:v3` for backward compatibility; `pi-cache-keeper` stops Pi directly on owned idle periods. */
+	setKeeperActive(_active: boolean): void {}
 
 	private at(): string {
 		return new Date(this.options.now?.() ?? Date.now()).toISOString();
@@ -347,7 +348,6 @@ export class CacheLifetimes {
 	}
 
 	decide(modelId: string, piAction: "warm" | "stop"): "stop" | undefined {
-		if (this.keeperActive && piAction === "warm") return "stop";
 		const run = this.run;
 		const handle = run.modelId === modelId ? run.handle : undefined;
 		const attempt = run.modelId === modelId ? run.attempt : undefined;

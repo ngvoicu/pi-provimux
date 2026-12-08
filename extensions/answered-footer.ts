@@ -31,6 +31,7 @@ interface AnsweredMessage {
 	provider?: unknown;
 	stopReason?: unknown;
 	content?: unknown;
+	timestamp?: unknown;
 }
 
 /** A block the user sees: text or thinking with something in it, a tool call, anything else pi shows. */
@@ -59,6 +60,7 @@ export function registerAnsweredFooter(
 	const isOwn = typeof provider === "string" ? (id: string | undefined) => id === provider : provider;
 	/** A turn of this session named a credential: the proxy names answers. */
 	let namedBefore = false;
+	let lastOwnStatus: { timestamp: unknown; status: string | undefined } | undefined;
 
 	const show = (ctx: ExtensionContext | undefined, status: string | undefined) => {
 		try {
@@ -71,10 +73,23 @@ export function registerAnsweredFooter(
 
 	const ownModel = (ctx: ExtensionContext) => {
 		try {
-			return isOwn(ctx.model?.provider);
+			return isOwn(ctx.model?.provider) || ctx.model?.api === "pi-virtual";
 		} catch {
 			return false;
 		}
+	};
+
+	const latestBranchAnswer = (ctx: ExtensionContext): AnsweredMessage | undefined => {
+		try {
+			const branch = ctx.sessionManager?.getBranch?.();
+			if (!Array.isArray(branch)) return undefined;
+			for (let i = branch.length - 1; i >= 0; i--) {
+				const entry = branch[i] as { type?: unknown; message?: AnsweredMessage } | undefined;
+				if (entry?.type !== "message" || !entry.message || entry.message.role !== "assistant") continue;
+				if (isAnswer(entry.message)) return entry.message;
+			}
+		} catch {}
+		return undefined;
 	};
 
 	pi.on("message_end", (event, ctx) => {
@@ -83,31 +98,51 @@ export function registerAnsweredFooter(
 		// No answer the user sees (failed, aborted, empty): what answered last still stands.
 		if (!isAnswer(message)) return;
 		if (typeof message.provider !== "string" || !isOwn(message.provider) || !ownModel(ctx)) {
+			if (typeof message.provider === "string" && !isOwn(message.provider)) lastOwnStatus = undefined;
 			show(ctx, undefined);
 			return;
 		}
 		const attempt = confirmedAttemptOf(message);
 		if (!attempt) {
+			lastOwnStatus = undefined;
 			show(ctx, undefined);
 			return;
 		}
 		const auth = attempt.auth;
 		const kind = text(auth?.kind)?.toLowerCase();
 		if (kind === "oauth" || kind === "apikey") namedBefore = true;
-		show(ctx, answeredStatus(auth, namedBefore || namesAnswers()));
+		const status = answeredStatus(auth, namedBefore || namesAnswers());
+		lastOwnStatus = { timestamp: message.timestamp, status };
+		show(ctx, status);
 	});
 
 	pi.on("model_select", (event, ctx) => {
-		if (!isOwn(event.model.provider)) show(ctx, undefined);
+		if (isOwn(event.model.provider)) return;
+		if (event.model.api === "pi-virtual") {
+			const latest = latestBranchAnswer(ctx);
+			if (latest && typeof latest.provider === "string" && isOwn(latest.provider)) {
+				const attempt = confirmedAttemptOf(latest);
+				const status = attempt
+					? answeredStatus(attempt.auth, namedBefore || namesAnswers())
+					: lastOwnStatus && lastOwnStatus.timestamp === latest.timestamp
+						? lastOwnStatus.status
+						: undefined;
+				show(ctx, status);
+				return;
+			}
+		}
+		show(ctx, undefined);
 	});
 
 	pi.on("session_start", (_event, ctx) => {
 		namedBefore = false;
+		lastOwnStatus = undefined;
 		show(ctx, undefined);
 	});
 
 	pi.on("session_shutdown", (_event, ctx) => {
 		namedBefore = false;
+		lastOwnStatus = undefined;
 		show(ctx, undefined);
 	});
 }

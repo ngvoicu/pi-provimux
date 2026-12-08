@@ -199,7 +199,8 @@ describe("an introductory date_range price: Gemini 3.8 Flash, $0.75/$3.75 before
 		expect(december.cost.input).toBeCloseTo((1000 * 0.75) / 1e6, 12);
 		expect(december.cost.output).toBeCloseTo((1000 * 3.75) / 1e6, 12);
 		expect(december.cost.cacheRead).toBe(0);
-		expect(december.cost.total).toBeCloseTo(0.0045, 12);
+		expect(december.cost.total).toBe(0);
+		expect(december.totalUsd).toBe(0);
 		expect(december.priceUnknown).toBe(true); // cacheRead > 0 had null rate
 
 		const january = settleConfirmedAttempt(
