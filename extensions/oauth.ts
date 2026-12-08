@@ -37,6 +37,7 @@ import type { FastModeController } from "./fast.ts";
 import type { GatewayState } from "./gateway.ts";
 import { type EffortGap, type PiProviderModel, withSessionAffinity } from "./model-map.ts";
 import {
+	type KeeperAttemptOutcome,
 	type KeeperFetchMode,
 	type SentAttemptHandle,
 	type StreamTransportConfig,
@@ -356,6 +357,7 @@ export function createInstanceTransport(options: {
 	startState: start.ProcessStart;
 	gateway: GatewayState;
 	getKeeperFetchMode: (fn: typeof fetch) => KeeperFetchMode | undefined;
+	getKeeperFetchOutcome?: (fn: typeof fetch) => ((event: KeeperAttemptOutcome) => void) | undefined;
 	onOutcome: (event: TurnOutcomeEvent) => void;
 }) {
 	const dispatches = new Set<(h: SentAttemptHandle) => void>();
@@ -368,6 +370,7 @@ export function createInstanceTransport(options: {
 		isProtocol3: () => options.gateway.isProtocol3(),
 		getApiKey: () => options.startState.record?.connection?.apiKey,
 		getKeeperFetchMode: options.getKeeperFetchMode,
+		...(options.getKeeperFetchOutcome ? { getKeeperFetchOutcome: options.getKeeperFetchOutcome } : {}),
 		isCodex,
 		onDispatch: (h) => {
 			for (const listener of dispatches) {

@@ -130,6 +130,7 @@ export function createProvimuxExtension(options?: ProvimuxExtensionOptions): Ext
 			startState,
 			gateway,
 			getKeeperFetchMode: (fn) => bridgeHost.getKeeperFetchMode(fn),
+			getKeeperFetchOutcome: (fn) => bridgeHost.getKeeperFetchOutcome(fn),
 			onOutcome: (event) => bridgeHost.onTurnOutcome(event),
 		});
 		const { streamSimple, closeWebSockets } = await oauth.setupCodexTransport({

@@ -51,6 +51,7 @@ export interface GatewayCapabilities {
 	readonly protocol: GatewayProtocolStatus;
 	readonly rebindPending: boolean;
 	readonly keeperPinSupported: boolean;
+	readonly keeperOutcomesSupported: boolean;
 	readonly sessionRouteSupported: boolean;
 	readonly keeperMessagesUrl: string | null;
 	readonly endpoints: GatewayEndpointsView | null;
@@ -90,6 +91,38 @@ export type ConfirmedTurnOutcomeEvent =
 			readonly reason: P3.UnattributedReason;
 	  });
 
+export interface KeeperTurnBase {
+	readonly version: 3;
+	readonly agentDir: string;
+	readonly instanceScope?: string;
+	readonly sessionId: string | undefined;
+	readonly providerId: typeof PROVIDER_ID;
+	readonly modelId: string;
+	readonly registeredApi: string;
+	readonly operation: "keeper_paid";
+	readonly dispatchAt: R.Instant;
+	readonly completedAt: R.Instant;
+	readonly sentFacts: Readonly<Partial<R.RequestFacts>>;
+	readonly usage: Readonly<Record<"input" | "output" | "cacheRead" | "cacheWrite", number>>;
+}
+
+export type KeeperTurnOutcome =
+	| (KeeperTurnBase & {
+			readonly kind: "attributed";
+			readonly receipt: R.AnsweredAttempt;
+			readonly settlement: {
+				readonly billing: R.Billing;
+				readonly reference: R.Reference | null;
+				readonly writeUsd: number | null;
+				readonly totalUsd: number | null;
+				readonly priceUnknown: boolean;
+			};
+	  })
+	| (KeeperTurnBase & {
+			readonly kind: "unattributed";
+			readonly reason: P3.UnattributedReason;
+	  });
+
 export interface WarmGuardView {
 	isAccountMarkedAgainst(account: string): boolean;
 	getDeclaredLifetimes(modelId: string): DeclaredLifetimes | undefined;
@@ -109,7 +142,11 @@ export interface ProvimuxBridgeV3 {
 	getCapabilities(): GatewayCapabilities;
 	getModelRoute(modelId: string): ModelRouteView | undefined;
 	getAllModelRoutes(): ReadonlyMap<string, ModelRouteView>;
-	registerKeeperFetch(fetchFn: typeof fetch, mode: KeeperFetchMode): () => void;
+	registerKeeperFetch(
+		fetchFn: typeof fetch,
+		mode: KeeperFetchMode,
+		onOutcome?: (outcome: KeeperTurnOutcome) => void,
+	): () => void;
 	onStartupUpdate(listener: () => void): () => void;
 	onConfirmedTurnOutcome(listener: (event: ConfirmedTurnOutcomeEvent) => void): () => void;
 	readonly warmGuard: WarmGuardView;
@@ -189,6 +226,7 @@ const DISPOSED_CAPS: GatewayCapabilities = Object.freeze({
 	protocol: { supported: false, reason: "not_configured" } as const,
 	rebindPending: false,
 	keeperPinSupported: false,
+	keeperOutcomesSupported: false,
 	sessionRouteSupported: false,
 	keeperMessagesUrl: null,
 	endpoints: null,
@@ -206,7 +244,10 @@ export class ProvimuxBridgeHost {
 	readonly bridge: ProvimuxBridgeV3;
 	private readonly opts: BridgeHostOptions;
 	private readonly agentDir: string;
-	private readonly keeperFetches = new WeakMap<typeof fetch, KeeperFetchMode>();
+	private readonly keeperFetches = new WeakMap<
+		typeof fetch,
+		{ readonly mode: KeeperFetchMode; readonly onOutcome?: (outcome: KeeperTurnOutcome) => void }
+	>();
 	private readonly startupListeners = new Set<() => void>();
 	private readonly outcomeListeners = new Set<(event: ConfirmedTurnOutcomeEvent) => void>();
 	private unsubEvents?: () => void;
@@ -253,11 +294,16 @@ export class ProvimuxBridgeHost {
 			getCapabilities: () => this.capabilities(),
 			getModelRoute: (modelId: string) => this.modelRoute(modelId),
 			getAllModelRoutes: () => this.allModelRoutes(),
-			registerKeeperFetch: (fetchFn: typeof fetch, mode: KeeperFetchMode) => {
+			registerKeeperFetch: (
+				fetchFn: typeof fetch,
+				mode: KeeperFetchMode,
+				onOutcome?: (outcome: KeeperTurnOutcome) => void,
+			) => {
 				if (this.disposed) return () => {};
-				this.keeperFetches.set(fetchFn, mode);
+				const entry = { mode, ...(typeof onOutcome === "function" ? { onOutcome } : {}) };
+				this.keeperFetches.set(fetchFn, entry);
 				return () => {
-					if (this.keeperFetches.get(fetchFn) === mode) this.keeperFetches.delete(fetchFn);
+					if (this.keeperFetches.get(fetchFn) === entry) this.keeperFetches.delete(fetchFn);
 				};
 			},
 			onStartupUpdate: (listener: () => void) => this.addListener(this.startupListeners, listener),
@@ -276,7 +322,61 @@ export class ProvimuxBridgeHost {
 	}
 
 	getKeeperFetchMode = (fetchFn: typeof fetch): KeeperFetchMode | undefined =>
-		this.disposed ? undefined : this.keeperFetches.get(fetchFn);
+		this.disposed ? undefined : this.keeperFetches.get(fetchFn)?.mode;
+
+	/** Return a single-shot per-attempt formatter delivering `attributed` or `unattributed` `keeper_paid` outcomes to the caller's callback. */
+	getKeeperFetchOutcome = (fetchFn: typeof fetch): ((event: P3.KeeperAttemptOutcome) => void) | undefined => {
+		if (this.disposed) return undefined;
+		const cb = this.keeperFetches.get(fetchFn)?.onOutcome;
+		if (!cb) return undefined;
+		let delivered = false;
+		return (event: P3.KeeperAttemptOutcome) => {
+			if (delivered || this.disposed) return;
+			const { attempt } = event;
+			if (attempt.providerId !== PROVIDER_ID || attempt.operation !== "keeper_paid") return;
+			delivered = true;
+			const catalog = this.opts.readingsClient.getCatalog();
+			const base: KeeperTurnBase = {
+				version: PROVIMUX_BRIDGE_VERSION,
+				agentDir: this.agentDir,
+				...(this.opts.instanceScope !== undefined ? { instanceScope: this.opts.instanceScope } : {}),
+				sessionId: attempt.sessionId,
+				providerId: PROVIDER_ID,
+				modelId: attempt.modelId,
+				registeredApi: attempt.registeredApi,
+				operation: "keeper_paid",
+				dispatchAt: attempt.dispatchAt,
+				completedAt: attempt.completedAt,
+				sentFacts: buildSentFacts(catalog, attempt),
+				usage: Object.freeze({ ...attempt.usage }),
+			};
+			let payload: KeeperTurnOutcome;
+			if (event.kind === "attributed") {
+				const settled = settleConfirmedAttempt(catalog, attempt, {
+					adds: answeringAdds(this.opts.gateway.accountsFor(attempt.modelId), event.receipt.account),
+				});
+				payload = Object.freeze({
+					...base,
+					kind: "attributed",
+					receipt: event.receipt,
+					settlement: Object.freeze({
+						billing: settled?.billing ?? null,
+						reference: settled?.reference ?? null,
+						writeUsd: settled?.writeUsd ?? null,
+						totalUsd: settled && !settled.priceUnknown ? settled.totalUsd : null,
+						priceUnknown: settled?.priceUnknown ?? true,
+					}),
+				});
+			} else {
+				payload = Object.freeze({
+					...base,
+					kind: "unattributed",
+					reason: event.reason,
+				});
+			}
+			safeCall(() => cb(payload));
+		};
+	};
 
 	namesAnswers = (): boolean => this.namedBefore || this.opts.gateway.isProtocol3();
 
@@ -312,7 +412,7 @@ export class ProvimuxBridgeHost {
 	onTurnOutcome(event: P3.TurnOutcomeEvent): void {
 		if (this.disposed) return;
 		const { attempt } = event;
-		if (attempt.providerId !== PROVIDER_ID) return;
+		if (attempt.providerId !== PROVIDER_ID || attempt.operation === "keeper_paid") return;
 		const catalog = this.opts.readingsClient.getCatalog();
 		const base: ConfirmedTurnBase = {
 			version: PROVIMUX_BRIDGE_VERSION,
@@ -395,6 +495,7 @@ export class ProvimuxBridgeHost {
 				protocol: { supported: false, reason: "rebind_pending" } as const,
 				rebindPending: true,
 				keeperPinSupported: false,
+				keeperOutcomesSupported: false,
 				sessionRouteSupported: false,
 				keeperMessagesUrl,
 				endpoints,
@@ -406,6 +507,7 @@ export class ProvimuxBridgeHost {
 			protocol,
 			rebindPending: false,
 			keeperPinSupported: protocol.supported && this.opts.gateway.keeperPinSupported(),
+			keeperOutcomesSupported: true,
 			sessionRouteSupported: protocol.supported,
 			keeperMessagesUrl,
 			endpoints,

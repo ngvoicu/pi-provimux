@@ -40,6 +40,7 @@ import {
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
 	type ConfirmedTurnOutcomeEvent,
+	type KeeperTurnOutcome,
 	PROVIMUX_BRIDGE_CHANNEL,
 	PROVIMUX_BRIDGE_VERSION,
 	ProvimuxBridgeHost,
@@ -1079,6 +1080,7 @@ describe("rebindPending gating, unattributed_ordinary invalidation, and Keeper f
 				isProtocol3: () => true,
 				getApiKey: () => "sk-pinned",
 				getKeeperFetchMode: (fn) => host.getKeeperFetchMode(fn),
+				getKeeperFetchOutcome: (fn) => host.getKeeperFetchOutcome(fn),
 				onOutcome,
 			},
 		};
@@ -1167,12 +1169,13 @@ describe("rebindPending gating, unattributed_ordinary invalidation, and Keeper f
 			expect(wrapSpy).not.toHaveBeenCalled();
 			unreg();
 
-			// 3. unpinned_responses -> strips sideband receipt cleanly, sends X-Provimux-Protocol: 3, emits 0 outcomes!
+			// 3. unpinned_responses -> strips sideband receipt cleanly, sends X-Provimux-Protocol: 3, emits 0 bridge outcomes and delivers to per-fetch onOutcome!
 			requests.length = 0;
 			mode = "responses";
 			const respFetch = (async (input: string | URL | Request, init?: RequestInit) =>
 				fetch(input, init)) as typeof fetch;
-			host.bridge.registerKeeperFetch(respFetch, "unpinned_responses");
+			const keeperOutcomes: KeeperTurnOutcome[] = [];
+			host.bridge.registerKeeperFetch(respFetch, "unpinned_responses", (ev) => keeperOutcomes.push(ev));
 			let seenBySdk = "";
 			const fakeResponsesImpl = {
 				stream: (_m: any, _c: any, opts: any) => {
@@ -1215,8 +1218,10 @@ describe("rebindPending gating, unattributed_ordinary invalidation, and Keeper f
 				expect(requests[0]!.p3).toBe("3");
 				expect(seenBySdk).not.toContain("provimux.answered_attempt");
 				expect(seenBySdk).toContain("response.completed");
-				expect(outcomes).toHaveLength(1);
-				expect(outcomes[0]).toMatchObject({
+				expect(outcomes).toEqual([]);
+				expect(keeperOutcomes).toHaveLength(1);
+				expect(Object.isFrozen(keeperOutcomes[0])).toBe(true);
+				expect(keeperOutcomes[0]).toMatchObject({
 					kind: "attributed",
 					operation: "keeper_paid",
 					modelId: "gpt-5",

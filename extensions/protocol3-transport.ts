@@ -16,8 +16,8 @@ export const PROVIMUX_REQUEST_ID_FIELD = "provimux_request_id" as const;
 export const PROVIMUX_KEEPER_PIN_HEADER = "x-provimux-keeper-pin" as const;
 export const PROVIMUX_KEEPER_MESSAGES_PATH = "/v1/provimux/keeper/messages" as const;
 
-export type TurnOperationKind = "ordinary" | "builtin_warm" | "keeper_paid";
-export type InternalOperationKind = TurnOperationKind;
+export type TurnOperationKind = "ordinary" | "builtin_warm";
+export type InternalOperationKind = TurnOperationKind | "keeper_paid";
 export type KeeperFetchMode = "guarded_messages" | "unpinned_responses";
 export type UnattributedReason = "no_receipt" | "uncorrelated" | "invalid_receipt" | "protocol_unnegotiated";
 export type AuthHeaderInfo = { readonly kind?: string; readonly provider?: string; readonly host?: string };
@@ -56,6 +56,13 @@ export type TurnOutcomeEvent =
 			readonly attempt: ConfirmedAttempt;
 			readonly reason: UnattributedReason;
 	  };
+export type KeeperAttemptOutcome =
+	| { readonly kind: "attributed"; readonly attempt: ConfirmedAttempt; readonly receipt: AnsweredAttempt }
+	| {
+			readonly kind: "unattributed";
+			readonly attempt: ConfirmedAttempt;
+			readonly reason: UnattributedReason;
+	  };
 export type SentAttemptHandle = {
 	readonly provider: string;
 	readonly model: TransportModelLike;
@@ -67,6 +74,7 @@ export type AttemptTrackerOptions = TurnMeta & {
 	signal?: AbortSignal;
 	now?: () => number;
 	onOutcome?: (e: TurnOutcomeEvent) => void;
+	onKeeperOutcome?: (e: KeeperAttemptOutcome) => void;
 };
 export type StreamTransportConfig = {
 	readonly providerId: string;
@@ -74,6 +82,7 @@ export type StreamTransportConfig = {
 	readonly getApiKey?: () => string | undefined;
 	readonly keeperFetches?: WeakMap<typeof fetch, KeeperFetchMode>;
 	readonly getKeeperFetchMode?: (fn: typeof fetch) => KeeperFetchMode | undefined;
+	readonly getKeeperFetchOutcome?: (fn: typeof fetch) => ((e: KeeperAttemptOutcome) => void) | undefined;
 	readonly isCodex?: boolean;
 	readonly onDispatch?: (h: SentAttemptHandle) => void;
 	readonly onOutcome?: (e: TurnOutcomeEvent) => void;
@@ -226,7 +235,7 @@ export class AttemptTracker {
 			: this.o.protocolNegotiated
 				? (this.s.reason ?? "no_receipt")
 				: "protocol_unnegotiated";
-		const { signal: _s, now: _n, onOutcome, ...meta } = this.o;
+		const { signal: _s, now: _n, onOutcome, onKeeperOutcome, ...meta } = this.o;
 		const attempt: ConfirmedAttempt = {
 			...meta,
 			version: 3,
@@ -241,8 +250,21 @@ export class AttemptTracker {
 			stopReason: stop,
 		};
 		attachConfirmedAttempt(msg, attempt);
-		if (receipt) onOutcome?.({ kind: "attributed", attempt, receipt });
-		else if (meta.operation === "ordinary") onOutcome?.({ kind: "unattributed_ordinary", attempt, reason: reason! });
+		if (meta.operation === "keeper_paid") {
+			if (onKeeperOutcome) {
+				try {
+					onKeeperOutcome(
+						receipt
+							? { kind: "attributed", attempt, receipt }
+							: { kind: "unattributed", attempt, reason: reason! },
+					);
+				} catch {}
+			}
+		} else if (receipt) {
+			onOutcome?.({ kind: "attributed", attempt, receipt });
+		} else if (meta.operation === "ordinary") {
+			onOutcome?.({ kind: "unattributed_ordinary", attempt, reason: reason! });
+		}
 		return attempt;
 	}
 }
@@ -427,6 +449,8 @@ export function wrapStreamWithProtocol3<M extends TransportModelLike, C, O exten
 		}
 		const p3 = cfg.isProtocol3();
 		const op = classifyOperation(raw, keeperMode);
+		const onKeeperOutcome =
+			callerFetch && op === "keeper_paid" ? cfg.getKeeperFetchOutcome?.(callerFetch) : undefined;
 		const providerId = model.provider || cfg.providerId;
 		const tracker = new AttemptTracker({
 			providerId,
@@ -438,6 +462,7 @@ export function wrapStreamWithProtocol3<M extends TransportModelLike, C, O exten
 			signal: raw.signal instanceof AbortSignal ? raw.signal : undefined,
 			now: cfg.now,
 			onOutcome: cfg.onOutcome,
+			...(onKeeperOutcome ? { onKeeperOutcome } : {}),
 		});
 		const headers =
 			cfg.isCodex && p3
