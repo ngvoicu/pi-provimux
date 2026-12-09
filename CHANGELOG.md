@@ -4,6 +4,24 @@ To update an installed pi-provimux to any version below: `pi update --extension 
 `pi update --extension git:github.com/ngvoicu/pi-provimux` for a Git install), then restart each Pi that is open (quit
 it and start it again; `/reload` is not enough). A bare `pi update` updates Pi itself, not this extension.
 
+## 105.1.3
+
+Maintenance release tightening virtual-model registration and cost settlement, isolating background `keeper_paid` outcomes on `provimux:bridge:v3`, finalizing `max_output_tokens` incomplete Responses turns, and hardening cache, multi-instance, and runtime hygiene. Backward-compatible with Provimux `>= 8.1.15-pmx.2` and `pi-cache-keeper >= 0.13.0`.
+
+- **Primary-tier virtual-model registration:** scopes route evaluation, wire format selection, pricing, declared cache lifetimes, and cached repricing (`repriceAt()`) to the highest-priority account tier (`forecastAccounts(accounts)`), while keeping shard prefetch refs, fallback source labels, and stored route metadata (`kept.route`) on the full protocol-3 account list.
+- **Unqualified alias upstream format resolution:** adds `uniqueExpectedModel()` so unqualified renamed virtual models resolve built-in `anthropic-messages` / `openai-responses` entries when every primary-tier account agrees on a single upstream model within allowed providers—preserving exact matches first and failing closed on vendor prefixes, mixed models, disallowed providers, or unknown entries.
+- **Fail-closed `entry: null` settlement:** settles confirmed protocol-3 receipts carrying `entry: null` to `UNKNOWN_COST` (`priceUnknown: true`) instead of keeping the primary route's registered cost estimate, and zeroes total cost whenever `priceUnknown` is set.
+- **Per-fetch `keeper_paid` outcomes & bridge compatibility:** keeps 1-argument `onConfirmedTurnOutcome` listeners restricted strictly to `ordinary` and `builtin_warm` operations (preventing `pi-cache-keeper` `0.13.0` from treating background `keeper_paid` sends as ordinary turns). Extends `registerKeeperFetch(fetchFn, mode, onOutcome?)` with an optional single-shot, exception-safe per-fetch callback returning frozen attributed and unattributed (`no_receipt`, `invalid_receipt`, `uncorrelated`, `protocol_unnegotiated`) outcomes, and exposes `keeperOutcomesSupported` on `GatewayCapabilities`.
+- **Responses `max_output_tokens` incomplete finalization:** finalizes protocol-3 outcomes for `response.incomplete` (and `response.completed` / `response.done` with status `"incomplete"`) when there is no error and `incomplete_details.reason === "max_output_tokens"` across both `keeper_paid` and ordinary turns—preserving request IDs, provisional receipts, and WebSocket `wsResId` validation, skipping early WebSocket attempt reset only for that case, and exposing optional `stopReason` on `KeeperTurnBase`. All other incomplete payloads continue to reset attempt state.
+- **Warm guard handoff scoping:** removes the blanket `keeperActive` short-circuit in `CacheLifetimes.decide()` so Pi's built-in cache warmer can run on idle periods not owned by `pi-cache-keeper`, while keeping `setKeeperActive` on `provimux:bridge:v3` for backward compatibility.
+- **Codex module cache hardening:** defaults the patched Codex module cache to `<agentDir>/tmp/codex-cache` (or a UID-scoped temp directory) with `0700` non-symlink directory validation, atomic `0600` temp-file rename, and SHA-256 verification.
+- **Multi-instance isolation & provider re-wrapping:** partitions `processStart` / `startRecord` by canonical `(agentDir, instanceScope)` and re-wraps native API providers when provider object identity changes after `resetApiProviders`.
+- **Pi 1.8 `pi-virtual` support:** handles `pi-virtual` models in the unknown-context-window guard, proactive compaction physical lookup, and answered footer.
+- **`ReadingsClient` & runtime hygiene:** flushes uncommitted disk cache entries within TTL, preserves `catalog.latest` on caller abort, fixes the dead `allNullCard` check, adds `AbortSignal` support to `waitForPauseToEnd`, and makes SSE receipt stripping `O(N)` across multi-chunk frames.
+- **Strip-only TypeScript compatibility:** removes constructor parameter properties and enables `erasableSyntaxOnly` in `tsconfig.json` for native Node type stripping.
+
+**Update** with `pi update --extension npm:pi-provimux`, then restart Pi.
+
 ## 105.1.2
 
 **Breaking: requires Provimux `>= 8.1.15-pmx.2` for full metadata and routing, and `pi-cache-keeper >= 0.13.0` when
