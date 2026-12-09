@@ -104,6 +104,7 @@ export interface KeeperTurnBase {
 	readonly completedAt: R.Instant;
 	readonly sentFacts: Readonly<Partial<R.RequestFacts>>;
 	readonly usage: Readonly<Record<"input" | "output" | "cacheRead" | "cacheWrite", number>>;
+	readonly stopReason?: string;
 }
 
 export type KeeperTurnOutcome =
@@ -349,6 +350,7 @@ export class ProvimuxBridgeHost {
 				completedAt: attempt.completedAt,
 				sentFacts: buildSentFacts(catalog, attempt),
 				usage: Object.freeze({ ...attempt.usage }),
+				stopReason: attempt.stopReason,
 			};
 			let payload: KeeperTurnOutcome;
 			if (event.kind === "attributed") {

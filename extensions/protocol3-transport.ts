@@ -96,6 +96,15 @@ const KEEPER_PATH_RE = /\/v1\/provimux\/keeper\/messages\/?(?:[?#]|$)/;
 const BAD_STOPS = new Set(["", "error", "aborted", "pending"]);
 const FAILED_STATUS = new Set(["failed", "incomplete", "cancelled"]);
 const RESET_EVENTS = new Set(["response.failed", "response.incomplete", "error"]);
+const isMaxOutputTokensIncomplete = (data: Rec): boolean => {
+	if (data.error != null) return false;
+	const res = isObj(data.response) ? data.response : undefined;
+	if (!res || res.error != null) return false;
+	const st = typeof res.status === "string" ? res.status : "";
+	if (st !== "" && st !== "incomplete") return false;
+	const details = isObj(res.incomplete_details) ? res.incomplete_details : undefined;
+	return details?.reason === "max_output_tokens";
+};
 const trimStr = (v: unknown) => (typeof v === "string" && v.trim() ? v.trim() : undefined);
 const nonNeg = (v: unknown) => (typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : 0);
 const readUsage = (m: unknown) =>
@@ -205,12 +214,17 @@ export class AttemptTracker {
 		if (!this.active() || !isObj(data)) return;
 		const t = typeof data.type === "string" ? data.type : "";
 		if (t === "message_stop") this.s.term = 1;
-		else if (t === "response.completed" || t === "response.done") {
+		else if (
+			t === "response.completed" ||
+			t === "response.done" ||
+			(t === "response.incomplete" && isMaxOutputTokensIncomplete(data))
+		) {
 			const res = isObj(data.response) ? data.response : undefined;
 			const st = typeof res?.status === "string" ? res.status : "";
 			if (!this.httpSeen && this.s.wsResId && typeof res?.id === "string" && res.id !== this.s.wsResId)
 				this.fail("uncorrelated");
-			else if (FAILED_STATUS.has(st)) Object.assign(this.s, { term: -1, prov: null });
+			else if (FAILED_STATUS.has(st) && !(st === "incomplete" && isMaxOutputTokensIncomplete(data)))
+				Object.assign(this.s, { term: -1, prov: null });
 			else this.s.term = 1;
 		} else if (RESET_EVENTS.has(t)) this.s = fresh();
 	}

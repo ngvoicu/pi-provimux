@@ -274,7 +274,7 @@ export function getScopedCodexWebSocketDebugStats(instanceId, sessionId) {
                         delete parsed.provimux_request_id;
                     }
                 }
-                else if (type === "response.failed" || type === "response.incomplete" || type === "error") {
+                else if (type === "response.failed" || type === "error" || (type === "response.incomplete" && !(parsed.error == null && parsed.response != null && typeof parsed.response === "object" && parsed.response.error == null && (typeof parsed.response.status !== "string" || parsed.response.status === "" || parsed.response.status === "incomplete") && parsed.response.incomplete_details?.reason === "max_output_tokens"))) {
                     wsHooks?.onAttemptReset?.();
                 }`,
 		)

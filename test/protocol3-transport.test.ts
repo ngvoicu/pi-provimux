@@ -1430,3 +1430,189 @@ describe("7. Regime-aware settlement from ConfirmedAttempt + v2 ReadingsCatalog"
 		expect(ultraAfter.cost.output).toBeCloseTo((1000 * 240) / 1e6, 12);
 	});
 });
+
+describe("response.incomplete max_output_tokens handling", () => {
+	const mkReceipt = (reqId: string, acct = marker("inc-primary")) =>
+		answeredAttempt({
+			request_id: reqId,
+			attempt_id: "att-1",
+			account: acct,
+			entry: "openai/gpt-5",
+			api: "responses",
+		});
+
+	const lengthMsg = { stopReason: "length", usage: { input: 40, output: 16, cacheRead: 100_000, cacheWrite: 0 } };
+
+	it("keeper_paid emits attributed when receipt precedes response.incomplete (max_output_tokens) and unattributed no_receipt when absent", () => {
+		const attributed: KeeperAttemptOutcome[] = [];
+		const ordinary: TurnOutcomeEvent[] = [];
+		const tAttr = new AttemptTracker({
+			providerId: "provimux",
+			modelId: "gpt-5",
+			registeredApi: "openai-responses",
+			operation: "keeper_paid",
+			protocolNegotiated: true,
+			onKeeperOutcome: (e) => attributed.push(e),
+			onOutcome: (e) => ordinary.push(e),
+		});
+		const rec = mkReceipt("req-inc-1");
+		tAttr.onHttpAttemptStart(new Headers({ "x-provimux-request-id": "req-inc-1" }));
+		tAttr.onProvisionalReceipt(rec);
+		tAttr.onProviderStreamEvent({
+			type: "response.incomplete",
+			response: { id: "r1", status: "incomplete", incomplete_details: { reason: "max_output_tokens" } },
+		});
+		const confirmed = tAttr.finalize({ ok: true, message: lengthMsg });
+		expect(confirmed?.receipt).toEqual(rec);
+		expect(confirmed?.stopReason).toBe("length");
+		expect(ordinary).toHaveLength(0);
+		expect(attributed).toHaveLength(1);
+		expect(attributed[0]?.kind).toBe("attributed");
+
+		const unattributed: KeeperAttemptOutcome[] = [];
+		const tNoRec = new AttemptTracker({
+			providerId: "provimux",
+			modelId: "gpt-5",
+			registeredApi: "openai-responses",
+			operation: "keeper_paid",
+			protocolNegotiated: true,
+			onKeeperOutcome: (e) => unattributed.push(e),
+		});
+		tNoRec.onHttpAttemptStart(new Headers({ "x-provimux-request-id": "req-inc-2" }));
+		tNoRec.onProviderStreamEvent({
+			type: "response.incomplete",
+			response: { id: "r2", status: "incomplete", incomplete_details: { reason: "max_output_tokens" } },
+		});
+		const unconf = tNoRec.finalize({ ok: true, message: lengthMsg });
+		expect(unconf?.receipt).toBeNull();
+		expect(unconf?.unattributedReason).toBe("no_receipt");
+		expect(unattributed).toEqual([
+			expect.objectContaining({
+				kind: "unattributed",
+				reason: "no_receipt",
+				attempt: expect.objectContaining({ stopReason: "length" }),
+			}),
+		]);
+	});
+
+	it("ordinary turns finalize uniformly on response.incomplete (max_output_tokens) and on response.completed/done with incomplete max_output_tokens", () => {
+		const events: TurnOutcomeEvent[] = [];
+		for (const [idx, type] of (["response.incomplete", "response.completed", "response.done"] as const).entries()) {
+			const reqId = `req-ord-${idx}`;
+			const t = new AttemptTracker({
+				providerId: "provimux",
+				modelId: "gpt-5",
+				registeredApi: "openai-responses",
+				operation: "ordinary",
+				protocolNegotiated: true,
+				onOutcome: (e) => events.push(e),
+			});
+			t.onHttpAttemptStart(new Headers({ "x-provimux-request-id": reqId }));
+			t.onProvisionalReceipt(mkReceipt(reqId));
+			t.onProviderStreamEvent({
+				type,
+				response: { id: `r-${idx}`, status: "incomplete", incomplete_details: { reason: "max_output_tokens" } },
+			});
+			expect(t.finalize({ ok: true, message: lengthMsg })?.receipt?.request_id).toBe(reqId);
+		}
+		expect(events.map((e) => e.kind)).toEqual(["attributed", "attributed", "attributed"]);
+
+		// response.completed carrying status "incomplete" with content_filter fails closed (term = -1).
+		const rejected: KeeperAttemptOutcome[] = [];
+		const tBadStatus = new AttemptTracker({
+			providerId: "provimux",
+			modelId: "gpt-5",
+			registeredApi: "openai-responses",
+			operation: "keeper_paid",
+			protocolNegotiated: true,
+			onKeeperOutcome: (e) => rejected.push(e),
+		});
+		tBadStatus.onHttpAttemptStart(new Headers({ "x-provimux-request-id": "req-bad-st" }));
+		tBadStatus.onProvisionalReceipt(mkReceipt("req-bad-st"));
+		tBadStatus.onProviderStreamEvent({
+			type: "response.completed",
+			response: { id: "r-bad", status: "incomplete", incomplete_details: { reason: "content_filter" } },
+		});
+		expect(tBadStatus.finalize({ ok: true, message: lengthMsg })).toBeNull();
+		expect(rejected).toHaveLength(0);
+	});
+
+	it("validates wsResId identically on response.incomplete (max_output_tokens)", () => {
+		const sock = {};
+		const okOut: KeeperAttemptOutcome[] = [];
+		const tOk = new AttemptTracker({
+			providerId: "provimux",
+			modelId: "gpt-5",
+			registeredApi: "openai-codex-responses",
+			operation: "keeper_paid",
+			protocolNegotiated: true,
+			onKeeperOutcome: (e) => okOut.push(e),
+		});
+		tOk.onWsTurnStart({ socket: sock, requestId: "ws-1", responseId: "resp-ws-1" });
+		tOk.onProvisionalReceipt(mkReceipt("ws-1"));
+		tOk.onProviderStreamEvent({
+			type: "response.incomplete",
+			response: { id: "resp-ws-1", status: "incomplete", incomplete_details: { reason: "max_output_tokens" } },
+		});
+		expect(tOk.finalize({ ok: true, message: lengthMsg })?.receipt?.request_id).toBe("ws-1");
+		expect(okOut[0]?.kind).toBe("attributed");
+
+		const badOut: KeeperAttemptOutcome[] = [];
+		const tMismatch = new AttemptTracker({
+			providerId: "provimux",
+			modelId: "gpt-5",
+			registeredApi: "openai-codex-responses",
+			operation: "keeper_paid",
+			protocolNegotiated: true,
+			onKeeperOutcome: (e) => badOut.push(e),
+		});
+		tMismatch.onWsTurnStart({ socket: sock, requestId: "ws-2", responseId: "resp-ws-2" });
+		tMismatch.onProvisionalReceipt(mkReceipt("ws-2"));
+		tMismatch.onProviderStreamEvent({
+			type: "response.incomplete",
+			response: { id: "resp-ws-other", status: "incomplete", incomplete_details: { reason: "max_output_tokens" } },
+		});
+		expect(tMismatch.finalize({ ok: true, message: lengthMsg })).toBeNull();
+		expect(badOut).toHaveLength(0);
+	});
+
+	it("resets tracker state and emits no outcome for response.incomplete without max_output_tokens or with error", () => {
+		const payloads = [
+			{
+				type: "response.incomplete",
+				response: { id: "r1", status: "incomplete", incomplete_details: { reason: "content_filter" } },
+			},
+			{
+				type: "response.incomplete",
+				response: { id: "r2", status: "incomplete", incomplete_details: { reason: "interrupted" } },
+			},
+			{ type: "response.incomplete", response: { id: "r3", status: "incomplete" } },
+			{ type: "response.incomplete" },
+			{
+				type: "response.incomplete",
+				response: {
+					id: "r4",
+					status: "incomplete",
+					error: { message: "boom" },
+					incomplete_details: { reason: "max_output_tokens" },
+				},
+			},
+		];
+		for (const [idx, payload] of payloads.entries()) {
+			const out: KeeperAttemptOutcome[] = [];
+			const t = new AttemptTracker({
+				providerId: "provimux",
+				modelId: "gpt-5",
+				registeredApi: "openai-responses",
+				operation: "keeper_paid",
+				protocolNegotiated: true,
+				onKeeperOutcome: (e) => out.push(e),
+			});
+			t.onHttpAttemptStart(new Headers({ "x-provimux-request-id": `req-rst-${idx}` }));
+			t.onProvisionalReceipt(mkReceipt(`req-rst-${idx}`));
+			t.onProviderStreamEvent(payload);
+			expect(t.finalize({ ok: true, message: lengthMsg })).toBeNull();
+			expect(out).toHaveLength(0);
+		}
+	});
+});
