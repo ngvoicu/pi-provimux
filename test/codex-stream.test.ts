@@ -4,6 +4,7 @@ import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import type { Context, SimpleStreamOptions } from "@earendil-works/pi-ai";
 import { afterEach, describe, expect, it } from "vitest";
+import { isGptPrimaryRoute, moveGptInstructionsToInput } from "../extensions/codex-effort.ts";
 import {
 	computePatchedModuleCachePath,
 	loadProvimuxCodexStreams,
@@ -14,6 +15,10 @@ import {
 	wellKnownCodexModuleCandidates,
 	writePatchedModuleCache,
 } from "../extensions/codex-stream.ts";
+
+import type { GatewayAccount } from "../extensions/gateway.ts";
+import type { Ref } from "../extensions/readings/index.ts";
+import { accountRow } from "./provimux-fixture.ts";
 
 /** The developer item pi-ai builds from the system prompt. */
 function piDeveloperItem(text: string) {
@@ -1752,5 +1757,168 @@ describe("loadProvimuxCodexStreams", () => {
 		expect(typeof streams.streamSimple).toBe("function");
 		expect(typeof streams.stream).toBe("function");
 		expect(streams.api).toBe("provimux-codex-responses");
+	});
+});
+
+describe("moveGptInstructionsToInput and route-based GPT alias detection", () => {
+	const routeAccount = (
+		expected: string | null,
+		priority = 0,
+		extra: { answered?: string[]; withheld?: boolean; provider?: string } = {},
+	): GatewayAccount =>
+		accountRow(
+			{
+				provider: extra.provider ?? "codex",
+				kind: "oauth",
+				priority,
+				account: extra.withheld ? null : undefined,
+				expected: expected as Ref | null,
+				answered: extra.answered,
+			},
+			`${expected ?? "none"}-${priority}`,
+			"alias",
+		) as GatewayAccount;
+
+	const systemPrompt = "Follow the repository rules.";
+	const baseInput = [{ role: "user", content: [{ type: "input_text", text: "hi" }] }];
+
+	it("preserves single-argument moveGptInstructionsToInput behavior and supports optional forceGpt", () => {
+		const direct = moveGptInstructionsToInput({ model: "gpt-6-2-sol", instructions: systemPrompt, input: baseInput });
+		expect(direct).not.toHaveProperty("instructions");
+		expect(direct.input).toEqual([developerItem(systemPrompt), ...baseInput]);
+
+		const unforcedAlias = moveGptInstructionsToInput({ model: "sol", instructions: systemPrompt, input: baseInput });
+		expect(unforcedAlias.instructions).toBe(systemPrompt);
+		expect(unforcedAlias.input).toEqual(baseInput);
+
+		const forcedAlias = moveGptInstructionsToInput(
+			{ model: "sol", instructions: systemPrompt, input: baseInput },
+			true,
+		);
+		expect(forcedAlias).not.toHaveProperty("instructions");
+		expect(forcedAlias.input).toEqual([developerItem(systemPrompt), ...baseInput]);
+	});
+
+	it.each<{ name: string; route: GatewayAccount[] | undefined; expected: boolean }>([
+		{ name: "single GPT primary", route: [routeAccount("codex/gpt-6.2-sol", 10)], expected: true },
+		{ name: "mixed-case GPT primary", route: [routeAccount("openai/GPT-6.2-Sol", 10)], expected: true },
+		{
+			name: "GPT primary with non-GPT lower-priority fallback",
+			route: [routeAccount("codex/gpt-6.2-sol", 10), routeAccount("claude-subscription/claude-opus-5-5", 1)],
+			expected: true,
+		},
+		{
+			name: "GPT primary with GPT lower-priority fallback",
+			route: [routeAccount("codex/gpt-6.2-sol", 10), routeAccount("devin/gpt-6-2-sol", 1)],
+			expected: true,
+		},
+		{
+			name: "tied GPT primaries across providers",
+			route: [routeAccount("openai/gpt-6.2-sol", 10), routeAccount("openai-codex/gpt-6.2-sol", 10)],
+			expected: true,
+		},
+		{
+			name: "tied GPT primaries with hyphenated vs dotted GPT slugs",
+			route: [routeAccount("openai-codex/gpt-6.2-sol", 10), routeAccount("devin/gpt-6-2-sol", 10)],
+			expected: true,
+		},
+		{ name: "non-GPT alias muse", route: [routeAccount("meta/muse-2", 10, { provider: "meta" })], expected: false },
+		{
+			name: "mixed tied GPT and non-GPT primary",
+			route: [routeAccount("openai/gpt-6.2-sol", 10), routeAccount("anthropic/claude-opus-5-5", 10)],
+			expected: false,
+		},
+		{ name: "expected: null primary", route: [routeAccount(null, 10)], expected: false },
+		{
+			name: "tied GPT and expected: null primary",
+			route: [routeAccount("openai/gpt-6.2-sol", 10), routeAccount(null, 10)],
+			expected: false,
+		},
+		{ name: "withheld forecast: null primary", route: [routeAccount(null, 10, { withheld: true })], expected: false },
+		{
+			name: "primary whose answered ref is non-GPT overrides GPT expected",
+			route: [routeAccount("openai-codex/gpt-6.2-sol", 10, { answered: ["anthropic/claude-opus-5-5"] })],
+			expected: false,
+		},
+		{ name: "empty route", route: [], expected: false },
+		{ name: "undefined route", route: undefined, expected: false },
+	])("isGptPrimaryRoute: $name -> $expected", ({ route, expected }) => {
+		expect(isGptPrimaryRoute(route)).toBe(expected);
+	});
+
+	it.each<{ name: string; id: string; route?: GatewayAccount[]; hookModel?: string; shouldMove: boolean }>([
+		{ name: "direct gpt-6-2-sol without route", id: "gpt-6-2-sol", shouldMove: true },
+		{
+			name: "alias sol backed by GPT primary",
+			id: "sol",
+			route: [routeAccount("codex/gpt-6.2-sol", 10)],
+			shouldMove: true,
+		},
+		{
+			name: "alias zeus backed by GPT primary + non-GPT fallback",
+			id: "zeus",
+			route: [routeAccount("codex/gpt-6.2-sol", 10), routeAccount("claude-subscription/claude-opus-5-5", 1)],
+			shouldMove: true,
+		},
+		{
+			name: "alias sol backed by GPT primary + GPT fallback",
+			id: "sol",
+			route: [routeAccount("codex/gpt-6.2-sol", 10), routeAccount("devin/gpt-6-2-sol", 1)],
+			shouldMove: true,
+		},
+		{
+			name: "alias zeus backed by tied GPT primaries",
+			id: "zeus",
+			route: [routeAccount("openai/gpt-6.2-sol", 10), routeAccount("openai-codex/gpt-6.2-sol", 10)],
+			shouldMove: true,
+		},
+		{ name: "non-GPT alias muse", id: "muse", route: [routeAccount("meta/muse-2", 10)], shouldMove: false },
+		{
+			name: "mixed tied GPT + Claude primary",
+			id: "sol",
+			route: [routeAccount("openai/gpt-6.2-sol", 10), routeAccount("anthropic/claude-opus-5-5", 10)],
+			shouldMove: false,
+		},
+		{ name: "expected: null primary", id: "sol", route: [routeAccount(null, 10)], shouldMove: false },
+		{
+			name: "hook rewrites GPT-routed alias to non-GPT model id",
+			id: "sol",
+			route: [routeAccount("codex/gpt-6.2-sol", 10)],
+			hookModel: "claude-opus-5-5",
+			shouldMove: false,
+		},
+	])("streamSimple hook instructions placement: $name", async ({ id, route, hookModel, shouldMove }) => {
+		const streams = await loadProvimuxCodexStreams(["provimux"]);
+		const captured: CapturedRequest[] = [];
+		const model = { ...midConvoModel(false), id, ...(route ? { route } : {}) };
+		const result = await streams
+			.streamSimple(
+				model as any,
+				{ messages: [userMessage("question")] },
+				{
+					apiKey: "sk-test",
+					transport: "sse",
+					fetch: cannedSseFetch(captured),
+					sessionId: "alias-gpt-prompt-test",
+					onPayload: (payload) => ({
+						...(payload as Record<string, unknown>),
+						...(hookModel ? { model: hookModel } : {}),
+						instructions: systemPrompt,
+						input: baseInput,
+					}),
+				},
+			)
+			.result();
+
+		expect(result.errorMessage).toBeUndefined();
+		expect(captured).toHaveLength(1);
+		const { body } = captured[0]!;
+		if (shouldMove) {
+			expect(body).not.toHaveProperty("instructions");
+			expect(body.input).toEqual([developerItem(systemPrompt), ...baseInput]);
+		} else {
+			expect(body.instructions).toBe(systemPrompt);
+			expect(body.input).toEqual(baseInput);
+		}
 	});
 });

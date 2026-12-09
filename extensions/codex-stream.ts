@@ -8,6 +8,7 @@ import { pathToFileURL } from "node:url";
 import type { Api, AssistantMessageEventStream, Context, Model, SimpleStreamOptions } from "@earendil-works/pi-ai";
 import {
 	ensureTranscriptContext,
+	isGptPrimaryRoute,
 	moveGptInstructionsToInput,
 	reshapeConfigurationUpdates,
 	wrapStreamForServiceTier,
@@ -22,6 +23,7 @@ import {
 	SERVICE_TIER_PRICING_PATCH,
 } from "./codex-loader.ts";
 import type { FastServiceTier } from "./fast.ts";
+import type { GatewayAccount } from "./gateway.ts";
 import { canonicalDir } from "./readings/cache.ts";
 import { withSupportedEfforts, withSupportedLevel } from "./thinking-levels.ts";
 
@@ -389,7 +391,8 @@ export async function loadProvimuxCodexStreams(
 				const nextPayload = await streamOptions?.onPayload?.(payload, payloadModel);
 				const effective = nextPayload === undefined ? payload : nextPayload;
 				if (!effective || typeof effective !== "object" || Array.isArray(effective)) return effective;
-				const stated = (model as unknown as { reasoningDefault?: unknown }).reasoningDefault;
+				const modelMeta = model as unknown as { reasoningDefault?: unknown; route?: readonly GatewayAccount[] };
+				const stated = modelMeta.reasoningDefault;
 				const reshaped = withSupportedEfforts(
 					model,
 					reshapeConfigurationUpdates(
@@ -397,7 +400,8 @@ export async function loadProvimuxCodexStreams(
 						typeof stated === "string" ? stated : undefined,
 					),
 				);
-				return moveGptInstructionsToInput(reshaped);
+				const sameModel = reshaped.model === undefined || reshaped.model === model.id;
+				return moveGptInstructionsToInput(reshaped, sameModel && isGptPrimaryRoute(modelMeta.route));
 			},
 		} as SimpleStreamOptions;
 	};

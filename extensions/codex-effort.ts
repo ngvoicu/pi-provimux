@@ -4,6 +4,9 @@
  */
 import type { Api, AssistantMessageEventStream, Context, Model, SimpleStreamOptions } from "@earendil-works/pi-ai";
 import type { FastServiceTier } from "./fast.ts";
+import { accountEntries, type GatewayAccount } from "./gateway.ts";
+import { forecastAccounts } from "./lifetimes.ts";
+import { splitRef } from "./readings/index.ts";
 
 export type CodexStreamFn = (
 	model: Model<Api>,
@@ -15,6 +18,17 @@ type PayloadHook = NonNullable<SimpleStreamOptions["onPayload"]>;
 
 function isGptModelId(id: unknown): boolean {
 	return typeof id === "string" && id.trim().toLowerCase().startsWith("gpt-");
+}
+
+/** True when the highest-priority route accounts are non-empty and every account entry resolves to a `gpt-*` model. */
+export function isGptPrimaryRoute(route: readonly GatewayAccount[] | undefined): boolean {
+	if (!Array.isArray(route)) return false;
+	const primary = forecastAccounts(route);
+	if (primary.length === 0) return false;
+	return primary.every((account) => {
+		const refs = accountEntries(account);
+		return refs.length > 0 && refs.every((ref) => isGptModelId(splitRef(ref)?.model));
+	});
 }
 
 /** Ensure a classic context with top-level systemPrompt/tools is represented as a TranscriptContext. */
@@ -41,9 +55,9 @@ export function ensureTranscriptContext(context: Context | { messages?: unknown[
 	};
 }
 
-/** Ensure a `gpt-` request carries its base prompt as the leading developer input item (never `instructions`). */
-export function moveGptInstructionsToInput(body: Record<string, unknown>): Record<string, unknown> {
-	if (!isGptModelId(body.model)) return body;
+/** Ensure a `gpt-` request (or GPT-routed alias) carries its base prompt as the leading developer input item (never `instructions`). */
+export function moveGptInstructionsToInput(body: Record<string, unknown>, forceGpt = false): Record<string, unknown> {
+	if (!forceGpt && !isGptModelId(body.model)) return body;
 	const { input, instructions, ...rest } = body;
 	if (input !== undefined && typeof input !== "string" && !Array.isArray(input)) return body;
 	const messages =
