@@ -4,6 +4,15 @@ To update an installed pi-provimux to any version below: `pi update --extension 
 `pi update --extension git:github.com/ngvoicu/pi-provimux` for a Git install), then restart each Pi that is open (quit
 it and start it again; `/reload` is not enough). A bare `pi update` updates Pi itself, not this extension.
 
+## 105.1.4
+
+Maintenance release extending GPT Responses developer-prompt placement to GPT-routed virtual models and adding provider-scoped billing region resolution for `anthropic` and `openai` entries. Backward-compatible with Provimux `>= 8.1.15-pmx.2` and `pi-cache-keeper >= 0.13.0`.
+
+- **GPT developer-prompt placement for GPT-routed aliases:** extends `moveGptInstructionsToInput(body, forceGpt = false)` with `isGptPrimaryRoute()` so renamed virtual models whose highest-priority route accounts (`forecastAccounts(route)`) are non-empty and all resolve to `gpt-*` upstream models (e.g. `sol`, `zeus`) place the base prompt as the leading developer input item when `payload.model` still matches `model.id`, keeping mixed primary tiers, unknown entries, and non-GPT routes unchanged.
+- **Provider-scoped billing `region` resolution:** adds `resolveBillingRegion()` (reused by `pricesAt()`, `settleConfirmedAttempt()`, and bridge `buildSentFacts()`) so `anthropic` and `openai` entries default to `"global"` matching Provimux's first-party hosts, with explicit `region` taking precedence (trimmed lowercase; `null`, blank, or non-string fails closed to `undefined`) and `sentBody.inference_geo` applied strictly when the non-empty set of `when.region`-guarded providers is `{"anthropic"}` (absent, `undefined`, or `null` defers; empty or invalid values fail closed). `google-vertex` and other cloud-regional (or mixed) providers remain fail-closed when `region` is omitted.
+
+**Update** with `pi update --extension npm:pi-provimux`, then restart Pi.
+
 ## 105.1.3
 
 Maintenance release tightening virtual-model registration and cost settlement, isolating background `keeper_paid` outcomes on `provimux:bridge:v3`, finalizing `max_output_tokens` incomplete Responses turns, and hardening cache, multi-instance, and runtime hygiene. Backward-compatible with Provimux `>= 8.1.15-pmx.2` and `pi-cache-keeper >= 0.13.0`.
