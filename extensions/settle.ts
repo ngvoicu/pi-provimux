@@ -5,13 +5,19 @@
  * - Uses `attempt.dispatchAt` for instant pricing (`date_range` / `utc_window`) and snapshot floor checks.
  * - Uses `receipt.api ?? undefined` (never backfilling null `receipt.api` from `registeredApi`).
  * - Uses `receipt.billing_mode ?? undefined` (never backfilling null `receipt.billing_mode` from `AccountForecast`).
- * - Leaves absent/unknown `region` as `undefined` (never coercing to `"global"`).
+ * - Resolves billing `region` via `resolveBillingRegion`: explicit `extra.region` wins (trimmed lowercase; `null`,
+ *   blank, or non-string fails closed to `undefined`); else `attempt.sentBody.inference_geo` is read only when the
+ *   non-empty set of `when.region`-guarded providers (reading text rates or known `pricing.reference` text rates) is
+ *   strictly `{"anthropic"}` (absent/`undefined`/`null` defers; blank/non-string fails closed); else defaults to
+ *   `"global"` only when every region-guarded provider is in `{"anthropic", "openai"}` (all other and mixed providers
+ *   stay `undefined`).
  * - Uses `observeCacheBody` on `attempt.sentBody` for non-Claude cache controls and `settleClaudeWrite` for Claude
  *   multi-bucket (`5m` / `1h`) cache writes.
  */
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import type { GatewayAccount } from "./gateway.ts";
 import { CLIENT_PATH } from "./lifetimes.ts";
+import { resolveBillingRegion } from "./model-formats.ts";
 import { type ConfirmedAttempt, confirmedAttemptOf } from "./protocol3-transport.ts";
 import {
 	type Billing,
@@ -44,8 +50,8 @@ export interface AnswerCost {
 
 /** Additional explicitly observed settlement facts (never fabricated from guesses). */
 export interface ExtraSettlementFacts {
-	/** Explicitly observed cloud region; leave undefined when unknown (never `"global"`). */
-	region?: string;
+	/** Explicitly observed cloud region; trimmed lowercase, with `null`/blank failing closed to `undefined`. */
+	region?: string | null;
 	/** Whether the request ran in batch mode (defaults to false). */
 	batch?: boolean;
 	/** Answering account's `adds` map for non-Claude requests (`null` = unknown gateway rewrite). */
@@ -129,6 +135,10 @@ export function settleConfirmedAttempt(
 	const usage = attempt.usage;
 	const inputTokens = Math.max(0, Math.trunc(usage.input + usage.cacheRead + usage.cacheWrite));
 	const serviceTier = normalizeSentServiceTier(attempt.sentServiceTier);
+	const region = resolveBillingRegion(catalog, [reading], {
+		explicit: extra.region,
+		sentBody: attempt.sentBody,
+	});
 	const baseFacts: Record<string, unknown> = {
 		at: attempt.dispatchAt,
 		batch: extra.batch ?? false,
@@ -136,7 +146,7 @@ export function settleConfirmedAttempt(
 		...(receipt.api !== null ? { api: receipt.api } : {}),
 		...(receipt.billing_mode !== null ? { billing_mode: receipt.billing_mode } : {}),
 		...(serviceTier !== undefined ? { service_tier: serviceTier } : {}),
-		...(typeof extra.region === "string" && extra.region.trim() ? { region: extra.region.trim() } : {}),
+		...(region !== undefined ? { region } : {}),
 	};
 
 	const isClaudePath =

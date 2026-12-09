@@ -1,13 +1,23 @@
 // Each answer's cost, settled from the confirmed Protocol-3 attempt and the v2 readings catalog.
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { type ConfirmedTurnOutcomeEvent, ProvimuxBridgeHost } from "../extensions/bridge.ts";
+import { type GatewayAccount, GatewayState } from "../extensions/gateway.ts";
+import { pricesAt, resolveBillingRegion } from "../extensions/model-formats.ts";
 import type { ConfirmedAttempt } from "../extensions/protocol3-transport.ts";
-import { type ClaudeTtl, ReadingsClient, type Ref, type WriteTokens } from "../extensions/readings/index.ts";
+import {
+	type ClaudeTtl,
+	type Reading,
+	ReadingsClient,
+	type Ref,
+	type WriteTokens,
+} from "../extensions/readings/index.ts";
 import { settleConfirmedAttempt } from "../extensions/settle.ts";
+import { CacheLifetimes } from "../extensions/warm-guard.ts";
 import { catalogOf, exampleDataset, providersDevAnswer } from "./providers-dev-fixture.ts";
-import { answeredAttempt, marker } from "./provimux-fixture.ts";
+import { accountRow, answeredAttempt, marker } from "./provimux-fixture.ts";
 
 afterEach(() => {
 	vi.unstubAllGlobals();
@@ -211,5 +221,231 @@ describe("an introductory date_range price: Gemini 3.8 Flash, $0.75/$3.75 before
 		expect(january.cost.output).toBeCloseTo((1000 * 7.5) / 1e6, 12);
 		expect(january.cost.cacheRead).toBeCloseTo((1000 * 0.15) / 1e6, 12);
 		expect(january.priceUnknown).toBe(false);
+	});
+});
+
+describe("scoped billing region resolution", () => {
+	const catalog = catalogOf(exampleDataset());
+	const anthropicRef = "anthropic/claude-fable-5-2" as Ref;
+	const openaiRef = "openai/gpt-6.2-astra" as Ref;
+	const vertexRef = "google-vertex/claude-fable-5-2@default" as Ref;
+	const subFableRef = "claude-subscription/claude-fable-5-2" as Ref;
+	const anthropicRd = catalog.lookup(anthropicRef)!;
+	const openaiRd = catalog.lookup(openaiRef)!;
+	const vertexRd = catalog.lookup(vertexRef)!;
+	const subFableRd = catalog.lookup(subFableRef)!;
+	const sampleUsage = { input: 1000, output: 1000, cacheRead: 0, cacheWrite: 1000 };
+
+	const keyAccount = (entry: Ref, provider: string): GatewayAccount =>
+		accountRow({ provider, kind: "apikey", expected: entry }, entry, "m") as GatewayAccount;
+
+	it("defaults region-guarded anthropic and openai readings to 'global' while keeping other and mixed providers undefined", () => {
+		expect(resolveBillingRegion(catalog, [anthropicRd])).toBe("global");
+		expect(resolveBillingRegion(catalog, [openaiRd])).toBe("global");
+		expect(resolveBillingRegion(catalog, [anthropicRd, openaiRd])).toBe("global");
+		expect(resolveBillingRegion(catalog, [subFableRd])).toBe("global");
+
+		for (const ref of [
+			vertexRef,
+			"google/gemini-3.1-pro-preview" as Ref,
+			"xai/grok-4.6" as Ref,
+			"vercel/google/gemini-embedding-2" as Ref,
+		]) {
+			expect(resolveBillingRegion(catalog, [catalog.lookup(ref)!])).toBeUndefined();
+		}
+		for (const syntheticProvider of ["azure", "databricks", "mistral"]) {
+			const synthetic: Reading = { ...vertexRd, provider: syntheticProvider };
+			expect(resolveBillingRegion(catalog, [synthetic])).toBeUndefined();
+		}
+		expect(resolveBillingRegion(catalog, [anthropicRd, vertexRd])).toBeUndefined();
+		expect(
+			resolveBillingRegion(catalog, [anthropicRd, vertexRd], { sentBody: { inference_geo: "us" } }),
+		).toBeUndefined();
+	});
+
+	it("applies explicit region precedence and fails closed on null, blank, or non-string values", () => {
+		expect(
+			resolveBillingRegion(catalog, [anthropicRd], { explicit: "  US ", sentBody: { inference_geo: "global" } }),
+		).toBe("us");
+		expect(
+			resolveBillingRegion(catalog, [anthropicRd], { explicit: "GLOBAL", sentBody: { inference_geo: "us" } }),
+		).toBe("global");
+		for (const invalid of [null, "", "   ", 42, true]) {
+			expect(
+				resolveBillingRegion(catalog, [anthropicRd], { explicit: invalid, sentBody: { inference_geo: "us" } }),
+			).toBeUndefined();
+			expect(resolveBillingRegion(catalog, [openaiRd], { explicit: invalid })).toBeUndefined();
+		}
+	});
+
+	it("reads sentBody.inference_geo strictly when guarded providers are exactly {'anthropic'}", () => {
+		expect(resolveBillingRegion(catalog, [anthropicRd], { sentBody: { inference_geo: " US " } })).toBe("us");
+		expect(resolveBillingRegion(catalog, [subFableRd], { sentBody: { inference_geo: "us" } })).toBe("us");
+		expect(resolveBillingRegion(catalog, [anthropicRd], { sentBody: {} })).toBe("global");
+		expect(resolveBillingRegion(catalog, [anthropicRd], { sentBody: { inference_geo: undefined } })).toBe("global");
+		expect(resolveBillingRegion(catalog, [anthropicRd], { sentBody: { inference_geo: null } })).toBe("global");
+		const inherited = Object.assign(Object.create({ inference_geo: "us" }), {});
+		expect(resolveBillingRegion(catalog, [anthropicRd], { sentBody: inherited })).toBe("global");
+		for (const invalid of ["", "   ", 123, false, {}]) {
+			expect(resolveBillingRegion(catalog, [anthropicRd], { sentBody: { inference_geo: invalid } })).toBeUndefined();
+		}
+
+		expect(resolveBillingRegion(catalog, [openaiRd], { sentBody: { inference_geo: "regional" } })).toBe("global");
+		expect(resolveBillingRegion(catalog, [openaiRd], { sentBody: { inference_geo: "" } })).toBe("global");
+		expect(resolveBillingRegion(catalog, [vertexRd], { sentBody: { inference_geo: "global" } })).toBeUndefined();
+		expect(resolveBillingRegion(catalog, [anthropicRd, openaiRd], { sentBody: { inference_geo: "us" } })).toBe(
+			"global",
+		);
+	});
+
+	it("prices anthropic and openai routes at global rates in pricesAt and fails closed for vertex and mixed routes", () => {
+		const anth = pricesAt(catalog, [keyAccount(anthropicRef, "claude")], "anthropic-messages", [], at);
+		expect(anth.standardCost).toEqual({ input: 8, output: 40, cacheRead: 0.2, cacheWrite: 10 });
+
+		const oai = pricesAt(catalog, [keyAccount(openaiRef, "codex")], "openai-responses", [], at);
+		expect(oai.standardCost.input).toBe(8);
+		expect(oai.standardCost.output).toBe(40);
+
+		const vtx = pricesAt(catalog, [keyAccount(vertexRef, "vertex")], "anthropic-messages", [], at);
+		expect(vtx.standardCost).toEqual({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0 });
+
+		const mixed = pricesAt(
+			catalog,
+			[keyAccount(anthropicRef, "claude"), keyAccount(vertexRef, "vertex")],
+			"anthropic-messages",
+			[],
+			at,
+		);
+		expect(mixed.standardCost).toEqual({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0 });
+	});
+
+	it("settles anthropic default/inference_geo/invalid, openai ignoring inference_geo, and vertex fail-closed", () => {
+		const anthGlobal = settleConfirmedAttempt(
+			catalog,
+			makeAttempt({ entry: anthropicRef, api: "messages", block_ttls: ["1h"], usage: sampleUsage }),
+		)!;
+		expect(anthGlobal.priceUnknown).toBe(false);
+		expect(anthGlobal.cost.input).toBeCloseTo((1000 * 8) / 1e6, 12);
+		expect(anthGlobal.cost.output).toBeCloseTo((1000 * 40) / 1e6, 12);
+		expect(anthGlobal.cost.cacheWrite).toBeCloseTo((1000 * 16) / 1e6, 12);
+
+		const anthUs = settleConfirmedAttempt(
+			catalog,
+			makeAttempt({
+				entry: anthropicRef,
+				api: "messages",
+				block_ttls: ["1h"],
+				sentBody: { inference_geo: "us" },
+				usage: sampleUsage,
+			}),
+		)!;
+		expect(anthUs.priceUnknown).toBe(false);
+		expect(anthUs.cost.input).toBeCloseTo((1000 * 8.8) / 1e6, 12);
+		expect(anthUs.cost.output).toBeCloseTo((1000 * 44) / 1e6, 12);
+		expect(anthUs.cost.cacheWrite).toBeCloseTo((1000 * 17.6) / 1e6, 12);
+
+		const anthInvalidGeo = settleConfirmedAttempt(
+			catalog,
+			makeAttempt({
+				entry: anthropicRef,
+				api: "messages",
+				block_ttls: ["1h"],
+				sentBody: { inference_geo: "  " },
+				usage: sampleUsage,
+			}),
+		)!;
+		expect(anthInvalidGeo.priceUnknown).toBe(true);
+		expect(anthInvalidGeo.cost.total).toBe(0);
+
+		const anthExplicitNull = settleConfirmedAttempt(
+			catalog,
+			makeAttempt({
+				entry: anthropicRef,
+				api: "messages",
+				block_ttls: ["1h"],
+				sentBody: { inference_geo: "us" },
+				usage: sampleUsage,
+			}),
+			{ region: null },
+		)!;
+		expect(anthExplicitNull.priceUnknown).toBe(true);
+		expect(anthExplicitNull.cost.total).toBe(0);
+
+		const oaiDefault = settleConfirmedAttempt(
+			catalog,
+			makeAttempt({
+				entry: openaiRef,
+				api: "responses",
+				sentBody: { prompt_cache_options: { ttl: "12h" } },
+				usage: sampleUsage,
+			}),
+		)!;
+		expect(oaiDefault.priceUnknown).toBe(false);
+		expect(oaiDefault.cost.input).toBeCloseTo((1000 * 8) / 1e6, 12);
+		expect(oaiDefault.cost.cacheWrite).toBeCloseTo((1000 * 20) / 1e6, 12);
+
+		const oaiIgnoresGeo = settleConfirmedAttempt(
+			catalog,
+			makeAttempt({
+				entry: openaiRef,
+				api: "responses",
+				sentBody: { inference_geo: "regional", prompt_cache_options: { ttl: "12h" } },
+				usage: sampleUsage,
+			}),
+		)!;
+		expect(oaiIgnoresGeo.priceUnknown).toBe(false);
+		expect(oaiIgnoresGeo.cost.input).toBeCloseTo((1000 * 8) / 1e6, 12);
+		expect(oaiIgnoresGeo.cost.cacheWrite).toBeCloseTo((1000 * 20) / 1e6, 12);
+
+		const vtxUnknown = settleConfirmedAttempt(
+			catalog,
+			makeAttempt({
+				entry: vertexRef,
+				api: "messages",
+				block_ttls: ["1h"],
+				sentBody: { inference_geo: "global" },
+				usage: sampleUsage,
+			}),
+		)!;
+		expect(vtxUnknown.priceUnknown).toBe(true);
+		expect(vtxUnknown.cost.total).toBe(0);
+	});
+
+	it("emits resolved sentFacts.region on ProvimuxBridgeHost confirmed outcomes", () => {
+		const gateway = new GatewayState();
+		const dir = mkdtempSync(join(tmpdir(), "provimux-bridge-region-"));
+		try {
+			const host = new ProvimuxBridgeHost({
+				pi: {} as any,
+				agentDir: dir,
+				gateway,
+				readingsClient: { getCatalog: () => catalog } as ReadingsClient,
+				lifetimes: new CacheLifetimes({ rows: () => undefined, catalog: () => catalog }),
+				hasStartRecord: () => true,
+				isSessionStartSettled: () => true,
+				getConnection: () => undefined,
+				getModelById: () => undefined,
+			});
+			const events: ConfirmedTurnOutcomeEvent[] = [];
+			host.bridge.onConfirmedTurnOutcome((event) => events.push(event));
+
+			const emitFor = (entry: Ref, api: string, sentBody?: unknown) => {
+				const attempt = makeAttempt({
+					entry,
+					api,
+					block_ttls: api === "messages" ? ["1h"] : null,
+					sentBody,
+					usage: sampleUsage,
+				});
+				host.onTurnOutcome({ kind: "attributed", attempt, receipt: attempt.receipt! });
+			};
+			emitFor(anthropicRef, "messages", { inference_geo: "US" });
+			emitFor(openaiRef, "responses", { inference_geo: "regional" });
+			emitFor(vertexRef, "messages", { inference_geo: "global" });
+
+			expect(events.map((event) => event.sentFacts.region)).toEqual(["us", "global", undefined]);
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
 	});
 });

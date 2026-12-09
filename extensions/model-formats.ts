@@ -1,15 +1,18 @@
 /** Built-in Pi adapter format catalogs (Claude Messages / OpenAI Responses) and Codex `/v1/models` fetching. */
 import { ANTHROPIC_MESSAGES_API, MODELS_REQUEST_TIMEOUT_MS, OPENAI_RESPONSES_API, ZERO_COST } from "./config.ts";
 import type { FastPreference, FastServiceTier } from "./fast.ts";
-import { accountEntries, type GatewayAccount } from "./gateway.ts";
+import { accountEntries, type GatewayAccount, namedEntriesOf } from "./gateway.ts";
 import { type CacheCompat, CLIENT_PATH, piApiToReadingsApi } from "./lifetimes.ts";
 import {
+	type Card,
 	type ClaudeBlock,
 	combineRoute,
+	isObj,
 	priceSizeThresholds,
 	type Reading,
 	type ReadingsCatalog,
 	splitRef,
+	type Table,
 } from "./readings/index.ts";
 
 export type ThinkingLevelMap = Partial<
@@ -320,6 +323,60 @@ export function piCostOf(
 	return tiers.length > 0 ? { ...base, tiers } : base;
 }
 
+const DEFAULT_GLOBAL_REGION_PROVIDERS: ReadonlySet<string> = new Set(["anthropic", "openai"]);
+
+const hasRegionGuard = (rows: Table<Card | null> | undefined): boolean =>
+	rows?.some((row) => Object.hasOwn(row.when, "region") && row.when.region !== undefined) === true;
+
+function regionGuardedProviders(catalog: ReadingsCatalog, readings: readonly Reading[]): Set<string> {
+	const guarded = new Set<string>();
+	for (const reading of readings) {
+		if (hasRegionGuard(reading.pricing.rates.text)) guarded.add(reading.provider);
+		const ref = reading.pricing.reference;
+		if (ref?.status === "known") {
+			const refRates = ref.rates?.text ?? catalog.lookup(ref.ref)?.pricing.rates.text;
+			if (hasRegionGuard(refRates)) guarded.add(splitRef(ref.ref)?.provider ?? reading.provider);
+		}
+	}
+	return guarded;
+}
+
+/**
+ * Resolve the billing `region` fact for `readings` without blanket `"global"` coercion.
+ * Order: explicit `region` (trimmed lowercase; `null`/blank/non-string fails closed to `undefined`) ->
+ * `sentBody.inference_geo` only when region-guarded providers are strictly `{"anthropic"}`
+ * (absent/`undefined`/`null` defers; blank/non-string fails closed) -> `"global"` only when at least one
+ * reading (or known `pricing.reference`) guards text rates on `when.region` and every provider is
+ * `"anthropic"` or `"openai"`.
+ */
+export function resolveBillingRegion(
+	catalog: ReadingsCatalog,
+	readings: readonly Reading[],
+	options?: { explicit?: unknown; sentBody?: unknown },
+): string | undefined {
+	if (options && options.explicit !== undefined) {
+		if (typeof options.explicit !== "string") return undefined;
+		const trimmed = options.explicit.trim().toLowerCase();
+		return trimmed.length > 0 ? trimmed : undefined;
+	}
+	const guarded = regionGuardedProviders(catalog, readings);
+	if (guarded.size === 0) return undefined;
+	if (
+		guarded.size === 1 &&
+		guarded.has("anthropic") &&
+		isObj(options?.sentBody) &&
+		Object.hasOwn(options.sentBody, "inference_geo")
+	) {
+		const raw = options.sentBody.inference_geo;
+		if (raw !== undefined && raw !== null) {
+			if (typeof raw !== "string") return undefined;
+			const trimmed = raw.trim().toLowerCase();
+			return trimmed.length > 0 ? trimmed : undefined;
+		}
+	}
+	return [...guarded].every((provider) => DEFAULT_GLOBAL_REGION_PROVIDERS.has(provider)) ? "global" : undefined;
+}
+
 export function pricesAt(
 	catalog: ReadingsCatalog,
 	accounts: readonly GatewayAccount[],
@@ -327,16 +384,22 @@ export function pricesAt(
 	serviceTiers: readonly FastServiceTier[],
 	at: string,
 	compat?: CacheCompat,
+	explicitRegion?: string | null,
 ): { standardCost: PiProviderCost; tierCosts: Partial<Record<FastServiceTier, PiProviderCost | null>> } {
 	const readingApi = piApiToReadingsApi(api);
 	const cacheHint = requestLifetime(api) ?? "none";
 	const claudeBlock = claudeBlockForRequest(api, compat);
+	const readings = namedEntriesOf(accounts)
+		.map((ref) => catalog.lookup(ref))
+		.filter((reading): reading is Reading => reading !== undefined);
+	const region = resolveBillingRegion(catalog, readings, { explicit: explicitRegion });
 	const makeFacts = (serviceTier: string): Record<string, unknown> => ({
 		...(readingApi ? { api: readingApi } : {}),
 		batch: false,
 		input_tokens: 0,
 		service_tier: serviceTier,
 		cache_hint: cacheHint,
+		...(region !== undefined ? { region } : {}),
 		at,
 	});
 	const tierCosts: Partial<Record<FastServiceTier, PiProviderCost | null>> = {};

@@ -1302,17 +1302,27 @@ describe("7. Regime-aware settlement from ConfirmedAttempt + v2 ReadingsCatalog"
 		expect(nullApi.billing).toBeNull();
 	});
 
-	it("never coerces unknown region to 'global' and applies observeCacheBody when explicit region is supplied", () => {
+	it("never coerces unknown region to 'global' on google-vertex and applies observeCacheBody when explicit region is supplied", () => {
 		const ref = "openai/gpt-6.2-astra" as Ref;
+		const vertexRef = "google-vertex/claude-fable-5-2@default" as Ref;
 		const u = { input: 1000, output: 1000, cacheRead: 0, cacheWrite: 1000 };
 
-		// Unknown/absent region -> stays undefined -> priceUnknown: true ($0)!
+		// Unknown/absent region on non-anthropic/openai providers (e.g. google-vertex) stays undefined -> priceUnknown: true ($0).
 		const unknownRegion = settleConfirmedAttempt(
 			catalog,
-			attempt({ entry: ref, api: "responses", sentBody: { prompt_cache_options: { ttl: "12h" } }, usage: u }),
+			attempt({ entry: vertexRef, api: "messages", block_ttls: ["1h"], usage: u }),
 		)!;
 		expect(unknownRegion.priceUnknown).toBe(true);
 		expect(unknownRegion.cost.total).toBe(0);
+
+		// Explicit null region on openai also fails closed -> priceUnknown: true ($0).
+		const explicitNull = settleConfirmedAttempt(
+			catalog,
+			attempt({ entry: ref, api: "responses", sentBody: { prompt_cache_options: { ttl: "12h" } }, usage: u }),
+			{ region: null },
+		)!;
+		expect(explicitNull.priceUnknown).toBe(true);
+		expect(explicitNull.cost.total).toBe(0);
 
 		// Explicit region: "global" + observeCacheBody("12h") -> $8 in, $40 out, $20 write (12h)!
 		const global12h = settleConfirmedAttempt(

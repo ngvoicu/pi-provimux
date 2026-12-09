@@ -11,6 +11,7 @@ import { PROVIMUX_CODEX_API } from "./codex-stream.ts";
 import { keeperMessagesUrlFor, PROVIDER_ID, resolveEndpoints } from "./config.ts";
 import type { GatewayAccount, GatewayProtocolStatus, GatewayState } from "./gateway.ts";
 import type { DeclaredLifetimes } from "./lifetimes.ts";
+import { resolveBillingRegion } from "./model-formats.ts";
 import type { PiProviderModel } from "./model-map.ts";
 import type * as P3 from "./protocol3-transport.ts";
 import * as R from "./readings/index.ts";
@@ -209,6 +210,8 @@ function buildSentFacts(catalog: R.ReadingsCatalog, attempt: P3.ConfirmedAttempt
 		Math.trunc(attempt.usage.input + attempt.usage.cacheRead + attempt.usage.cacheWrite),
 	);
 	const tier = normalizeSentServiceTier(attempt.sentServiceTier);
+	const reading = rec?.entry ? catalog.lookup(rec.entry) : undefined;
+	const region = reading ? resolveBillingRegion(catalog, [reading], { sentBody: attempt.sentBody }) : undefined;
 	const base: Record<string, unknown> = {
 		at: attempt.dispatchAt,
 		batch: false,
@@ -216,8 +219,8 @@ function buildSentFacts(catalog: R.ReadingsCatalog, attempt: P3.ConfirmedAttempt
 		...(rec && rec.api !== null ? { api: rec.api } : {}),
 		...(rec && rec.billing_mode !== null ? { billing_mode: rec.billing_mode } : {}),
 		...(tier !== undefined ? { service_tier: tier } : {}),
+		...(region !== undefined ? { region } : {}),
 	};
-	const reading = rec?.entry ? catalog.lookup(rec.entry) : undefined;
 	const observed =
 		reading && R.isObj(attempt.sentBody) ? R.observeCacheBody(reading, base, attempt.sentBody) : undefined;
 	return Object.freeze({ ...base, ...observed } as Partial<R.RequestFacts>);
