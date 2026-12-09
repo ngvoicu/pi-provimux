@@ -143,8 +143,10 @@ describe("what is registered for several entries whose lists differ", () => {
 });
 
 /** The shapes as the gateway and providers.dev answer them, loaded with Claude Messages on Auto. */
-async function load(mode: Mode) {
+async function load(mode: Mode, tied = false) {
 	const data = itemByItemDataset();
+	const rowsOf = (accounts: (typeof SHAPES)[string]) =>
+		tied ? accounts.map((row) => ({ ...row, priority: 0 })) : accounts;
 	vi.stubGlobal("fetch", async (input: unknown, init?: { headers?: unknown }) => {
 		const url = String(input);
 		const answer = providersDevAnswer(data, url, [], 200, init);
@@ -153,8 +155,16 @@ async function load(mode: Mode) {
 		if (hasProtocol3Header(init?.headers))
 			return Response.json(
 				provimuxList([
-					...Object.entries(SHAPES).map(([id, accounts]) => ({ id, owned_by: "acme", accounts })),
-					...Object.entries(CLAUDE_SHAPES).map(([id, accounts]) => ({ id, owned_by: "anthropic", accounts })),
+					...Object.entries(SHAPES).map(([id, accounts]) => ({
+						id,
+						owned_by: "acme",
+						accounts: rowsOf(accounts),
+					})),
+					...Object.entries(CLAUDE_SHAPES).map(([id, accounts]) => ({
+						id,
+						owned_by: "anthropic",
+						accounts: rowsOf(accounts),
+					})),
 				]),
 			);
 		throw new Error(`not answered: ${url}`);
@@ -171,10 +181,10 @@ async function load(mode: Mode) {
 	return { list, models: Object.fromEntries(models.map((model: PiProviderModel) => [model.id, model])) };
 }
 
-/** The fields in which two registrations differ, ignoring the intentional Protocol-3 `route` schema upgrade. */
+/** The fields in which two registrations differ, ignoring `route` and display `name` ("or" vs "fallback"). */
 const differing = (a: object, b: object) =>
 	[...new Set([...Object.keys(a), ...Object.keys(b)])]
-		.filter((field) => field !== "route")
+		.filter((field) => field !== "route" && field !== "name")
 		.filter(
 			(field) =>
 				JSON.stringify((a as Record<string, unknown>)[field]) !==
@@ -196,9 +206,9 @@ const CHANGED: Record<string, string[]> = {
 	"claude-opus-4-8": ["input"],
 };
 
-describe("the registration against 105.0.14's, in each Fast mode", () => {
+describe("the registration against 105.0.14's when top-priority accounts tie, in each Fast mode", () => {
 	it.each(MODES)("%s: only the kinds and the levels (and what Pi derives from levels) change", async (mode) => {
-		const { list, models } = await load(mode);
+		const { list, models } = await load(mode, true);
 		const main = MAIN[mode];
 		expect(Object.keys(models)).toEqual(Object.keys(main.models));
 		for (const [id, model] of Object.entries(models)) {
@@ -216,8 +226,8 @@ describe("the registration against 105.0.14's, in each Fast mode", () => {
 		expect([supportsMidConvoEffort, compat]).toEqual([true, {}]);
 	});
 
-	it("Terra's shape: images, low to max, thinking cannot be turned off", async () => {
-		const { models } = await load("off");
+	it("Terra's shape (tied top priority): images, low to max, thinking cannot be turned off", async () => {
+		const { models } = await load("off", true);
 		for (const id of ["terra-shape", "terra-expected", "terra-key-first"]) {
 			expect(models[id]!.input).toEqual(["text", "image"]);
 			expect(models[id]!.reasoning).toBe(true);
@@ -236,8 +246,8 @@ describe("the registration against 105.0.14's, in each Fast mode", () => {
 	});
 });
 
-/** The dropped first-route branch's regressions, which must stay conservative. */
-describe("what the first-route branch broke stays conservative", () => {
+/** Tied highest-priority accounts stay strictly conservative; strictly lower-priority fallbacks do not poison primary registration. */
+describe("tied top-priority routes stay conservative while lower-priority fallbacks stay out of primary forecast", () => {
 	const untouched = (model: PiProviderModel) => {
 		const {
 			input: _i,
@@ -245,27 +255,30 @@ describe("what the first-route branch broke stays conservative", () => {
 			thinkingLevelMap: _t,
 			reasoningDefault: _d,
 			route: _rt,
+			name: _n,
 			...rest
 		} = model as unknown as Record<string, unknown>;
 		return rest;
 	};
 
-	it.each(MODES)("%s: a smaller fallback keeps its window and output cap (850,000 / 50,000)", async (mode) => {
-		const { models } = await load(mode);
+	it.each(MODES)("%s: a tied smaller account keeps its window and output cap (850,000 / 50,000)", async (mode) => {
+		const { models } = await load(mode, true);
 		const model = models["claude-sonnet-5-5"]!;
 		expect([model.contextWindow, model.maxTokens, model.api]).toEqual([850_000, 50_000, "anthropic-messages"]);
 		expect(untouched(model)).toEqual(untouched(MAIN[mode].models["claude-sonnet-5-5"]!));
 	});
 
-	it.each(MODES)("%s: a fallback with no window published: the window stays unknown", async (mode) => {
-		const { models } = await load(mode);
+	it.each(MODES)("%s: a tied account with no window published: the window stays unknown", async (mode) => {
+		const { models } = await load(mode, true);
 		const model = models["claude-haiku-5-5"]!;
 		expect(model.contextWindow).toBe(MAIN[mode].models["claude-haiku-5-5"]!.contextWindow);
 		expect(untouched(model)).toEqual(untouched(MAIN[mode].models["claude-haiku-5-5"]!));
 	});
 
-	it.each(MODES)("%s: a fallback with no output cap: format, Fast, prices and lifetime as before", async (mode) => {
-		const { models } = await load(mode);
+	it.each(
+		MODES,
+	)("%s: a tied account with no output cap: format, Fast, prices and lifetime stay conservative", async (mode) => {
+		const { models } = await load(mode, true);
 		const model = models["claude-opus-4-8"]!;
 		const main = MAIN[mode].models["claude-opus-4-8"]!;
 		expect([model.api, model.compat, model.serviceTiers, model.promptCache]).toEqual([
@@ -278,8 +291,8 @@ describe("what the first-route branch broke stays conservative", () => {
 		expect(untouched(model)).toEqual(untouched(main));
 	});
 
-	it("two logins and two keys: priced at the key's rate before an answer, and an answer settled at its entry's", async () => {
-		const { models } = await load("off");
+	it("two logins and two keys tied at top priority: priced at the key's rate before an answer, and an answer settled at its entry's", async () => {
+		const { models } = await load("off", true);
 		const model = models["opus-shape"]!;
 		expect([model.cost.input, model.cost.output]).toEqual([3, 15]);
 		expect(model.cost).toEqual(MAIN.off.models["opus-shape"]!.cost);
@@ -313,6 +326,24 @@ describe("what the first-route branch broke stays conservative", () => {
 			(pIn! + pOut!) / 10,
 			12,
 		);
+	});
+
+	it("strictly lower-priority fallbacks stay in route and display name without poisoning the primary registration", async () => {
+		const { models } = await load("off", false);
+		expect([models["claude-sonnet-5-5"]!.contextWindow, models["claude-sonnet-5-5"]!.maxTokens]).toEqual([
+			1_000_000, 128_000,
+		]);
+		expect(models["claude-sonnet-5-5"]!.route).toHaveLength(2);
+		expect(models["claude-sonnet-5-5"]!.name).toContain("fallback");
+		expect([models["claude-haiku-5-5"]!.contextWindow, models["claude-haiku-5-5"]!.maxTokens]).toEqual([
+			32_000, 8_192,
+		]);
+		expect(models["claude-opus-4-8"]).toMatchObject({
+			api: "anthropic-messages",
+			promptCache: { short: 3600, long: 3600 },
+		});
+		expect([models["opus-shape"]!.cost.input, models["opus-shape"]!.cost.output]).toEqual([2, 10]);
+		expect(models["opus-shape"]!.route).toHaveLength(4);
 	});
 
 	it("uses the v2 VALUES_SOURCE tag so legacy v1 model caches are cleanly bypassed", async () => {

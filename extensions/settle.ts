@@ -111,7 +111,8 @@ function unknownResult(): SettledAttemptResult {
 
 /**
  * Settle a confirmed Protocol-3 attempt against the held `ReadingsCatalog`.
- * Returns `undefined` when the attempt has no receipt or `receipt.entry === null` (caller keeps Pi's estimate).
+ * Returns `undefined` when the attempt has no receipt (caller keeps Pi's estimate),
+ * and fails closed to `UNKNOWN_COST` (`priceUnknown: true`) when `receipt.entry === null`.
  */
 export function settleConfirmedAttempt(
 	catalog: ReadingsCatalog,
@@ -119,7 +120,8 @@ export function settleConfirmedAttempt(
 	extra: ExtraSettlementFacts = {},
 ): SettledAttemptResult | undefined {
 	const receipt = attempt.receipt;
-	if (!receipt?.entry) return undefined;
+	if (!receipt) return undefined;
+	if (!receipt.entry) return unknownResult();
 	const genAt = catalog.snapshot?.generated_at;
 	const reading = genAt ? catalog.lookup(receipt.entry) : undefined;
 	if (!genAt || !reading) return unknownResult();
@@ -239,8 +241,8 @@ export interface SettlementOptions {
 }
 
 /**
- * Settles each confirmed answer of this provider that carries an attributed receipt entry at `message_end`,
- * before the session stores it, from the catalog already held.
+ * Settles each confirmed answer of this provider that carries a Protocol-3 receipt at `message_end`,
+ * before the session stores it, from the catalog already held (failing closed when `receipt.entry === null`).
  */
 export function registerAnswerSettlement(pi: ExtensionAPI, options: SettlementOptions): void {
 	pi.on("message_end", (event) => {
@@ -249,7 +251,7 @@ export function registerAnswerSettlement(pi: ExtensionAPI, options: SettlementOp
 		const usage = message.usage;
 		if (!isObj(usage) || typeof message.model !== "string") return undefined;
 		const attempt = confirmedAttemptOf(message);
-		if (!attempt?.receipt?.entry) return undefined;
+		if (!attempt?.receipt) return undefined;
 
 		let settled: SettledAttemptResult | undefined;
 		try {

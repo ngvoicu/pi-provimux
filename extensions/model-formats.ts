@@ -1,7 +1,7 @@
 /** Built-in Pi adapter format catalogs (Claude Messages / OpenAI Responses) and Codex `/v1/models` fetching. */
 import { ANTHROPIC_MESSAGES_API, MODELS_REQUEST_TIMEOUT_MS, OPENAI_RESPONSES_API, ZERO_COST } from "./config.ts";
 import type { FastPreference, FastServiceTier } from "./fast.ts";
-import type { GatewayAccount } from "./gateway.ts";
+import { accountEntries, type GatewayAccount } from "./gateway.ts";
 import { type CacheCompat, CLIENT_PATH, piApiToReadingsApi } from "./lifetimes.ts";
 import {
 	type ClaudeBlock,
@@ -9,6 +9,7 @@ import {
 	priceSizeThresholds,
 	type Reading,
 	type ReadingsCatalog,
+	splitRef,
 } from "./readings/index.ts";
 
 export type ThinkingLevelMap = Partial<
@@ -187,6 +188,33 @@ export const loadBuiltinClaudeFormatCatalog = (): Promise<ClaudeFormatCatalog> =
 export const loadBuiltinOpenAIFormatCatalog = (): Promise<ClaudeFormatCatalog> =>
 	loadBuiltinFormatCatalog("openai", OPENAI_RESPONSES_API, (m) => m.api === OPENAI_RESPONSES_API);
 
+const CLAUDE_FORMAT_PROVIDERS: ReadonlySet<string> = new Set(["claude-subscription", "anthropic"]);
+const OPENAI_FORMAT_PROVIDERS: ReadonlySet<string> = new Set(["openai"]);
+
+/** Unique upstream model id across `accounts` when every account names only refs in `allowedProviders`. */
+export function uniqueExpectedModel(
+	accounts: readonly GatewayAccount[] | undefined,
+	allowedProviders: ReadonlySet<string>,
+): string | undefined {
+	if (!accounts || accounts.length === 0) return undefined;
+	let resolved: string | undefined;
+	for (const account of accounts) {
+		const refs = accountEntries(account);
+		if (refs.length === 0) return undefined;
+		for (const ref of refs) {
+			const parsed = splitRef(ref);
+			const model = parsed?.model.trim();
+			if (!parsed || !model || !allowedProviders.has(parsed.provider)) return undefined;
+			if (resolved === undefined) resolved = model;
+			else if (resolved !== model) return undefined;
+		}
+	}
+	return resolved;
+}
+
+const servedByClaudeOnly = (accounts: readonly GatewayAccount[] | undefined): boolean =>
+	(accounts?.length ?? 0) > 0 && accounts!.every((a) => a.provider.toLowerCase() === "claude");
+
 export const servedByOpenAIKeysOnly = (accounts: readonly GatewayAccount[] | undefined): boolean =>
 	(accounts?.length ?? 0) > 0 && accounts!.every((a) => a.provider === "codex" && a.kind === "apikey");
 
@@ -196,16 +224,29 @@ export function openaiFormatFor(
 	catalog: ClaudeFormatCatalog,
 ): ClaudeFormatEntry | undefined {
 	if (!servedByOpenAIKeysOnly(accounts)) return undefined;
-	const entry = findClaudeFormatEntry(modelId, catalog);
+	const trimmed = modelId.trim();
+	const exact = findClaudeFormatEntry(trimmed, catalog);
+	const upstream = exact || trimmed.includes("/") ? undefined : uniqueExpectedModel(accounts, OPENAI_FORMAT_PROVIDERS);
+	const entry = exact ?? (upstream ? findClaudeFormatEntry(upstream, catalog) : undefined);
 	return entry ? { ...entry, api: OPENAI_RESPONSES_API } : undefined;
 }
 
-export const claudeFormatFor = (
+export function claudeFormatFor(
 	modelId: string,
 	owners: Map<string, string>,
 	catalog: ClaudeFormatCatalog,
-): ClaudeFormatEntry | undefined =>
-	owners.get(modelId) === "anthropic" ? findClaudeFormatEntry(modelId, catalog) : undefined;
+	accounts?: readonly GatewayAccount[],
+): ClaudeFormatEntry | undefined {
+	const trimmed = modelId.trim();
+	const anthropicOwned = owners.get(modelId) === "anthropic";
+	if (anthropicOwned) {
+		const exact = findClaudeFormatEntry(trimmed, catalog);
+		if (exact) return exact;
+	}
+	if (trimmed.includes("/") || (!anthropicOwned && !servedByClaudeOnly(accounts))) return undefined;
+	const upstream = uniqueExpectedModel(accounts, CLAUDE_FORMAT_PROVIDERS);
+	return upstream ? findClaudeFormatEntry(upstream, catalog) : undefined;
+}
 
 export interface PiProviderCostTier {
 	input: number;

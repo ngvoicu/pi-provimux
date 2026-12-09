@@ -16,6 +16,7 @@ import {
 } from "./config.ts";
 import type { FastPreference } from "./fast.ts";
 import { namedEntriesOf, type SourcesReader } from "./gateway.ts";
+import { forecastAccounts } from "./lifetimes.ts";
 import { applyFastMode, loadMappedModels, type MappedModels, type PiProviderModel, pricesAt } from "./model-map.ts";
 import { type ReadingsCatalog, ReadingsClient } from "./readings/index.ts";
 
@@ -80,11 +81,12 @@ export function saveModelsCache(agentDir: string, loaded: MappedModels, fetchedA
 export function repriceAt<T extends MappedModels>(loaded: T, catalog: ReadingsCatalog, at: string): T {
 	const models = loaded.models.map((model) => {
 		if (!Array.isArray(model.route) || model.route.length === 0) return model;
-		const named = namedEntriesOf(model.route);
+		const primary = forecastAccounts(model.route);
+		const named = namedEntriesOf(primary);
 		const held =
 			named.length > 0 && catalog.snapshot !== null && named.every((ref) => catalog.lookup(ref) !== undefined);
 		if (!held) return model;
-		const priced = pricesAt(catalog, model.route, model.api, model.serviceTiers ?? [], at, model.compat);
+		const priced = pricesAt(catalog, primary, model.api, model.serviceTiers ?? [], at, model.compat);
 		return {
 			...model,
 			cost: priced.standardCost,

@@ -219,13 +219,25 @@ describe("3. the registered model carries promptCache", () => {
 		expect(keyOnly.models[0]).not.toHaveProperty("promptCache");
 	});
 
-	it("an unnamed Devin fallback makes the output limit unknown and keeps the model on Codex format (no promptCache)", async () => {
-		const loaded = await load([{ id: OPUS, owned_by: "anthropic", accounts: [loginRow, devinUnnamed] }]);
-		expect(loaded.models[0]?.api).toBeUndefined();
-		expect(loaded.models[0]).not.toHaveProperty("promptCache");
+	it("a lower-priority unnamed Devin fallback leaves primary promptCache intact, a tied one fails closed, and a renamed alias resolves its primary upstream", async () => {
+		const withFallback = await load([{ id: OPUS, owned_by: "anthropic", accounts: [loginRow, devinUnnamed] }]);
+		expect(withFallback.models[0]).toMatchObject({
+			id: OPUS,
+			api: ANTHROPIC_MESSAGES_API,
+			promptCache: { short: 3600, long: 3600 },
+		});
+		expect(withFallback.models[0]?.route).toHaveLength(2);
+		const devinTied = row({ kind: "oauth", priority: 5, seed: "devin", provider: "devin", entry: null, adds: {} });
+		const tied = await load([{ id: OPUS, owned_by: "anthropic", accounts: [loginRow, devinTied] }]);
+		expect(tied.models[0]?.api).toBeUndefined();
+		expect(tied.models[0]).not.toHaveProperty("promptCache");
 		expect(
 			(await load([{ id: "opus", owned_by: "anthropic", accounts: [loginRow, keyRow] }])).models[0],
-		).not.toHaveProperty("promptCache");
+		).toMatchObject({
+			id: "opus",
+			api: ANTHROPIC_MESSAGES_API,
+			promptCache: { short: 3600, long: 3600 },
+		});
 	});
 
 	it("no accounts: nothing; toPiModel sets only what it is given, on Pi's adapters", async () => {

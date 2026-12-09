@@ -244,8 +244,9 @@ export async function loadMappedModels(
 		.map((model) => {
 			const id = codexModelId(model);
 			const accounts = sources.accounts.get(id) ?? [];
+			const primary = forecastAccounts(accounts);
 			const decisions = model.supports_decisions === true;
-			const responses = combineRoute(catalog, accounts, {
+			const responses = combineRoute(catalog, primary, {
 				facts: {
 					api: "responses",
 					batch: false,
@@ -258,14 +259,14 @@ export async function loadMappedModels(
 			});
 			const messagesFormat =
 				!decisions && claudeWanted && claudeCatalog && responses.max_output !== null
-					? fmt.claudeFormatFor(id, sources.owners, claudeCatalog)
+					? fmt.claudeFormatFor(id, sources.owners, claudeCatalog, primary)
 					: undefined;
 			const claudeFormat = decisions
 				? undefined
-				: (messagesFormat ?? fmt.openaiFormatFor(id, accounts, openaiCatalog));
+				: (messagesFormat ?? fmt.openaiFormatFor(id, primary, openaiCatalog));
 			const api = claudeFormat ? (claudeFormat.api ?? cfg.ANTHROPIC_MESSAGES_API) : undefined;
 			const values = messagesFormat
-				? combineRoute(catalog, accounts, {
+				? combineRoute(catalog, primary, {
 						facts: {
 							api: "messages",
 							batch: false,
@@ -279,9 +280,9 @@ export async function loadMappedModels(
 					})
 				: responses;
 			const serviceTiers = decisions || claudeFormat ? [] : sentTiersOf(values);
-			const priced = fmt.pricesAt(catalog, accounts, api, serviceTiers, at, claudeFormat?.compat);
+			const priced = fmt.pricesAt(catalog, primary, api, serviceTiers, at, claudeFormat?.compat);
 			const promptCache = claudeFormat
-				? declaredLifetimes(catalog, forecastAccounts(accounts), { api, compat: claudeFormat.compat }, at)
+				? declaredLifetimes(catalog, primary, { api, compat: claudeFormat.compat }, at)
 				: undefined;
 			const mapped = toPiModel(model, values, priced.standardCost, claudeFormat, sourceLabel(accounts), promptCache);
 			if (!mapped) return null;
