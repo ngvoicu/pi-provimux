@@ -2,7 +2,7 @@
 import {
 	AttemptTracker,
 	type ConfirmedAttempt,
-	hdr,
+	headerValue,
 	type InternalOperationKind,
 	type KeeperAttemptOutcome,
 	type SentAttemptHandle,
@@ -37,10 +37,10 @@ export {
 } from "./attempt-tracker.ts";
 export { createSseReceiptStripper, PROVIMUX_ANSWERED_ATTEMPT_EVENT } from "./sse-receipt-stripper.ts";
 
-type Rec = Record<string, unknown>;
-type StrMap = Record<string, string>;
-type Hook<A> = ((a: A, m: unknown) => unknown) | undefined;
+/** A callback the caller passed in the stream options; the wrapper runs it, then records what it saw. */
+type CallerHook<Value> = ((value: Value, model: unknown) => unknown) | undefined;
 type FetchInput = string | URL | Request;
+type AdapterResponse = { status: number; headers: Record<string, string> };
 
 export const PROVIMUX_ANSWERED_ATTEMPT_FIELD = "provimux_answered_attempt" as const;
 export const PROVIMUX_REQUEST_ID_FIELD = "provimux_request_id" as const;
@@ -53,168 +53,183 @@ export type StreamTransportConfig = {
 	readonly isProtocol3: () => boolean;
 	readonly getApiKey?: () => string | undefined;
 	readonly keeperFetches?: WeakMap<typeof fetch, KeeperFetchMode>;
-	readonly getKeeperFetchMode?: (fn: typeof fetch) => KeeperFetchMode | undefined;
-	readonly getKeeperFetchOutcome?: (fn: typeof fetch) => ((e: KeeperAttemptOutcome) => void) | undefined;
+	readonly getKeeperFetchMode?: (fetchFn: typeof fetch) => KeeperFetchMode | undefined;
+	readonly getKeeperFetchOutcome?: (fetchFn: typeof fetch) => ((outcome: KeeperAttemptOutcome) => void) | undefined;
 	readonly isCodex?: boolean;
-	readonly onDispatch?: (h: SentAttemptHandle) => void;
-	readonly onOutcome?: (e: TurnOutcomeEvent) => void;
+	readonly onDispatch?: (handle: SentAttemptHandle) => void;
+	readonly onOutcome?: (event: TurnOutcomeEvent) => void;
 	readonly now?: () => number;
 };
 
-const P3_VAL = String(PROVIMUX_PROTOCOL_VERSION);
-const KEEPER_PATH_RE = /\/v1\/provimux\/keeper\/messages\/?(?:[?#]|$)/;
-export const isGuardedKeeperModel = (m: { baseUrl?: unknown }) =>
-	typeof m.baseUrl === "string" && KEEPER_PATH_RE.test(m.baseUrl.trim());
-export const isGuardedKeeperTarget = (i: FetchInput, init?: RequestInit): boolean =>
-	KEEPER_PATH_RE.test(i instanceof Request ? i.url : i instanceof URL ? i.href : String(i)) ||
-	(i instanceof Request && i.headers.has(PROVIMUX_KEEPER_PIN_HEADER)) ||
+const PROTOCOL_3_HEADER_VALUE = String(PROVIMUX_PROTOCOL_VERSION);
+const KEEPER_MESSAGES_PATH_PATTERN = /\/v1\/provimux\/keeper\/messages\/?(?:[?#]|$)/;
+
+const urlOf = (input: FetchInput): string => {
+	if (input instanceof Request) return input.url;
+	if (input instanceof URL) return input.href;
+	return String(input);
+};
+
+export const isGuardedKeeperModel = (model: { baseUrl?: unknown }) =>
+	typeof model.baseUrl === "string" && KEEPER_MESSAGES_PATH_PATTERN.test(model.baseUrl.trim());
+
+export const isGuardedKeeperTarget = (input: FetchInput, init?: RequestInit): boolean =>
+	KEEPER_MESSAGES_PATH_PATTERN.test(urlOf(input)) ||
+	(input instanceof Request && input.headers.has(PROVIMUX_KEEPER_PIN_HEADER)) ||
 	Boolean(init?.headers && new Headers(init.headers).has(PROVIMUX_KEEPER_PIN_HEADER));
-export const classifyOperation = (o?: Rec, m?: KeeperFetchMode): InternalOperationKind =>
-	m === "unpinned_responses"
-		? "keeper_paid"
-		: o?.maxTokens === 1 && o?.disableContinuation === true
-			? "builtin_warm"
-			: "ordinary";
+
+export const classifyOperation = (options?: Record<string, unknown>, mode?: KeeperFetchMode): InternalOperationKind => {
+	if (mode === "unpinned_responses") return "keeper_paid";
+	if (options?.maxTokens === 1 && options?.disableContinuation === true) return "builtin_warm";
+	return "ordinary";
+};
+
+/** The same request with `X-Provimux-Protocol: 3` added to the headers it already carries. */
+function withProtocol3Header(input: FetchInput, init?: RequestInit): [FetchInput, RequestInit | undefined] {
+	const headers = new Headers(input instanceof Request ? input.headers : undefined);
+	if (init?.headers) {
+		for (const [name, value] of new Headers(init.headers)) headers.set(name, value);
+	}
+	headers.set(PROVIMUX_PROTOCOL_HEADER, PROTOCOL_3_HEADER_VALUE);
+	if (!(input instanceof Request)) return [input, { ...init, headers }];
+	const { headers: _replaced, ...initWithoutHeaders } = init ?? {};
+	return [new Request(input, { headers }), init ? initWithoutHeaders : undefined];
+}
 
 export function createProtocol3Fetch(
 	baseFetch: typeof fetch | undefined,
 	tracker: AttemptTracker,
-	opts: { readonly protocol3Enabled: boolean },
+	options: { readonly protocol3Enabled: boolean },
 ): typeof fetch {
-	const doFetch = baseFetch ?? globalThis.fetch;
+	const send = baseFetch ?? globalThis.fetch;
 	return (async (input: FetchInput, init?: RequestInit): Promise<Response> => {
 		if (isGuardedKeeperTarget(input, init)) {
 			tracker.markBypassed();
-			return doFetch(input, init);
+			return send(input, init);
 		}
-		let nextIn = input;
-		let nextInit = init;
-		if (opts.protocol3Enabled) {
-			const h = new Headers(input instanceof Request ? input.headers : undefined);
-			if (init?.headers) for (const [k, v] of new Headers(init.headers)) h.set(k, v);
-			h.set(PROVIMUX_PROTOCOL_HEADER, P3_VAL);
-			const { headers: _h, ...rest } = init ?? {};
-			nextIn = input instanceof Request ? new Request(input, { headers: h }) : input;
-			nextInit = input instanceof Request ? (init ? rest : undefined) : { ...init, headers: h };
-		}
-		const res = await doFetch(nextIn, nextInit);
-		if (!res.ok) {
+		const [sentInput, sentInit] = options.protocol3Enabled ? withProtocol3Header(input, init) : [input, init];
+		const response = await send(sentInput, sentInit);
+		if (!response.ok) {
 			tracker.onAttemptReset();
-			return res;
+			return response;
 		}
-		tracker.onHttpAttemptStart(res.headers);
-		if (!opts.protocol3Enabled) return res;
-		const ct = res.headers.get("content-type")?.toLowerCase() ?? "";
-		const headers = new Headers(res.headers);
-		for (const k of ["content-length", "content-encoding"]) headers.delete(k);
-		const outInit = { status: res.status, statusText: res.statusText, headers };
-		if (ct.includes("text/event-stream") && res.body)
-			return new Response(res.body.pipeThrough(createSseReceiptStripper(tracker)), outInit);
-		if (!ct.includes("application/json")) return res;
-		const text = await res.text();
+		tracker.onHttpAttemptStart(response.headers);
+		if (!options.protocol3Enabled) return response;
+		const contentType = response.headers.get("content-type")?.toLowerCase() ?? "";
+		const headers = new Headers(response.headers);
+		headers.delete("content-length");
+		headers.delete("content-encoding");
+		const strippedInit = { status: response.status, statusText: response.statusText, headers };
+		if (contentType.includes("text/event-stream") && response.body)
+			return new Response(response.body.pipeThrough(createSseReceiptStripper(tracker)), strippedInit);
+		if (!contentType.includes("application/json")) return response;
+		const text = await response.text();
 		try {
 			const parsed: unknown = JSON.parse(text);
 			if (isObj(parsed)) {
-				const has = Object.hasOwn(parsed, PROVIMUX_ANSWERED_ATTEMPT_FIELD);
-				if (has) tracker.onProvisionalReceipt(parsed[PROVIMUX_ANSWERED_ATTEMPT_FIELD]);
+				const hasReceipt = Object.hasOwn(parsed, PROVIMUX_ANSWERED_ATTEMPT_FIELD);
+				if (hasReceipt) tracker.onProvisionalReceipt(parsed[PROVIMUX_ANSWERED_ATTEMPT_FIELD]);
 				delete parsed[PROVIMUX_ANSWERED_ATTEMPT_FIELD];
 				tracker.onNonStreamJsonBodyComplete();
-				return new Response(has ? JSON.stringify(parsed) : text, outInit);
+				return new Response(hasReceipt ? JSON.stringify(parsed) : text, strippedInit);
 			}
 		} catch {}
-		return new Response(text, outInit);
+		return new Response(text, strippedInit);
 	}) as typeof fetch;
 }
 
 export function wrapStreamWithProtocol3<M extends TransportModelLike, C, O extends object | undefined, R>(
 	streamFn: (model: M, context: C, options?: O) => R,
-	cfg: StreamTransportConfig,
+	config: StreamTransportConfig,
 ): (model: M, context: C, options?: O) => R {
 	return (model, context, options) => {
-		const raw = (options ?? {}) as Rec;
-		const callerFetch = typeof raw.fetch === "function" ? (raw.fetch as typeof fetch) : undefined;
+		const callerOptions = (options ?? {}) as Record<string, unknown>;
+		const callerFetch = typeof callerOptions.fetch === "function" ? (callerOptions.fetch as typeof fetch) : undefined;
 		const keeperMode = callerFetch
-			? (cfg.getKeeperFetchMode?.(callerFetch) ?? cfg.keeperFetches?.get(callerFetch))
+			? (config.getKeeperFetchMode?.(callerFetch) ?? config.keeperFetches?.get(callerFetch))
 			: undefined;
-		const startupKey = cfg.getApiKey?.();
-		const hasAuth = isObj(raw.headers) && Boolean(hdr(raw.headers as StrMap, "authorization"));
+		const startupApiKey = config.getApiKey?.();
+		const callerHeaders = isObj(callerOptions.headers) ? (callerOptions.headers as Record<string, string>) : {};
+		const hasAuthorization = Boolean(headerValue(callerHeaders, "authorization"));
 		if (keeperMode === "guarded_messages" || isGuardedKeeperModel(model)) {
-			const pass =
-				startupKey !== undefined && raw.apiKey === undefined && !hasAuth
-					? ({ ...raw, apiKey: startupKey } as unknown as O)
-					: options;
-			return streamFn(model, context, pass);
+			const needsStartupKey = startupApiKey !== undefined && callerOptions.apiKey === undefined && !hasAuthorization;
+			const guardedOptions = needsStartupKey
+				? ({ ...callerOptions, apiKey: startupApiKey } as unknown as O)
+				: options;
+			return streamFn(model, context, guardedOptions);
 		}
-		const p3 = cfg.isProtocol3();
-		const op = classifyOperation(raw, keeperMode);
+		const protocol3 = config.isProtocol3();
+		const operation = classifyOperation(callerOptions, keeperMode);
 		const onKeeperOutcome =
-			callerFetch && op === "keeper_paid" ? cfg.getKeeperFetchOutcome?.(callerFetch) : undefined;
-		const providerId = model.provider || cfg.providerId;
+			callerFetch && operation === "keeper_paid" ? config.getKeeperFetchOutcome?.(callerFetch) : undefined;
+		const providerId = model.provider || config.providerId;
 		const tracker = new AttemptTracker({
 			providerId,
 			modelId: model.id ?? "",
 			registeredApi: model.api ?? "",
-			sessionId: typeof raw.sessionId === "string" ? raw.sessionId : undefined,
-			operation: op,
-			protocolNegotiated: p3,
-			signal: raw.signal instanceof AbortSignal ? raw.signal : undefined,
-			now: cfg.now,
-			onOutcome: cfg.onOutcome,
+			sessionId: typeof callerOptions.sessionId === "string" ? callerOptions.sessionId : undefined,
+			operation,
+			protocolNegotiated: protocol3,
+			signal: callerOptions.signal instanceof AbortSignal ? callerOptions.signal : undefined,
+			now: config.now,
+			onOutcome: config.onOutcome,
 			...(onKeeperOutcome ? { onKeeperOutcome } : {}),
 		});
 		const headers =
-			cfg.isCodex && p3
-				? { ...(isObj(raw.headers) ? (raw.headers as StrMap) : {}), [PROVIMUX_PROTOCOL_HEADER]: P3_VAL }
-				: raw.headers;
+			config.isCodex && protocol3
+				? { ...callerHeaders, [PROVIMUX_PROTOCOL_HEADER]: PROTOCOL_3_HEADER_VALUE }
+				: callerOptions.headers;
 		let resolveDone!: (value: ConfirmedAttempt | null) => void;
-		const done = new Promise<ConfirmedAttempt | null>((r) => {
-			resolveDone = r;
+		const done = new Promise<ConfirmedAttempt | null>((resolve) => {
+			resolveDone = resolve;
 		});
-		const handle: SentAttemptHandle = { provider: providerId, model, options: raw, operation: op, done };
-		if (op !== "keeper_paid") cfg.onDispatch?.(handle);
-		const fail = (err?: unknown) => {
-			tracker.finalize({ ok: false, error: err });
+		const handle: SentAttemptHandle = { provider: providerId, model, options: callerOptions, operation, done };
+		if (operation !== "keeper_paid") config.onDispatch?.(handle);
+		const settleFailure = (error?: unknown) => {
+			tracker.finalize({ ok: false, error });
 			resolveDone(null);
 		};
-		const call = {
-			...raw,
-			...(startupKey !== undefined && { apiKey: startupKey }),
+		const callOptions = {
+			...callerOptions,
+			...(startupApiKey !== undefined && { apiKey: startupApiKey }),
 			...(headers !== undefined && { headers }),
-			fetch: createProtocol3Fetch(callerFetch, tracker, { protocol3Enabled: p3 }),
-			onPayload: async (p: unknown, m: unknown) => {
-				const next = await (raw.onPayload as Hook<unknown>)?.(p, m);
-				tracker.setSentBody(next === undefined ? p : next);
-				return next;
+			fetch: createProtocol3Fetch(callerFetch, tracker, { protocol3Enabled: protocol3 }),
+			onPayload: async (payload: unknown, hookModel: unknown) => {
+				const replacement = await (callerOptions.onPayload as CallerHook<unknown>)?.(payload, hookModel);
+				tracker.setSentBody(replacement === undefined ? payload : replacement);
+				return replacement;
 			},
-			onResponse: (r: { status: number; headers: StrMap }, m: unknown) => {
-				tracker.onAdapterResponse(r.headers ?? {});
-				return (raw.onResponse as Hook<{ status: number; headers: StrMap }>)?.(r, m);
+			onResponse: (response: AdapterResponse, hookModel: unknown) => {
+				tracker.onAdapterResponse(response.headers ?? {});
+				return (callerOptions.onResponse as CallerHook<AdapterResponse>)?.(response, hookModel);
 			},
-			onProviderStreamEvent: (d: unknown, m: unknown) => {
-				const out = (raw.onProviderStreamEvent as Hook<unknown>)?.(d, m);
-				const doneEv = <T>(v: T) => {
-					tracker.onProviderStreamEvent(d);
-					return v;
+			onProviderStreamEvent: (data: unknown, hookModel: unknown) => {
+				const returned = (callerOptions.onProviderStreamEvent as CallerHook<unknown>)?.(data, hookModel);
+				const afterCallerHook = <T>(value: T) => {
+					tracker.onProviderStreamEvent(data);
+					return value;
 				};
-				return out instanceof Promise ? out.then(doneEv) : doneEv(out);
+				return returned instanceof Promise ? returned.then(afterCallerHook) : afterCallerHook(returned);
 			},
-			...(cfg.isCodex && { __pmxWsHooks: tracker.wsHooks() }),
+			...(config.isCodex && { __pmxWsHooks: tracker.wsHooks() }),
 		} as unknown as O;
-		let result: R;
 		try {
-			result = streamFn(model, context, call);
-			const resFn = isObj(result) && typeof result.result === "function" ? (result.result as () => unknown) : null;
-			if (!resFn) fail();
-			else
-				Promise.resolve(resFn.call(result)).then((msg) => {
-					if (!isObj(msg)) return fail();
-					Object.assign(msg, { [getRuntime().sentAttemptKey]: handle });
-					resolveDone(tracker.finalize({ ok: true, message: msg }));
-				}, fail);
+			const result = streamFn(model, context, callOptions);
+			const finalResult =
+				isObj(result) && typeof result.result === "function" ? (result.result as () => unknown) : null;
+			if (!finalResult) {
+				settleFailure();
+			} else {
+				Promise.resolve(finalResult.call(result)).then((message) => {
+					if (!isObj(message)) return settleFailure();
+					Object.assign(message, { [getRuntime().sentAttemptKey]: handle });
+					resolveDone(tracker.finalize({ ok: true, message }));
+				}, settleFailure);
+			}
 			return result;
-		} catch (err) {
-			fail(err);
-			throw err;
+		} catch (error) {
+			settleFailure(error);
+			throw error;
 		}
 	};
 }

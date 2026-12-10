@@ -1,5 +1,5 @@
 /**
- * Single versioned typed extension bridge (`provimux:bridge:v3`) over `pi.events` (zero `globalThis` state).
+ * Host of the single versioned typed extension bridge (`provimux:bridge:v3`) over `pi.events` (zero `globalThis` state).
  *
  * Order-independent handshake filtered by `(canonicalAgentDir, instanceScope)` for `pi-cache-keeper` and
  * external router-model extensions. Holds `rebindPending` / `rebind_pending` until the first `session_start`
@@ -7,6 +7,12 @@
  * and registers instance-scoped Keeper final-fetch gates via `WeakMap`.
  */
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import type {
+	ConfirmedAttempt,
+	InternalOperationKind,
+	KeeperAttemptOutcome,
+	TurnOutcomeEvent,
+} from "./attempt-tracker.ts";
 import {
 	type ConfirmedTurnBase,
 	type ConfirmedTurnOutcomeEvent,
@@ -21,6 +27,7 @@ import {
 	PROVIMUX_BRIDGE_VERSION,
 	type ProvimuxBridgeMessage,
 	type ProvimuxBridgeV3,
+	type TurnSettlement,
 	type WarmGuardView,
 } from "./bridge-contract.ts";
 import { PROVIMUX_CODEX_API } from "./codex-stream.ts";
@@ -28,8 +35,16 @@ import { keeperMessagesUrlFor, PROVIDER_ID, resolveEndpoints } from "./config.ts
 import type { GatewayAccount, GatewayState } from "./gateway.ts";
 import { resolveBillingRegion } from "./model-formats.ts";
 import type { PiProviderModel } from "./model-map.ts";
-import type * as P3 from "./protocol3-transport.ts";
-import * as R from "./readings/index.ts";
+import {
+	type AnsweredAttempt,
+	canonicalDir,
+	type EnsureProvidersOptions,
+	isObj,
+	observeCacheBody,
+	type ReadingsCatalog,
+	type ReadingsClient,
+	type RequestFacts,
+} from "./readings/index.ts";
 import { answeringAdds, normalizeSentServiceTier, settleConfirmedAttempt } from "./settle.ts";
 import type { StartConnection } from "./start.ts";
 import type { CacheLifetimes } from "./warm-guard.ts";
@@ -58,58 +73,66 @@ export interface BridgeHostOptions {
 	readonly agentDir: string;
 	readonly instanceScope?: string;
 	readonly gateway: GatewayState;
-	readonly readingsClient: R.ReadingsClient;
+	readonly readingsClient: ReadingsClient;
 	readonly lifetimes: CacheLifetimes;
 	readonly hasStartRecord: () => boolean;
 	readonly isSessionStartSettled: () => boolean;
 	readonly getConnection: () => StartConnection | undefined;
 	readonly getModelById: (modelId: string) => PiProviderModel | undefined;
-	readonly onCatalogUpdated?: (catalog: R.ReadingsCatalog) => void;
+	readonly onCatalogUpdated?: (catalog: ReadingsCatalog) => void;
 }
 
-const freezeAccount = (a: GatewayAccount): GatewayAccountView =>
-	Object.freeze({ provider: a.provider, kind: a.kind, priority: a.priority, host: a.host, forecast: a.forecast });
+/** The fields both outcome records share, with the operation each one reports. */
+type OutcomeBase<Operation extends InternalOperationKind> = Omit<ConfirmedTurnBase, "operation"> & {
+	readonly operation: Operation;
+};
+
+const freezeAccount = (account: GatewayAccount): GatewayAccountView =>
+	Object.freeze({
+		provider: account.provider,
+		kind: account.kind,
+		priority: account.priority,
+		host: account.host,
+		forecast: account.forecast,
+	});
 
 function endpointsForConnection(connection: StartConnection | undefined): GatewayEndpointsView | null {
 	if (!connection) return null;
 	try {
-		const ep = resolveEndpoints(connection.baseUrlInput);
+		const endpoints = resolveEndpoints(connection.baseUrlInput);
 		return Object.freeze({
-			rootOrigin: ep.rootOrigin,
-			messagesBaseUrl: ep.messagesBaseUrl,
-			responsesBaseUrl: ep.responsesBaseUrl,
-			inferenceBaseUrl: ep.inferenceBaseUrl,
-			keeperMessagesUrl: keeperMessagesUrlFor(ep),
+			rootOrigin: endpoints.rootOrigin,
+			messagesBaseUrl: endpoints.messagesBaseUrl,
+			responsesBaseUrl: endpoints.responsesBaseUrl,
+			inferenceBaseUrl: endpoints.inferenceBaseUrl,
+			keeperMessagesUrl: keeperMessagesUrlFor(endpoints),
 		});
 	} catch {
 		return null;
 	}
 }
 
-function buildSentFacts(catalog: R.ReadingsCatalog, attempt: P3.ConfirmedAttempt): Readonly<Partial<R.RequestFacts>> {
-	const rec = attempt.receipt;
-	const inputTokens = Math.max(
-		0,
-		Math.trunc(attempt.usage.input + attempt.usage.cacheRead + attempt.usage.cacheWrite),
-	);
-	const tier = normalizeSentServiceTier(attempt.sentServiceTier);
-	const reading = rec?.entry ? catalog.lookup(rec.entry) : undefined;
+function buildSentFacts(catalog: ReadingsCatalog, attempt: ConfirmedAttempt): Readonly<Partial<RequestFacts>> {
+	const receipt = attempt.receipt;
+	const { input, cacheRead, cacheWrite } = attempt.usage;
+	const inputTokens = Math.max(0, Math.trunc(input + cacheRead + cacheWrite));
+	const serviceTier = normalizeSentServiceTier(attempt.sentServiceTier);
+	const reading = receipt?.entry ? catalog.lookup(receipt.entry) : undefined;
 	const region = reading ? resolveBillingRegion(catalog, [reading], { sentBody: attempt.sentBody }) : undefined;
-	const base: Record<string, unknown> = {
+	const facts: Record<string, unknown> = {
 		at: attempt.dispatchAt,
 		batch: false,
 		input_tokens: inputTokens,
-		...(rec && rec.api !== null ? { api: rec.api } : {}),
-		...(rec && rec.billing_mode !== null ? { billing_mode: rec.billing_mode } : {}),
-		...(tier !== undefined ? { service_tier: tier } : {}),
+		...(receipt && receipt.api !== null ? { api: receipt.api } : {}),
+		...(receipt && receipt.billing_mode !== null ? { billing_mode: receipt.billing_mode } : {}),
+		...(serviceTier !== undefined ? { service_tier: serviceTier } : {}),
 		...(region !== undefined ? { region } : {}),
 	};
-	const observed =
-		reading && R.isObj(attempt.sentBody) ? R.observeCacheBody(reading, base, attempt.sentBody) : undefined;
-	return Object.freeze({ ...base, ...observed } as Partial<R.RequestFacts>);
+	const observed = reading && isObj(attempt.sentBody) ? observeCacheBody(reading, facts, attempt.sentBody) : undefined;
+	return Object.freeze({ ...facts, ...observed } as Partial<RequestFacts>);
 }
 
-const DISPOSED_CAPS: GatewayCapabilities = Object.freeze({
+const DISPOSED_CAPABILITIES: GatewayCapabilities = Object.freeze({
 	protocol: { supported: false, reason: "not_configured" } as const,
 	rebindPending: false,
 	keeperPinSupported: false,
@@ -129,53 +152,55 @@ const safeCall = (fn: () => void): void => {
 /** Instance-scoped host implementing `provimux:bridge:v3` for `pi-cache-keeper` and router-model extensions. */
 export class ProvimuxBridgeHost {
 	readonly bridge: ProvimuxBridgeV3;
-	private readonly opts: BridgeHostOptions;
+	private readonly options: BridgeHostOptions;
 	private readonly agentDir: string;
+	/** `{ instanceScope }` when the host has one, otherwise empty: spread into every record the host sends. */
+	private readonly scope: { readonly instanceScope?: string };
 	private readonly keeperFetches = new WeakMap<
 		typeof fetch,
 		{ readonly mode: KeeperFetchMode; readonly onOutcome?: (outcome: KeeperTurnOutcome) => void }
 	>();
 	private readonly startupListeners = new Set<() => void>();
 	private readonly outcomeListeners = new Set<(event: ConfirmedTurnOutcomeEvent) => void>();
-	private unsubEvents?: () => void;
-	private unsubGateway?: () => void;
+	private unsubscribeEvents?: () => void;
+	private unsubscribeGateway?: () => void;
 	private disposed = false;
 	private namedBefore = false;
 
-	constructor(opts: BridgeHostOptions) {
-		this.opts = opts;
-		this.agentDir = R.canonicalDir(opts.agentDir);
-		const scopeProp = opts.instanceScope !== undefined ? { instanceScope: opts.instanceScope } : {};
+	constructor(options: BridgeHostOptions) {
+		this.options = options;
+		this.agentDir = canonicalDir(options.agentDir);
+		this.scope = options.instanceScope !== undefined ? { instanceScope: options.instanceScope } : {};
 		const warmGuard: WarmGuardView = Object.freeze({
-			isAccountMarkedAgainst: (account: string) => !this.disposed && opts.lifetimes.isAgainst(account),
+			isAccountMarkedAgainst: (account: string) => !this.disposed && options.lifetimes.isAgainst(account),
 			getDeclaredLifetimes: (modelId: string) => {
 				if (this.disposed) return undefined;
-				const model = opts.getModelById(modelId);
-				return model ? opts.lifetimes.declared(model) : undefined;
+				const model = options.getModelById(modelId);
+				return model ? options.lifetimes.declared(model) : undefined;
 			},
 			setKeeperActive: (active: boolean) => {
-				if (!this.disposed) opts.lifetimes.setKeeperActive(Boolean(active));
+				if (!this.disposed) options.lifetimes.setKeeperActive(Boolean(active));
 			},
 		});
 		this.bridge = Object.freeze({
 			version: PROVIMUX_BRIDGE_VERSION,
 			providerId: PROVIDER_ID,
 			agentDir: this.agentDir,
-			...scopeProp,
-			getReadingsCatalog: () => opts.readingsClient.getCatalog(),
+			...this.scope,
+			getReadingsCatalog: () => options.readingsClient.getCatalog(),
 			ensureReadingsProviders: async (
 				providers: readonly string[],
-				options?: Readonly<R.EnsureProvidersOptions>,
+				requestOptions?: Readonly<EnsureProvidersOptions>,
 			) => {
-				if (this.disposed) return opts.readingsClient.getCatalog();
-				const before = opts.readingsClient.getCatalog();
-				const catalog = await opts.readingsClient.ensureProviders(providers, {
-					...(options?.force !== undefined ? { force: options.force } : {}),
-					...(options?.signal !== undefined ? { signal: options.signal } : {}),
-					...(options?.shouldCommit !== undefined ? { shouldCommit: options.shouldCommit } : {}),
+				if (this.disposed) return options.readingsClient.getCatalog();
+				const before = options.readingsClient.getCatalog();
+				const catalog = await options.readingsClient.ensureProviders(providers, {
+					...(requestOptions?.force !== undefined ? { force: requestOptions.force } : {}),
+					...(requestOptions?.signal !== undefined ? { signal: requestOptions.signal } : {}),
+					...(requestOptions?.shouldCommit !== undefined ? { shouldCommit: requestOptions.shouldCommit } : {}),
 				});
-				const allow = !options?.signal?.aborted && (options?.shouldCommit?.() ?? true);
-				if (!this.disposed && catalog !== before && allow) opts.onCatalogUpdated?.(catalog);
+				const mayCommit = !requestOptions?.signal?.aborted && (requestOptions?.shouldCommit?.() ?? true);
+				if (!this.disposed && catalog !== before && mayCommit) options.onCatalogUpdated?.(catalog);
 				return catalog;
 			},
 			getCapabilities: () => this.capabilities(),
@@ -194,7 +219,7 @@ export class ProvimuxBridgeHost {
 				};
 			},
 			onStartupUpdate: (listener: () => void) => this.addListener(this.startupListeners, listener),
-			onConfirmedTurnOutcome: (listener: (e: ConfirmedTurnOutcomeEvent) => void) =>
+			onConfirmedTurnOutcome: (listener: (event: ConfirmedTurnOutcomeEvent) => void) =>
 				this.addListener(this.outcomeListeners, listener),
 			warmGuard,
 		});
@@ -212,72 +237,43 @@ export class ProvimuxBridgeHost {
 		this.disposed ? undefined : this.keeperFetches.get(fetchFn)?.mode;
 
 	/** Return a single-shot per-attempt formatter delivering `attributed` or `unattributed` `keeper_paid` outcomes to the caller's callback. */
-	getKeeperFetchOutcome = (fetchFn: typeof fetch): ((event: P3.KeeperAttemptOutcome) => void) | undefined => {
+	getKeeperFetchOutcome = (fetchFn: typeof fetch): ((event: KeeperAttemptOutcome) => void) | undefined => {
 		if (this.disposed) return undefined;
-		const cb = this.keeperFetches.get(fetchFn)?.onOutcome;
-		if (!cb) return undefined;
+		const onOutcome = this.keeperFetches.get(fetchFn)?.onOutcome;
+		if (!onOutcome) return undefined;
 		let delivered = false;
-		return (event: P3.KeeperAttemptOutcome) => {
+		return (event: KeeperAttemptOutcome) => {
 			if (delivered || this.disposed) return;
 			const { attempt } = event;
 			if (attempt.providerId !== PROVIDER_ID || attempt.operation !== "keeper_paid") return;
 			delivered = true;
-			const catalog = this.opts.readingsClient.getCatalog();
+			const catalog = this.options.readingsClient.getCatalog();
 			const base: KeeperTurnBase = {
-				version: PROVIMUX_BRIDGE_VERSION,
-				agentDir: this.agentDir,
-				...(this.opts.instanceScope !== undefined ? { instanceScope: this.opts.instanceScope } : {}),
-				sessionId: attempt.sessionId,
-				providerId: PROVIDER_ID,
-				modelId: attempt.modelId,
-				registeredApi: attempt.registeredApi,
-				operation: "keeper_paid",
-				dispatchAt: attempt.dispatchAt,
-				completedAt: attempt.completedAt,
-				sentFacts: buildSentFacts(catalog, attempt),
-				usage: Object.freeze({ ...attempt.usage }),
+				...this.outcomeBase(catalog, attempt, "keeper_paid"),
 				stopReason: attempt.stopReason,
 			};
 			let payload: KeeperTurnOutcome;
 			if (event.kind === "attributed") {
-				const settled = settleConfirmedAttempt(catalog, attempt, {
-					adds: answeringAdds(this.opts.gateway.accountsFor(attempt.modelId), event.receipt.account),
-				});
-				payload = Object.freeze({
-					...base,
-					kind: "attributed",
-					receipt: event.receipt,
-					settlement: Object.freeze({
-						billing: settled?.billing ?? null,
-						reference: settled?.reference ?? null,
-						writeUsd: settled?.writeUsd ?? null,
-						totalUsd: settled && !settled.priceUnknown ? settled.totalUsd : null,
-						priceUnknown: settled?.priceUnknown ?? true,
-					}),
-				});
+				const settlement = this.settlement(catalog, attempt, event.receipt);
+				payload = Object.freeze({ ...base, kind: "attributed", receipt: event.receipt, settlement });
 			} else {
-				payload = Object.freeze({
-					...base,
-					kind: "unattributed",
-					reason: event.reason,
-				});
+				payload = Object.freeze({ ...base, kind: "unattributed", reason: event.reason });
 			}
-			safeCall(() => cb(payload));
+			safeCall(() => onOutcome(payload));
 		};
 	};
 
-	namesAnswers = (): boolean => this.namedBefore || this.opts.gateway.isProtocol3();
+	namesAnswers = (): boolean => this.namedBefore || this.options.gateway.isProtocol3();
 
 	/** Subscribe on `provimux:bridge:v3` and announce `ready` immediately (before cold HTTP completes). */
 	register(): void {
 		if (this.disposed) return;
-		this.unsubEvents = this.opts.pi.events?.on(PROVIMUX_BRIDGE_CHANNEL, (raw: unknown) => {
-			if (this.disposed || !R.isObj(raw) || raw.kind !== "discover" || raw.version !== PROVIMUX_BRIDGE_VERSION)
-				return;
+		this.unsubscribeEvents = this.options.pi.events?.on(PROVIMUX_BRIDGE_CHANNEL, (raw: unknown) => {
+			if (this.disposed || !isObj(raw) || raw.kind !== "discover" || raw.version !== PROVIMUX_BRIDGE_VERSION) return;
 			if (!this.matchesScope(raw.agentDir, raw.instanceScope) || typeof raw.reply !== "function") return;
 			safeCall(() => (raw.reply as (bridge: ProvimuxBridgeV3) => void)(this.bridge));
 		});
-		this.unsubGateway = this.opts.gateway.onChange((sources) => {
+		this.unsubscribeGateway = this.options.gateway.onChange((sources) => {
 			if (sources.protocol.supported) this.namedBefore = true;
 			this.notifyStartupUpdate();
 		});
@@ -285,10 +281,10 @@ export class ProvimuxBridgeHost {
 			kind: "ready",
 			version: PROVIMUX_BRIDGE_VERSION,
 			agentDir: this.agentDir,
-			...(this.opts.instanceScope !== undefined ? { instanceScope: this.opts.instanceScope } : {}),
+			...this.scope,
 			bridge: this.bridge,
 		};
-		safeCall(() => this.opts.pi.events?.emit(PROVIMUX_BRIDGE_CHANNEL, ready));
+		safeCall(() => this.options.pi.events?.emit(PROVIMUX_BRIDGE_CHANNEL, ready));
 	}
 
 	notifyStartupUpdate(): void {
@@ -297,43 +293,17 @@ export class ProvimuxBridgeHost {
 	}
 
 	/** Emit a strictly post-completion outcome (after all 5 completion gates pass). */
-	onTurnOutcome(event: P3.TurnOutcomeEvent): void {
+	onTurnOutcome(event: TurnOutcomeEvent): void {
 		if (this.disposed) return;
 		const { attempt } = event;
 		if (attempt.providerId !== PROVIDER_ID || attempt.operation === "keeper_paid") return;
-		const catalog = this.opts.readingsClient.getCatalog();
-		const base: ConfirmedTurnBase = {
-			version: PROVIMUX_BRIDGE_VERSION,
-			agentDir: this.agentDir,
-			...(this.opts.instanceScope !== undefined ? { instanceScope: this.opts.instanceScope } : {}),
-			sessionId: attempt.sessionId,
-			providerId: PROVIDER_ID,
-			modelId: attempt.modelId,
-			registeredApi: attempt.registeredApi,
-			operation: attempt.operation,
-			dispatchAt: attempt.dispatchAt,
-			completedAt: attempt.completedAt,
-			sentFacts: buildSentFacts(catalog, attempt),
-			usage: Object.freeze({ ...attempt.usage }),
-		};
+		const catalog = this.options.readingsClient.getCatalog();
+		const base: ConfirmedTurnBase = this.outcomeBase(catalog, attempt, attempt.operation);
 		let payload: ConfirmedTurnOutcomeEvent;
 		if (event.kind === "attributed") {
 			this.namedBefore = true;
-			const settled = settleConfirmedAttempt(catalog, attempt, {
-				adds: answeringAdds(this.opts.gateway.accountsFor(attempt.modelId), event.receipt.account),
-			});
-			payload = Object.freeze({
-				...base,
-				kind: "attributed",
-				receipt: event.receipt,
-				settlement: Object.freeze({
-					billing: settled?.billing ?? null,
-					reference: settled?.reference ?? null,
-					writeUsd: settled?.writeUsd ?? null,
-					totalUsd: settled && !settled.priceUnknown ? settled.totalUsd : null,
-					priceUnknown: settled?.priceUnknown ?? true,
-				}),
-			});
+			const settlement = this.settlement(catalog, attempt, event.receipt);
+			payload = Object.freeze({ ...base, kind: "attributed", receipt: event.receipt, settlement });
 		} else {
 			if (attempt.operation !== "ordinary") return;
 			payload = Object.freeze({
@@ -349,34 +319,68 @@ export class ProvimuxBridgeHost {
 	dispose(): void {
 		if (this.disposed) return;
 		this.disposed = true;
-		this.unsubEvents?.();
-		this.unsubGateway?.();
-		this.unsubEvents = undefined;
-		this.unsubGateway = undefined;
+		this.unsubscribeEvents?.();
+		this.unsubscribeGateway?.();
+		this.unsubscribeEvents = undefined;
+		this.unsubscribeGateway = undefined;
 		this.startupListeners.clear();
 		this.outcomeListeners.clear();
-		this.opts.lifetimes.setKeeperActive(false);
+		this.options.lifetimes.setKeeperActive(false);
+	}
+
+	/** The record every outcome starts from: which turn of which instance, when it ran, what it sent and used. */
+	private outcomeBase<Operation extends InternalOperationKind>(
+		catalog: ReadingsCatalog,
+		attempt: ConfirmedAttempt,
+		operation: Operation,
+	): OutcomeBase<Operation> {
+		return {
+			version: PROVIMUX_BRIDGE_VERSION,
+			agentDir: this.agentDir,
+			...this.scope,
+			sessionId: attempt.sessionId,
+			providerId: PROVIDER_ID,
+			modelId: attempt.modelId,
+			registeredApi: attempt.registeredApi,
+			operation,
+			dispatchAt: attempt.dispatchAt,
+			completedAt: attempt.completedAt,
+			sentFacts: buildSentFacts(catalog, attempt),
+			usage: Object.freeze({ ...attempt.usage }),
+		};
+	}
+
+	/** The price of an answer its receipt names, settled against the accounts that could have answered. */
+	private settlement(catalog: ReadingsCatalog, attempt: ConfirmedAttempt, receipt: AnsweredAttempt): TurnSettlement {
+		const accounts = this.options.gateway.accountsFor(attempt.modelId);
+		const settled = settleConfirmedAttempt(catalog, attempt, { adds: answeringAdds(accounts, receipt.account) });
+		return Object.freeze({
+			billing: settled?.billing ?? null,
+			reference: settled?.reference ?? null,
+			writeUsd: settled?.writeUsd ?? null,
+			totalUsd: settled && !settled.priceUnknown ? settled.totalUsd : null,
+			priceUnknown: settled?.priceUnknown ?? true,
+		});
 	}
 
 	private matchesScope(agentDir: unknown, instanceScope: unknown): boolean {
 		if (typeof agentDir !== "string" || !agentDir.trim()) return false;
 		if (instanceScope !== undefined && typeof instanceScope !== "string") return false;
-		if ((instanceScope ?? undefined) !== (this.opts.instanceScope ?? undefined)) return false;
-		return R.canonicalDir(agentDir) === this.agentDir;
+		if ((instanceScope ?? undefined) !== (this.options.instanceScope ?? undefined)) return false;
+		return canonicalDir(agentDir) === this.agentDir;
 	}
 
 	private isRebindPending(): boolean {
 		if (this.disposed) return false;
-		const protocol = this.opts.gateway.protocol();
+		const protocol = this.options.gateway.protocol();
 		if (!protocol.supported && protocol.reason === "rebind_pending") return true;
-		return (
-			!this.opts.isSessionStartSettled() && (!this.opts.hasStartRecord() || this.opts.getConnection() !== undefined)
-		);
+		if (this.options.isSessionStartSettled()) return false;
+		return !this.options.hasStartRecord() || this.options.getConnection() !== undefined;
 	}
 
 	private capabilities(): GatewayCapabilities {
-		if (this.disposed) return DISPOSED_CAPS;
-		const endpoints = endpointsForConnection(this.opts.getConnection());
+		if (this.disposed) return DISPOSED_CAPABILITIES;
+		const endpoints = endpointsForConnection(this.options.getConnection());
 		const keeperMessagesUrl = endpoints?.keeperMessagesUrl ?? null;
 		if (this.isRebindPending()) {
 			return Object.freeze({
@@ -390,18 +394,18 @@ export class ProvimuxBridgeHost {
 				getAuthHeaders: () => null,
 			});
 		}
-		const protocol = this.opts.gateway.protocol();
+		const protocol = this.options.gateway.protocol();
 		return Object.freeze({
 			protocol,
 			rebindPending: false,
-			keeperPinSupported: protocol.supported && this.opts.gateway.keeperPinSupported(),
+			keeperPinSupported: protocol.supported && this.options.gateway.keeperPinSupported(),
 			keeperOutcomesSupported: true,
 			sessionRouteSupported: protocol.supported,
 			keeperMessagesUrl,
 			endpoints,
 			getAuthHeaders: () => {
 				if (this.disposed || this.isRebindPending()) return null;
-				const apiKey = this.opts.getConnection()?.apiKey;
+				const apiKey = this.options.getConnection()?.apiKey;
 				return apiKey ? Object.freeze({ Authorization: `Bearer ${apiKey}` }) : null;
 			},
 		});
@@ -409,9 +413,9 @@ export class ProvimuxBridgeHost {
 
 	private modelRoute(modelId: string): ModelRouteView | undefined {
 		if (this.disposed || this.isRebindPending()) return undefined;
-		const sources = this.opts.gateway.sources();
+		const sources = this.options.gateway.sources();
 		if (!sources.protocol.supported) return undefined;
-		const registered = this.opts.getModelById(modelId);
+		const registered = this.options.getModelById(modelId);
 		if (!sources.owners.has(modelId) && !sources.accounts.has(modelId) && !registered) return undefined;
 		return Object.freeze({
 			modelId,
@@ -422,14 +426,14 @@ export class ProvimuxBridgeHost {
 	}
 
 	private allModelRoutes(): ReadonlyMap<string, ModelRouteView> {
-		const map = new Map<string, ModelRouteView>();
-		if (this.disposed || this.isRebindPending()) return map;
-		const sources = this.opts.gateway.sources();
-		if (!sources.protocol.supported) return map;
-		for (const id of new Set([...sources.owners.keys(), ...sources.accounts.keys()])) {
-			const view = this.modelRoute(id);
-			if (view) map.set(id, view);
+		const routes = new Map<string, ModelRouteView>();
+		if (this.disposed || this.isRebindPending()) return routes;
+		const sources = this.options.gateway.sources();
+		if (!sources.protocol.supported) return routes;
+		for (const modelId of new Set([...sources.owners.keys(), ...sources.accounts.keys()])) {
+			const route = this.modelRoute(modelId);
+			if (route) routes.set(modelId, route);
 		}
-		return map;
+		return routes;
 	}
 }

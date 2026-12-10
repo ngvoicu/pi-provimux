@@ -2,24 +2,33 @@
  * The `provimux:bridge:v3` contract: the channel, its version, and the types `pi-cache-keeper` and router-model
  * extensions see on the bridge a `ProvimuxBridgeHost` announces over `pi.events`.
  */
+import type { TurnOperationKind, UnattributedReason, UsageCounts } from "./attempt-tracker.ts";
 import type { PROVIDER_ID } from "./config.ts";
 import type { GatewayProtocolStatus } from "./gateway.ts";
 import type { DeclaredLifetimes } from "./lifetimes.ts";
-import type * as P3 from "./protocol3-transport.ts";
-import type * as R from "./readings/index.ts";
+import type { KeeperFetchMode } from "./protocol3-transport.ts";
+import type {
+	AccountForecast,
+	AnsweredAttempt,
+	Billing,
+	EnsureProvidersOptions,
+	Instant,
+	ReadingsCatalog,
+	Reference,
+	RequestFacts,
+} from "./readings/index.ts";
+
+export type { GatewayProtocolStatus, KeeperFetchMode, TurnOperationKind };
 
 export const PROVIMUX_BRIDGE_CHANNEL = "provimux:bridge:v3" as const;
 export const PROVIMUX_BRIDGE_VERSION = 3 as const;
-export type { GatewayProtocolStatus };
-export type KeeperFetchMode = P3.KeeperFetchMode;
-export type TurnOperationKind = P3.TurnOperationKind;
 
 export interface GatewayAccountView {
 	readonly provider: string;
 	readonly kind: "oauth" | "apikey" | "unknown";
 	readonly priority: number;
 	readonly host: string | null;
-	readonly forecast: R.AccountForecast | null;
+	readonly forecast: AccountForecast | null;
 }
 
 export interface ModelRouteView {
@@ -48,6 +57,15 @@ export interface GatewayCapabilities {
 	getAuthHeaders(): { readonly Authorization: string } | null;
 }
 
+/** The settled price of an attributed turn; `totalUsd` stays null while the price is unknown. */
+export interface TurnSettlement {
+	readonly billing: Billing;
+	readonly reference: Reference | null;
+	readonly writeUsd: number | null;
+	readonly totalUsd: number | null;
+	readonly priceUnknown: boolean;
+}
+
 export interface ConfirmedTurnBase {
 	readonly version: 3;
 	readonly agentDir: string;
@@ -57,28 +75,22 @@ export interface ConfirmedTurnBase {
 	readonly modelId: string;
 	readonly registeredApi: string;
 	readonly operation: TurnOperationKind;
-	readonly dispatchAt: R.Instant;
-	readonly completedAt: R.Instant;
-	readonly sentFacts: Readonly<Partial<R.RequestFacts>>;
-	readonly usage: Readonly<Record<"input" | "output" | "cacheRead" | "cacheWrite", number>>;
+	readonly dispatchAt: Instant;
+	readonly completedAt: Instant;
+	readonly sentFacts: Readonly<Partial<RequestFacts>>;
+	readonly usage: Readonly<UsageCounts>;
 }
 
 export type ConfirmedTurnOutcomeEvent =
 	| (ConfirmedTurnBase & {
 			readonly kind: "attributed";
-			readonly receipt: R.AnsweredAttempt;
-			readonly settlement: {
-				readonly billing: R.Billing;
-				readonly reference: R.Reference | null;
-				readonly writeUsd: number | null;
-				readonly totalUsd: number | null;
-				readonly priceUnknown: boolean;
-			};
+			readonly receipt: AnsweredAttempt;
+			readonly settlement: TurnSettlement;
 	  })
 	| (ConfirmedTurnBase & {
 			readonly kind: "unattributed_ordinary";
 			readonly operation: "ordinary";
-			readonly reason: P3.UnattributedReason;
+			readonly reason: UnattributedReason;
 	  });
 
 export interface KeeperTurnBase {
@@ -90,28 +102,22 @@ export interface KeeperTurnBase {
 	readonly modelId: string;
 	readonly registeredApi: string;
 	readonly operation: "keeper_paid";
-	readonly dispatchAt: R.Instant;
-	readonly completedAt: R.Instant;
-	readonly sentFacts: Readonly<Partial<R.RequestFacts>>;
-	readonly usage: Readonly<Record<"input" | "output" | "cacheRead" | "cacheWrite", number>>;
+	readonly dispatchAt: Instant;
+	readonly completedAt: Instant;
+	readonly sentFacts: Readonly<Partial<RequestFacts>>;
+	readonly usage: Readonly<UsageCounts>;
 	readonly stopReason?: string;
 }
 
 export type KeeperTurnOutcome =
 	| (KeeperTurnBase & {
 			readonly kind: "attributed";
-			readonly receipt: R.AnsweredAttempt;
-			readonly settlement: {
-				readonly billing: R.Billing;
-				readonly reference: R.Reference | null;
-				readonly writeUsd: number | null;
-				readonly totalUsd: number | null;
-				readonly priceUnknown: boolean;
-			};
+			readonly receipt: AnsweredAttempt;
+			readonly settlement: TurnSettlement;
 	  })
 	| (KeeperTurnBase & {
 			readonly kind: "unattributed";
-			readonly reason: P3.UnattributedReason;
+			readonly reason: UnattributedReason;
 	  });
 
 export interface WarmGuardView {
@@ -125,11 +131,11 @@ export interface ProvimuxBridgeV3 {
 	readonly providerId: typeof PROVIDER_ID;
 	readonly agentDir: string;
 	readonly instanceScope?: string;
-	getReadingsCatalog(): R.ReadingsCatalog;
+	getReadingsCatalog(): ReadingsCatalog;
 	ensureReadingsProviders(
 		providers: readonly string[],
-		options?: Readonly<R.EnsureProvidersOptions>,
-	): Promise<R.ReadingsCatalog>;
+		options?: Readonly<EnsureProvidersOptions>,
+	): Promise<ReadingsCatalog>;
 	getCapabilities(): GatewayCapabilities;
 	getModelRoute(modelId: string): ModelRouteView | undefined;
 	getAllModelRoutes(): ReadonlyMap<string, ModelRouteView>;

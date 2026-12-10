@@ -29,7 +29,14 @@ import {
 import type { FastModeController } from "./fast.ts";
 import { type EffortGap, type PiProviderModel, withSessionAffinity } from "./model-map.ts";
 import { attachModelBinding, type ModelBinding } from "./runtime.ts";
-import * as start from "./start.ts";
+import {
+	type ListChanges,
+	type ListReadCoordinator,
+	type ProcessStart,
+	readCatalog,
+	type StartConnection,
+	startRecord,
+} from "./start.ts";
 
 export { createInstanceTransport, setupCodexTransport, setupNativeApiWraps } from "./instance-transport.ts";
 
@@ -44,7 +51,7 @@ export class ConfigPersistenceError extends Error {
 export interface RefreshResult {
 	modelCount: number;
 	modelsUrl: string;
-	changes?: start.ListChanges;
+	changes?: ListChanges;
 	effortGaps?: EffortGap[];
 	registered?: boolean;
 }
@@ -62,14 +69,14 @@ export function buildOAuthCredentials(baseUrlInput: string, apiKey: string): OAu
 	};
 }
 
-export function resolveDefaultBaseUrl(agentDir: string, warn?: (msg: string) => void): string {
+export function resolveDefaultBaseUrl(agentDir: string, warn?: (message: string) => void): string {
 	let fileBaseUrl: string | undefined;
 	try {
 		fileBaseUrl = loadConfigFile(agentDir).baseUrl;
 	} catch (error) {
-		const err = error as NodeJS.ErrnoException;
-		if (err.code !== "ENOENT") {
-			warn?.(`failed to read ${CONFIG_FILE_NAME}: ${err.message}`);
+		const readError = error as NodeJS.ErrnoException;
+		if (readError.code !== "ENOENT") {
+			warn?.(`failed to read ${CONFIG_FILE_NAME}: ${readError.message}`);
 		}
 	}
 	return firstNonEmpty(process.env.PROVIMUX_BASE_URL, fileBaseUrl, DEFAULT_BASE_URL)!;
@@ -122,8 +129,8 @@ export function createOAuthHandlers(options: {
 	instanceScope?: string;
 	defaultBaseUrl: string;
 	load: ConnectionLoader;
-	onInfo: (msg: string) => void;
-	onWarn: (msg: string) => void;
+	onInfo: (message: string) => void;
+	onWarn: (message: string) => void;
 }) {
 	const { agentDir, instanceScope, defaultBaseUrl, load, onInfo, onWarn } = options;
 	return {
@@ -165,7 +172,7 @@ export function createOAuthHandlers(options: {
 			throw new Error(`This ${PROVIDER_NAME} login expired. Run /login ${PROVIDER_NAME} to sign in again.`);
 		},
 		getApiKey(): string {
-			return start.startRecord(agentDir, instanceScope)?.connection?.apiKey ?? "";
+			return startRecord(agentDir, instanceScope)?.connection?.apiKey ?? "";
 		},
 	};
 }
@@ -182,8 +189,8 @@ export function registerProvider(
 		streamSimple: ProvimuxCodexStreamSimple;
 		load: ConnectionLoader;
 		modelBinding: ModelBinding;
-		onInfo: (msg: string) => void;
-		onWarn: (msg: string) => void;
+		onInfo: (message: string) => void;
+		onWarn: (message: string) => void;
 	},
 ): void {
 	const {
@@ -201,15 +208,16 @@ export function registerProvider(
 	} = options;
 	const endpoints = resolveEndpoints(baseUrlInput);
 	const oauth = createOAuthHandlers({ agentDir, instanceScope, defaultBaseUrl, load, onInfo, onWarn });
-	const requestKey = () => start.startRecord(agentDir, instanceScope)?.connection?.apiKey;
+	const pinnedApiKey = () => startRecord(agentDir, instanceScope)?.connection?.apiKey;
 	const builtinClassify = models?.some((model) => model.decisions === true)
 		? builtinProviders().find((provider) => provider.id === "openai")?.classify
 		: undefined;
 	const classify: typeof builtinClassify =
 		builtinClassify &&
 		((model, context, callOptions) => {
-			const key = requestKey();
-			return builtinClassify(model, context, key === undefined ? callOptions : { ...callOptions, apiKey: key });
+			const pinnedKey = pinnedApiKey();
+			const classifyOptions = pinnedKey === undefined ? callOptions : { ...callOptions, apiKey: pinnedKey };
+			return builtinClassify(model, context, classifyOptions);
 		});
 
 	const modelsForPi = models?.flatMap<ProviderModelConfig>((model) => {
@@ -255,15 +263,15 @@ export function registerProvider(
 /** Read and persist a fresh catalog for `/login` or `/provimux-refresh`, aborting superseded reads. */
 export async function readAndSaveList(options: {
 	agentDir: string;
-	startState: start.ProcessStart;
-	listReads: start.ListReadCoordinator;
+	startState: ProcessStart;
+	listReads: ListReadCoordinator;
 	fastMode: FastModeController;
-	connection: start.StartConnection;
+	connection: StartConnection;
 	login?: boolean;
 }) {
 	const read = options.listReads.begin();
 	const isCurrent = () => options.listReads.isCurrent(read.generation);
-	const result = await start.readCatalog(options.agentDir, options.connection, options.startState.readingsClient, {
+	const result = await readCatalog(options.agentDir, options.connection, options.startState.readingsClient, {
 		fastMode: options.fastMode.getPreference(),
 		claudeMessages: resolveClaudeMessagesDefault(options.agentDir),
 		signal: read.signal,
