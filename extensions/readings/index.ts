@@ -1,3 +1,4 @@
+// The readings' public surface. Modules not named here are internal to readings/.
 export {
 	canonicalDir,
 	createReadingsCatalog,

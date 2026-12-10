@@ -2,9 +2,19 @@ import { randomBytes } from "node:crypto";
 import * as fs from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
+import { isInstant, isObj, isProviderId, splitRef } from "./guards.ts";
 import { READINGS_CACHE_FILE, READINGS_TEMP_PREFIX } from "./identity.ts";
-import type * as T from "./types.ts";
-import * as V from "./validate.ts";
+import type {
+	Meta,
+	Offer,
+	ProviderReadings,
+	Reading,
+	ReadingsCatalog,
+	ReadingsDiskCache,
+	Ref,
+	Snapshot,
+} from "./types.ts";
+import { parseMeta, parseProviderReadingEnvelope, parseSnapshot } from "./validate.ts";
 
 export const PROVIDERS_DEV_V2_API = "https://providers.dev/api/v2";
 export const READINGS_TTL_MS = 24 * 60 * 60 * 1000;
@@ -13,128 +23,154 @@ export const READINGS_TIMEOUT_MS = 30_000;
 export const READINGS_MAX_BYTES = 16 * 1024 * 1024;
 export const READINGS_CACHE_FORMAT = 1 as const;
 
-export const sameSnap = (a: T.Snapshot, b: T.Snapshot) =>
-	a.contract_version === b.contract_version &&
-	a.dataset_version === b.dataset_version &&
-	a.generated_at === b.generated_at;
-export const genKey = (s: T.Snapshot) => `${s.dataset_version}@${s.generated_at}`;
-export const sig = (c: T.ReadingsDiskCache) =>
-	`${genKey(c.snapshot)}|${c.checked_at}|${c.meta.etag ?? ""}|${Object.entries(c.providers)
-		.map(([k, v]) => `${k}:${v.etag ?? ""}`)
-		.sort()
-		.join(",")}`;
+/** Whether two snapshots are the same generation of the dataset. */
+export function sameSnapshot(left: Snapshot, right: Snapshot): boolean {
+	return (
+		left.contract_version === right.contract_version &&
+		left.dataset_version === right.dataset_version &&
+		left.generated_at === right.generated_at
+	);
+}
 
+/** A generation's name: its dataset version at its generation instant. */
+export const generationKey = (snapshot: Snapshot): string => `${snapshot.dataset_version}@${snapshot.generated_at}`;
+
+/** A held cache in brief: its generation, when it was checked, and every ETag. An unchanged signature needs no write. */
+export function cacheSignature(cache: ReadingsDiskCache): string {
+	const shardTags = Object.entries(cache.providers)
+		.map(([provider, shard]) => `${provider}:${shard.etag ?? ""}`)
+		.sort()
+		.join(",");
+	return `${generationKey(cache.snapshot)}|${cache.checked_at}|${cache.meta.etag ?? ""}|${shardTags}`;
+}
+
+/** The directory with symlinks resolved as far as it exists; the part that does not exist yet is kept as written. */
 export function canonicalDir(raw: string): string {
-	const abs = resolve(raw),
-		tail: string[] = [];
-	for (let cur = abs; ; ) {
+	const absolute = resolve(raw);
+	const missingTail: string[] = [];
+	let current = absolute;
+	for (;;) {
 		try {
-			return join(fs.realpathSync.native(cur), ...tail.reverse());
+			return join(fs.realpathSync.native(current), ...missingTail);
 		} catch {
-			const parent = dirname(cur);
-			if (parent === cur) return abs;
-			tail.push(cur.slice(parent.length + (parent.endsWith("/") ? 0 : 1)));
-			cur = parent;
+			const parent = dirname(current);
+			if (parent === current) return absolute;
+			missingTail.unshift(current.slice(parent.length + (parent.endsWith("/") ? 0 : 1)));
+			current = parent;
 		}
 	}
 }
 
-export const readingsCachePath = (agentDir?: string, file = READINGS_CACHE_FILE) =>
+/** Where the readings are kept: in the agent's `tmp` directory, or in the system's without one. */
+export const readingsCachePath = (agentDir?: string, file = READINGS_CACHE_FILE): string =>
 	agentDir?.trim() ? join(canonicalDir(agentDir), "tmp", file) : join(tmpdir(), `${READINGS_TEMP_PREFIX}${file}`);
 
+/** A listed provider's offers in listing order; `undefined` for a provider without a listing. */
+function listedOffers(shard: ProviderReadings): readonly Offer[] | undefined {
+	if (shard.listing === null) return undefined;
+	const offers = shard.readings.flatMap((reading) => reading.offers).sort((a, b) => a.position - b.position);
+	return Object.freeze(offers);
+}
+
+/** A read-only view of one generation's meta and the shards loaded for it. */
 export function createReadingsCatalog(
-	meta: T.Meta | null,
-	shards: Iterable<T.ProviderReadings>,
+	meta: Meta | null,
+	shards: Iterable<ProviderReadings>,
 	latest = true,
-): T.ReadingsCatalog {
-	const snapshot: T.Snapshot | null = meta
+): ReadingsCatalog {
+	const snapshot: Snapshot | null = meta
 		? Object.freeze({ contract_version: 2, dataset_version: meta.dataset_version, generated_at: meta.generated_at })
 		: null;
-	const listed = new Set(meta?.directory.providers ?? []),
-		loaded = new Set<string>();
-	const byProv = new Map<string, Map<string, T.Reading>>(),
-		offMap = new Map<string, readonly T.Offer[] | undefined>();
-	const piOrd = new Map<string, readonly string[]>(),
-		piIdx = new Map<string, T.Reading[]>();
+	const listedProviders = new Set(meta?.directory.providers ?? []);
+	const loadedProviders = new Set<string>();
+	const readingsByProvider = new Map<string, Map<string, Reading>>();
+	const offersByProvider = new Map<string, readonly Offer[] | undefined>();
+	const piRouteOrder = new Map<string, readonly string[]>();
+	const readingsByPiModel = new Map<string, Reading[]>();
 	if (meta) {
-		for (const w of meta.directory.pi_routes) {
-			if (w.api_key) piOrd.set(`${w.pi_provider}\0api_key`, w.api_key);
-			if (w.login) piOrd.set(`${w.pi_provider}\0login`, w.login);
+		for (const route of meta.directory.pi_routes) {
+			if (route.api_key) piRouteOrder.set(`${route.pi_provider}\0api_key`, route.api_key);
+			if (route.login) piRouteOrder.set(`${route.pi_provider}\0login`, route.login);
 		}
-		for (const s of shards) {
-			loaded.add(s.provider);
-			byProv.set(s.provider, new Map(s.readings.map((r) => [r.model, r])));
-			offMap.set(
-				s.provider,
-				s.listing === null
-					? undefined
-					: Object.freeze(s.readings.flatMap((r) => r.offers).sort((a, b) => a.position - b.position)),
-			);
-			for (const r of s.readings)
-				for (const p of r.pi) {
-					const k = `${p.provider}\0${p.sign_in}\0${p.model}`;
-					(piIdx.get(k) ?? piIdx.set(k, []).get(k)!).push(r);
+		for (const shard of shards) {
+			loadedProviders.add(shard.provider);
+			readingsByProvider.set(shard.provider, new Map(shard.readings.map((reading) => [reading.model, reading])));
+			offersByProvider.set(shard.provider, listedOffers(shard));
+			for (const reading of shard.readings) {
+				for (const pair of reading.pi) {
+					const key = `${pair.provider}\0${pair.sign_in}\0${pair.model}`;
+					let readings = readingsByPiModel.get(key);
+					if (!readings) {
+						readings = [];
+						readingsByPiModel.set(key, readings);
+					}
+					readings.push(reading);
 				}
+			}
 		}
-		for (const [k, xs] of piIdx) {
-			const o = piOrd.get(k.slice(0, k.lastIndexOf("\0")));
-			if (o) xs.sort((a, b) => o.indexOf(a.provider) - o.indexOf(b.provider));
-			Object.freeze(xs);
+		for (const [key, readings] of readingsByPiModel) {
+			const order = piRouteOrder.get(key.slice(0, key.lastIndexOf("\0")));
+			if (order) readings.sort((a, b) => order.indexOf(a.provider) - order.indexOf(b.provider));
+			Object.freeze(readings);
 		}
 	}
 	return Object.freeze({
 		snapshot,
 		meta,
 		latest,
-		hasProvider: (p: string) => loaded.has(p),
-		isListedProvider: (p: string) => listed.has(p),
-		lookup: (ref: T.Ref) => {
-			const s = V.splitRef(ref);
-			return s ? byProv.get(s.provider)?.get(s.model) : undefined;
+		hasProvider: (provider: string) => loadedProviders.has(provider),
+		isListedProvider: (provider: string) => listedProviders.has(provider),
+		lookup: (ref: Ref) => {
+			const parts = splitRef(ref);
+			return parts ? readingsByProvider.get(parts.provider)?.get(parts.model) : undefined;
 		},
-		offers: (p: string) => offMap.get(p),
-		piLookup: (p: string, s: "api_key" | "login", m: string) => piIdx.get(`${p}\0${s}\0${m}`) ?? [],
+		offers: (provider: string) => offersByProvider.get(provider),
+		piLookup: (piProvider: string, signIn: "api_key" | "login", piModel: string) =>
+			readingsByPiModel.get(`${piProvider}\0${signIn}\0${piModel}`) ?? [],
 	});
 }
 
-export function parseDiskCache(raw: unknown): T.ReadingsDiskCache | null {
+const isEtag = (value: unknown) => value === null || typeof value === "string";
+
+/** The cache file's contents when every part is valid and of one generation; `null` otherwise. */
+export function parseDiskCache(raw: unknown): ReadingsDiskCache | null {
 	try {
-		if (!V.isObj(raw) || raw.format !== READINGS_CACHE_FORMAT || !V.isInstant(raw.checked_at)) return null;
-		const snap = V.parseSnapshot(raw.snapshot),
-			etagOk = (x: unknown) => x === null || typeof x === "string";
-		if (!V.isObj(raw.meta) || !etagOk(raw.meta.etag) || !sameSnap(snap, V.parseMeta(raw.meta.body))) return null;
-		if (!V.isObj(raw.providers)) return null;
-		for (const [p, e] of Object.entries(raw.providers)) {
-			if (!V.isProviderId(p) || !V.isObj(e) || !etagOk(e.etag)) return null;
-			if (!sameSnap(snap, V.parseProviderReadingEnvelope(e.body, p).meta)) return null;
+		if (!isObj(raw) || raw.format !== READINGS_CACHE_FORMAT || !isInstant(raw.checked_at)) return null;
+		const snapshot = parseSnapshot(raw.snapshot);
+		if (!isObj(raw.meta) || !isEtag(raw.meta.etag) || !sameSnapshot(snapshot, parseMeta(raw.meta.body))) return null;
+		if (!isObj(raw.providers)) return null;
+		for (const [provider, shard] of Object.entries(raw.providers)) {
+			if (!isProviderId(provider) || !isObj(shard) || !isEtag(shard.etag)) return null;
+			if (!sameSnapshot(snapshot, parseProviderReadingEnvelope(shard.body, provider).meta)) return null;
 		}
-		return raw as unknown as T.ReadingsDiskCache;
+		return raw as unknown as ReadingsDiskCache;
 	} catch {
 		return null;
 	}
 }
 
-export function writeDiskCacheAtomic(path: string, cache: T.ReadingsDiskCache): boolean {
-	const tmp = `${path}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`;
-	let fd: number | undefined;
+/** Writes the cache owner-only through a temporary file and a rename, so no reader sees half of it. */
+export function writeDiskCacheAtomic(path: string, cache: ReadingsDiskCache): boolean {
+	const tempPath = `${path}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`;
+	let descriptor: number | undefined;
 	try {
 		fs.mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-		fd = fs.openSync(tmp, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL, 0o600);
-		fs.writeFileSync(fd, JSON.stringify(cache), "utf8");
-		fs.fsyncSync(fd);
-		fs.closeSync(fd);
-		fd = undefined;
-		fs.chmodSync(tmp, 0o600);
-		fs.renameSync(tmp, path);
+		descriptor = fs.openSync(tempPath, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL, 0o600);
+		fs.writeFileSync(descriptor, JSON.stringify(cache), "utf8");
+		fs.fsyncSync(descriptor);
+		fs.closeSync(descriptor);
+		descriptor = undefined;
+		fs.chmodSync(tempPath, 0o600);
+		fs.renameSync(tempPath, path);
 		return true;
 	} catch {
-		if (fd !== undefined) {
+		if (descriptor !== undefined) {
 			try {
-				fs.closeSync(fd);
+				fs.closeSync(descriptor);
 			} catch {}
 		}
 		try {
-			fs.unlinkSync(tmp);
+			fs.unlinkSync(tempPath);
 		} catch {}
 		return false;
 	}

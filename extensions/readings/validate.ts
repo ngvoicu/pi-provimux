@@ -1,21 +1,21 @@
 import {
-	a,
-	check,
-	e,
+	arrayOf,
+	countOrNull,
+	dayOrNull,
 	isClaudeTtl,
 	isInstant,
 	isObj,
 	isProviderId,
 	isRef,
 	isStr,
-	o,
-	p,
-	q,
-	qDay,
-	qNn,
-	qRef,
-	qStr,
-	type V,
+	nullable,
+	oneOf,
+	openShape,
+	parseAs,
+	refOrNull,
+	shape,
+	textOrNull,
+	type Validator,
 } from "./guards.ts";
 import { isValidReading } from "./reading-schema.ts";
 import type { AccountForecast, AnsweredAttempt, Meta, One, ProviderReadings, Snapshot, WriteTokens } from "./types.ts";
@@ -36,81 +36,96 @@ export {
 } from "./guards.ts";
 export { parseWhen } from "./reading-schema.ts";
 
-type S = string;
-
-const snapV = o({ contract_version: e(2), dataset_version: isStr, generated_at: isInstant });
-const metaV = p({
-	contract_version: e(2),
+const snapshotSchema = shape({ contract_version: oneOf(2), dataset_version: isStr, generated_at: isInstant });
+const metaSchema = openShape({
+	contract_version: oneOf(2),
 	dataset_version: isStr,
 	generated_at: isInstant,
-	directory: o({
-		providers: a(isProviderId),
-		pi_routes: a(o({ pi_provider: isStr, api_key: q(a(isProviderId)), login: q(a(isProviderId)) })),
+	directory: shape({
+		providers: arrayOf(isProviderId),
+		pi_routes: arrayOf(
+			shape({
+				pi_provider: isStr,
+				api_key: nullable(arrayOf(isProviderId)),
+				login: nullable(arrayOf(isProviderId)),
+			}),
+		),
 	}),
 });
-const wtV = o({ "5m": qNn, "1h": qNn });
-const addsV: V = (v) =>
-	v === null ||
-	(isObj(v) &&
-		Object.keys(v).every((k) => k === "cache.retention") &&
-		(v["cache.retention"] === undefined || isClaudeTtl(v["cache.retention"])));
-const fcV = o({
-	gateway_protocol: e(3),
+const writeTokensSchema = shape({ "5m": countOrNull, "1h": countOrNull });
+
+/** What the gateway adds to a request: nothing known (`null`), or at most a Claude cache lifetime. */
+const addsSchema: Validator = (value) => {
+	if (value === null) return true;
+	if (!isObj(value)) return false;
+	const added = value["cache.retention"];
+	return Object.keys(value).every((key) => key === "cache.retention") && (added === undefined || isClaudeTtl(added));
+};
+const accountForecastSchema = shape({
+	gateway_protocol: oneOf(3),
 	account: isStr,
 	model: isStr,
-	answered: a(isRef),
-	expected: qRef,
-	adds: addsV,
-	billing_mode: qStr,
+	answered: arrayOf(isRef),
+	expected: refOrNull,
+	adds: addsSchema,
+	billing_mode: textOrNull,
 });
-const attV = o({
-	gateway_protocol: e(3),
+const answeredAttemptSchema = shape({
+	gateway_protocol: oneOf(3),
 	request_id: isStr,
 	attempt_id: isStr,
 	account: isStr,
-	entry: qRef,
-	api: qStr,
-	billing_mode: qStr,
-	block_ttls: q(a(q(isClaudeTtl))),
-	write_tokens: q(wtV),
+	entry: refOrNull,
+	api: textOrNull,
+	billing_mode: textOrNull,
+	block_ttls: nullable(arrayOf(nullable(isClaudeTtl))),
+	write_tokens: nullable(writeTokensSchema),
 });
+const providerReadingsSchema = shape({
+	provider: isProviderId,
+	listing: nullable(shape({ basis: isStr, listed_at: dayOrNull })),
+	readings: Array.isArray,
+});
+const envelopeSchema = shape({ meta: snapshotSchema, data: isObj });
 
-export const parseSnapshot = (v: unknown): Snapshot => check(v, snapV, "Snapshot");
-export const parseMeta = (v: unknown): Meta => check(v, metaV, "Meta");
-export const parseWriteTokens = (v: unknown): WriteTokens => check(v, wtV, "WriteTokens");
-export const parseAccountForecast = (v: unknown): AccountForecast => check(v, fcV, "AccountForecast");
-export const parseAnsweredAttempt = (v: unknown): AnsweredAttempt => check(v, attV, "AnsweredAttempt");
+export const parseSnapshot = (value: unknown): Snapshot => parseAs(value, snapshotSchema, "Snapshot");
+export const parseMeta = (value: unknown): Meta => parseAs(value, metaSchema, "Meta");
+export const parseWriteTokens = (value: unknown): WriteTokens => parseAs(value, writeTokensSchema, "WriteTokens");
+export const parseAccountForecast = (value: unknown): AccountForecast =>
+	parseAs(value, accountForecastSchema, "AccountForecast");
+export const parseAnsweredAttempt = (value: unknown): AnsweredAttempt =>
+	parseAs(value, answeredAttemptSchema, "AnsweredAttempt");
 
-export function parseProviderReadings(v: unknown, expectedProvider?: S): ProviderReadings {
-	const d = check<ProviderReadings>(
-		v,
-		o({ provider: isProviderId, listing: q(o({ basis: isStr, listed_at: qDay })), readings: Array.isArray }),
-		"ProviderReadings",
-	);
-	if (
-		(expectedProvider !== undefined && d.provider !== expectedProvider) ||
-		!d.readings.every((x) => isValidReading(x, d.provider))
-	)
+/**
+ * One provider's shard: every reading valid and of that provider, each model once, and its offers (only with a
+ * listing) at positions 0, 1, 2 … with no gap or repeat.
+ */
+export function parseProviderReadings(value: unknown, expectedProvider?: string): ProviderReadings {
+	const shard = parseAs<ProviderReadings>(value, providerReadingsSchema, "ProviderReadings");
+	const wrongProvider = expectedProvider !== undefined && shard.provider !== expectedProvider;
+	if (wrongProvider || !shard.readings.every((reading) => isValidReading(reading, shard.provider)))
 		throw new Error("Invalid v2 ProviderReadings");
-	const models = new Set<S>(),
-		posSet = new Set<number>();
-	let n = 0;
-	for (const rd of d.readings) {
-		if (models.has(rd.model)) throw new Error("Duplicate model");
-		models.add(rd.model);
-		for (const ofr of rd.offers) {
-			if (posSet.has(ofr.position)) throw new Error("Duplicate offer position");
-			posSet.add(ofr.position);
-			n++;
+	const models = new Set<string>();
+	const positions = new Set<number>();
+	let offerCount = 0;
+	for (const reading of shard.readings) {
+		if (models.has(reading.model)) throw new Error("Duplicate model");
+		models.add(reading.model);
+		for (const offer of reading.offers) {
+			if (positions.has(offer.position)) throw new Error("Duplicate offer position");
+			positions.add(offer.position);
+			offerCount++;
 		}
 	}
-	if (d.listing === null && n > 0) throw new Error("Offers without listing");
-	for (let i = 0; i < n; i++) if (!posSet.has(i)) throw new Error("Non-contiguous offer positions");
-	return d;
+	if (shard.listing === null && offerCount > 0) throw new Error("Offers without listing");
+	for (let position = 0; position < offerCount; position++) {
+		if (!positions.has(position)) throw new Error("Non-contiguous offer positions");
+	}
+	return shard;
 }
 
-export function parseProviderReadingEnvelope(v: unknown, expectedProvider?: S): One<ProviderReadings> {
-	const env = check<One<ProviderReadings>>(v, o({ meta: snapV, data: isObj }), "ProviderReadingEnvelope");
-	parseProviderReadings(env.data, expectedProvider);
-	return env;
+export function parseProviderReadingEnvelope(value: unknown, expectedProvider?: string): One<ProviderReadings> {
+	const envelope = parseAs<One<ProviderReadings>>(value, envelopeSchema, "ProviderReadingEnvelope");
+	parseProviderReadings(envelope.data, expectedProvider);
+	return envelope;
 }

@@ -1,5 +1,6 @@
 import * as fs from "node:fs";
 import {
+	cacheSignature,
 	createReadingsCatalog,
 	PROVIDERS_DEV_V2_API,
 	parseDiskCache,
@@ -9,13 +10,12 @@ import {
 	READINGS_TIMEOUT_MS,
 	READINGS_TTL_MS,
 	readingsCachePath,
-	sameSnap,
-	sig,
+	sameSnapshot,
 	writeDiskCacheAtomic,
 } from "./cache.ts";
+import { isProviderId } from "./guards.ts";
 import { type MetaRound, ReadingsSource, raceAbort, type ShardFetch, SkewError } from "./source.ts";
-import type * as T from "./types.ts";
-import * as V from "./validate.ts";
+import type { ReadingsCatalog, ReadingsDiskCache } from "./types.ts";
 
 export type ReadingsClientOptions = {
 	agentDir?: string;
@@ -31,177 +31,227 @@ export type ReadingsClientOptions = {
 	onWarning?: (message: string) => void;
 };
 export type EnsureProvidersOptions = { force?: boolean; signal?: AbortSignal; shouldCommit?: () => boolean };
+type ClientSettings = Required<Omit<ReadingsClientOptions, "agentDir" | "cachePath" | "onWarning">> & {
+	onWarning?: (message: string) => void;
+};
 
 const isOfflineEnv = () => ["1", "true", "yes"].includes(process.env.PI_OFFLINE?.trim().toLowerCase() ?? "");
+const ignore = () => {};
 
+/**
+ * The readings this process holds: read once from disk, refreshed from providers.dev once they are a day old (or
+ * when a listed provider is missing), committed one at a time, and written back to disk when the caller allows.
+ */
 export class ReadingsClient {
 	readonly cachePath: string;
-	private readonly o: Required<Omit<ReadingsClientOptions, "agentDir" | "cachePath" | "onWarning">> & {
-		onWarning?: (m: string) => void;
-	};
-	private loaded = false;
-	private cache: T.ReadingsDiskCache | null = null;
-	private catalog: T.ReadingsCatalog = createReadingsCatalog(null, [], true);
-	private persistedSig = "";
+	private readonly settings: ClientSettings;
 	private readonly source: ReadingsSource;
+	private loaded = false;
+	private cache: ReadingsDiskCache | null = null;
+	private catalog: ReadingsCatalog = createReadingsCatalog(null, [], true);
+	private persistedSignature = "";
 	private writeChain: Promise<void> = Promise.resolve();
 
-	constructor(o: ReadingsClientOptions = {}) {
-		this.cachePath = o.cachePath ?? readingsCachePath(o.agentDir);
-		this.o = {
-			baseUrl: (o.baseUrl ?? PROVIDERS_DEV_V2_API).replace(/\/+$/, ""),
-			fetch: o.fetch ?? globalThis.fetch,
-			now: o.now ?? Date.now,
-			offline: o.offline ?? isOfflineEnv,
-			ttlMs: o.ttlMs ?? READINGS_TTL_MS,
-			timeoutMs: o.timeoutMs ?? READINGS_TIMEOUT_MS,
-			maxBytes: o.maxBytes ?? READINGS_MAX_BYTES,
-			futureToleranceMs: o.futureToleranceMs ?? READINGS_FUTURE_TOLERANCE_MS,
-			onWarning: o.onWarning,
+	constructor(options: ReadingsClientOptions = {}) {
+		this.cachePath = options.cachePath ?? readingsCachePath(options.agentDir);
+		this.settings = {
+			baseUrl: (options.baseUrl ?? PROVIDERS_DEV_V2_API).replace(/\/+$/, ""),
+			fetch: options.fetch ?? globalThis.fetch,
+			now: options.now ?? Date.now,
+			offline: options.offline ?? isOfflineEnv,
+			ttlMs: options.ttlMs ?? READINGS_TTL_MS,
+			timeoutMs: options.timeoutMs ?? READINGS_TIMEOUT_MS,
+			maxBytes: options.maxBytes ?? READINGS_MAX_BYTES,
+			futureToleranceMs: options.futureToleranceMs ?? READINGS_FUTURE_TOLERANCE_MS,
+			onWarning: options.onWarning,
 		};
-		this.source = new ReadingsSource({ ...this.o, held: () => this.cache });
+		this.source = new ReadingsSource({
+			baseUrl: this.settings.baseUrl,
+			fetch: this.settings.fetch,
+			now: this.settings.now,
+			timeoutMs: this.settings.timeoutMs,
+			maxBytes: this.settings.maxBytes,
+			futureToleranceMs: this.settings.futureToleranceMs,
+			held: () => this.cache,
+		});
 	}
 
-	private rebuild = (c: T.ReadingsDiskCache | null, latest: boolean) =>
-		createReadingsCatalog(c?.meta.body ?? null, c ? Object.values(c.providers).map((p) => p.body.data) : [], latest);
-	private warn = (prefix: string, err: unknown, signal?: AbortSignal) => {
-		if (!signal?.aborted) this.o.onWarning?.(`${prefix}: ${err instanceof Error ? err.message : String(err)}`);
-	};
+	private rebuild(cache: ReadingsDiskCache | null, latest: boolean): ReadingsCatalog {
+		const shards = cache ? Object.values(cache.providers).map((shard) => shard.body.data) : [];
+		return createReadingsCatalog(cache?.meta.body ?? null, shards, latest);
+	}
+
+	private warn(prefix: string, error: unknown, signal?: AbortSignal): void {
+		if (signal?.aborted) return;
+		this.settings.onWarning?.(`${prefix}: ${error instanceof Error ? error.message : String(error)}`);
+	}
 
 	private loadOnce(): void {
 		if (this.loaded) return;
 		this.loaded = true;
 		try {
-			const c = parseDiskCache(JSON.parse(fs.readFileSync(this.cachePath, "utf8")));
-			if (c) {
-				this.cache = c;
-				this.persistedSig = sig(c);
-				this.catalog = this.rebuild(c, true);
-			}
+			const cache = parseDiskCache(JSON.parse(fs.readFileSync(this.cachePath, "utf8")));
+			if (!cache) return;
+			this.cache = cache;
+			this.persistedSignature = cacheSignature(cache);
+			this.catalog = this.rebuild(cache, true);
 		} catch {}
 	}
 
-	getCatalog(): T.ReadingsCatalog {
+	getCatalog(): ReadingsCatalog {
 		this.loadOnce();
 		return this.catalog;
 	}
-	loadOffline = (): T.ReadingsCatalog => this.getCatalog();
+
+	loadOffline = (): ReadingsCatalog => this.getCatalog();
 
 	getCheckedAtMs(): number | undefined {
 		this.loadOnce();
-		const t = this.cache ? Date.parse(this.cache.checked_at) : Number.NaN;
-		return Number.isFinite(t) ? t : undefined;
+		const checkedAtMs = this.cache ? Date.parse(this.cache.checked_at) : Number.NaN;
+		return Number.isFinite(checkedAtMs) ? checkedAtMs : undefined;
 	}
 
+	/** Writes `cache` to disk unless it is what was written last. */
+	private persist(cache: ReadingsDiskCache): void {
+		const signature = cacheSignature(cache);
+		if (signature === this.persistedSignature) return;
+		if (writeDiskCacheAtomic(this.cachePath, cache)) this.persistedSignature = signature;
+	}
+
+	/** Folds a round's shards into the held cache, after any commit before it. */
 	private commit(
 		round: MetaRound,
 		fetched: ReadonlyMap<string, ShardFetch>,
 		allowDisk: boolean,
-	): Promise<T.ReadingsCatalog> {
+	): Promise<ReadingsCatalog> {
 		const task = this.writeChain.then(() => {
-			const prev = this.cache,
-				sameGen = prev !== null && sameSnap(prev.snapshot, round.snapshot);
-			const providers: Record<string, ShardFetch> = sameGen ? { ...prev.providers } : {};
-			for (const [p, e] of fetched) providers[p] = e;
-			const next: T.ReadingsDiskCache = {
+			const previous = this.cache;
+			const sameGeneration = previous !== null && sameSnapshot(previous.snapshot, round.snapshot);
+			const providers: Record<string, ShardFetch> = sameGeneration ? { ...previous.providers } : {};
+			for (const [provider, shard] of fetched) providers[provider] = shard;
+			const next: ReadingsDiskCache = {
 				format: READINGS_CACHE_FORMAT,
 				checked_at: round.checkedAt,
 				snapshot: round.snapshot,
 				meta: { etag: round.etag, body: round.meta },
 				providers,
 			};
-			const s = sig(next);
-			if (allowDisk && s !== this.persistedSig && writeDiskCacheAtomic(this.cachePath, next)) this.persistedSig = s;
-			if (prev && sig(prev) === s) return this.catalog;
+			if (allowDisk) this.persist(next);
+			if (previous && cacheSignature(previous) === cacheSignature(next)) return this.catalog;
 			this.cache = next;
 			this.catalog = this.rebuild(next, true);
 			return this.catalog;
 		});
-		this.writeChain = task.then(
-			() => {},
-			() => {},
-		);
+		this.writeChain = task.then(ignore, ignore);
 		return task;
 	}
 
-	async ensureProviders(providers: readonly string[], opts: EnsureProvidersOptions = {}): Promise<T.ReadingsCatalog> {
+	/** Writes the held cache to disk after any commit in progress, if the caller still allows it. */
+	private flushHeld(allowDisk: () => boolean): Promise<void> {
+		const flush = this.writeChain.then(() => {
+			const current = this.cache;
+			if (!current || !allowDisk()) return;
+			this.persist(current);
+		});
+		this.writeChain = flush.then(ignore, ignore);
+		return flush;
+	}
+
+	/** The catalog with these providers loaded, where providers.dev lists them. */
+	async ensureProviders(providers: readonly string[], options: EnsureProvidersOptions = {}): Promise<ReadingsCatalog> {
 		this.loadOnce();
-		if (this.o.offline()) return this.catalog;
-		const req = [...new Set(providers)].filter(V.isProviderId).sort();
-		const allowDisk = () => !opts.signal?.aborted && (opts.shouldCommit?.() ?? true);
-		const held = this.cache,
-			age = held ? this.o.now() - Date.parse(held.checked_at) : -1;
-		let uncond = false;
-		if (!opts.force && held && age >= 0 && age < this.o.ttlMs) {
-			const missing = req.filter((p) => this.catalog.isListedProvider(p) && !this.catalog.hasProvider(p));
-			if (missing.length === 0) {
-				if (allowDisk() && sig(held) !== this.persistedSig) {
-					const flush = this.writeChain.then(() => {
-						const cur = this.cache;
-						if (!cur || !allowDisk()) return;
-						const s = sig(cur);
-						if (s !== this.persistedSig && writeDiskCacheAtomic(this.cachePath, cur)) this.persistedSig = s;
-					});
-					this.writeChain = flush.then(
-						() => {},
-						() => {},
-					);
-					await flush;
-				}
+		if (this.settings.offline()) return this.catalog;
+		const requested = [...new Set(providers)].filter(isProviderId).sort();
+		const allowDisk = () => !options.signal?.aborted && (options.shouldCommit?.() ?? true);
+		const held = this.cache;
+		const ageMs = held ? this.settings.now() - Date.parse(held.checked_at) : -1;
+		let unconditional = false;
+		if (!options.force && held && ageMs >= 0 && ageMs < this.settings.ttlMs) {
+			const catalog = await this.completeHeld(held, requested, options, allowDisk);
+			if (catalog) return catalog;
+			unconditional = true;
+		}
+		return this.refresh(requested, unconditional, options, allowDisk);
+	}
+
+	/**
+	 * Within a day of the last check, keeps the held generation: loads the listed providers it lacks, else makes sure
+	 * it is on disk. `null` when a shard has moved on to another generation, so a full round must run.
+	 */
+	private async completeHeld(
+		held: ReadingsDiskCache,
+		requested: readonly string[],
+		options: EnsureProvidersOptions,
+		allowDisk: () => boolean,
+	): Promise<ReadingsCatalog | null> {
+		const isMissing = (provider: string) =>
+			this.catalog.isListedProvider(provider) && !this.catalog.hasProvider(provider);
+		const missing = requested.filter(isMissing);
+		if (missing.length === 0) {
+			if (allowDisk() && cacheSignature(held) !== this.persistedSignature) await this.flushHeld(allowDisk);
+			return this.catalog;
+		}
+		try {
+			const shards = await this.source.loadShards(held.snapshot, missing, () => null, options.signal);
+			const round: MetaRound = {
+				etag: held.meta.etag,
+				meta: held.meta.body,
+				snapshot: held.snapshot,
+				checkedAt: held.checked_at,
+				newGen: false,
+			};
+			return await this.commit(round, new Map(shards), allowDisk());
+		} catch (error) {
+			if (!(error instanceof SkewError)) {
+				this.warn("providers.dev shard fetch failed", error, options.signal);
 				return this.catalog;
 			}
-			try {
-				const got = await this.source.loadShards(held.snapshot, missing, () => null, opts.signal);
-				const r: MetaRound = {
-					etag: held.meta.etag,
-					meta: held.meta.body,
-					snapshot: held.snapshot,
-					checkedAt: held.checked_at,
-					newGen: false,
-				};
-				return await this.commit(r, new Map(got), allowDisk());
-			} catch (err) {
-				if (!(err instanceof SkewError)) {
-					this.warn("providers.dev shard fetch failed", err, opts.signal);
-					return this.catalog;
-				}
-				this.source.clearGen(held.snapshot);
-				uncond = true;
-			}
+			this.source.clearGen(held.snapshot);
+			return null;
 		}
-		let newer = false;
+	}
+
+	/** The listed providers a round fetches: all it needs for a new generation or when forced, else those not held. */
+	private shardsToFetch(round: MetaRound, requested: readonly string[], force: boolean): string[] {
+		const listed = new Set(round.meta.directory.providers);
+		const cache = this.cache;
+		const wanted = round.newGen && cache ? new Set([...requested, ...Object.keys(cache.providers)]) : requested;
+		const needed = [...wanted].filter((provider) => listed.has(provider)).sort();
+		if (round.newGen || force) return needed;
+		return needed.filter((provider) => !cache?.providers[provider] || !sameSnapshot(cache.snapshot, round.snapshot));
+	}
+
+	/** Asks `/meta`, then the shards the round needs; starts over once, unconditionally, when a shard has moved on. */
+	private async refresh(
+		requested: readonly string[],
+		unconditional: boolean,
+		options: EnsureProvidersOptions,
+		allowDisk: () => boolean,
+	): Promise<ReadingsCatalog> {
+		let sawNewerGeneration = false;
 		for (let attempt = 0; attempt < 2; attempt++) {
 			let round: MetaRound | undefined;
-			this.source.roundUsers++;
+			this.source.enterRound();
 			try {
-				round = await raceAbort(this.source.fetchMeta(attempt > 0 || uncond, opts.force === true), opts.signal);
-				if (this.source.activeRound === null || attempt > 0 || uncond || opts.force)
-					this.source.activeRound = round;
-				if (round.newGen) newer = true;
-				const listed = new Set(round.meta.directory.providers);
-				const all = round.newGen && this.cache ? new Set([...req, ...Object.keys(this.cache.providers)]) : req;
-				const needed = [...all].filter((p) => listed.has(p)).sort();
-				const toFetch =
-					round.newGen || opts.force
-						? needed
-						: needed.filter((p) => !this.cache?.providers[p] || !sameSnap(this.cache.snapshot, round!.snapshot));
-				const etagFor = (p: string) =>
-					attempt === 0 && !round!.newGen ? (this.cache?.providers[p]?.etag ?? null) : null;
-				return await this.commit(
-					round,
-					new Map(await this.source.loadShards(round.snapshot, toFetch, etagFor, opts.signal)),
-					allowDisk(),
-				);
-			} catch (err) {
-				if (err instanceof SkewError && round && attempt === 0) {
+				const askUnconditionally = attempt > 0 || unconditional;
+				round = await raceAbort(this.source.fetchMeta(askUnconditionally, options.force === true), options.signal);
+				this.source.shareRound(round, askUnconditionally || Boolean(options.force));
+				if (round.newGen) sawNewerGeneration = true;
+				const toFetch = this.shardsToFetch(round, requested, Boolean(options.force));
+				const reuseEtags = attempt === 0 && !round.newGen;
+				const etagFor = (provider: string) => (reuseEtags ? (this.cache?.providers[provider]?.etag ?? null) : null);
+				const shards = await this.source.loadShards(round.snapshot, toFetch, etagFor, options.signal);
+				return await this.commit(round, new Map(shards), allowDisk());
+			} catch (error) {
+				if (error instanceof SkewError && round && attempt === 0) {
 					this.source.clearGen(round.snapshot);
 					continue;
 				}
-				this.warn("providers.dev refresh failed", err, opts.signal);
-				if (newer && !opts.signal?.aborted) this.catalog = this.rebuild(this.cache, false);
+				this.warn("providers.dev refresh failed", error, options.signal);
+				if (sawNewerGeneration && !options.signal?.aborted) this.catalog = this.rebuild(this.cache, false);
 				return this.catalog;
 			} finally {
-				if (--this.source.roundUsers === 0) this.source.activeRound = null;
+				this.source.leaveRound();
 			}
 		}
 		return this.catalog;

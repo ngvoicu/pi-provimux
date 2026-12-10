@@ -1,130 +1,170 @@
-import * as T from "./types.ts";
-import * as V from "./validate.ts";
+import { instantKey, isInstant, isNonNegInt, isRequestOption, isStr, structuralKey } from "./guards.ts";
+import { FACT_KEYS, REQUEST_OPTIONS, type RequestFacts, type Table, type When } from "./types.ts";
 
-type Fact = (typeof T.FACT_KEYS)[number];
-export type Raw = Readonly<Record<string, unknown>>;
+type Fact = (typeof FACT_KEYS)[number];
 
-const DAY_MS = 86_400_000,
-	FIRST_DAY = Date.parse("0000-01-01"),
-	LAST_DAY = Date.parse("9999-12-31");
+/** Request facts as callers hand them in; `normalizeFacts` keeps the known, valid ones. */
+export type RawFacts = Readonly<Record<string, unknown>>;
 
-export function normalizeFacts(input: Raw): T.RequestFacts {
-	const out: Record<string, unknown> = {};
-	for (const k of T.FACT_KEYS) {
-		const v = input[k];
-		const ok =
-			v != null &&
-			(k === "batch"
-				? typeof v === "boolean"
-				: k === "input_tokens"
-					? V.isNonNegInt(v)
-					: k === "request_option"
-						? V.isRequestOption(v)
-						: k === "at"
-							? V.isInstant(v)
-							: V.isStr(v));
-		if (ok) out[k] = v;
+const DAY_MS = 86_400_000;
+const FIRST_DAY = Date.parse("0000-01-01");
+const LAST_DAY = Date.parse("9999-12-31");
+const MINUTES_PER_DAY = 1440;
+
+function isValidFact(fact: Fact, value: unknown): boolean {
+	if (value == null) return false;
+	if (fact === "batch") return typeof value === "boolean";
+	if (fact === "input_tokens") return isNonNegInt(value);
+	if (fact === "request_option") return isRequestOption(value);
+	if (fact === "at") return isInstant(value);
+	return isStr(value);
+}
+
+export function normalizeFacts(input: RawFacts): RequestFacts {
+	const facts: Record<string, unknown> = {};
+	for (const fact of FACT_KEYS) {
+		const value = input[fact];
+		if (isValidFact(fact, value)) facts[fact] = value;
 	}
-	return out as T.RequestFacts;
+	return facts as RequestFacts;
 }
 
-const tests = (w: T.When, k: Fact) =>
-	k === "input_tokens"
-		? w.context_tokens_gt !== undefined
-		: k === "at"
-			? w.date_range !== undefined || w.utc_window !== undefined
-			: w[k] !== undefined;
-
-function matchesFact(w: T.When, f: T.RequestFacts, k: Fact): boolean {
-	if (k === "input_tokens") return f.input_tokens! > w.context_tokens_gt!;
-	if (k !== "at") return f[k] === w[k];
-	const day = f.at!.slice(0, 10),
-		r = w.date_range;
-	if (r && ((r.from !== null && day < r.from) || (r.until !== null && day >= r.until))) return false;
-	const u = w.utc_window;
-	if (!u) return true;
-	const d = new Date(f.at!),
-		min = d.getUTCHours() * 60 + d.getUTCMinutes();
-	return u.days.includes(d.getUTCDay() || 7) && min >= u.start && min < u.end;
+/** Whether a condition says anything about this fact. */
+function testsFact(when: When, fact: Fact): boolean {
+	if (fact === "input_tokens") return when.context_tokens_gt !== undefined;
+	if (fact === "at") return when.date_range !== undefined || when.utc_window !== undefined;
+	return when[fact] !== undefined;
 }
 
-export function match(when: T.When, facts: T.RequestFacts): boolean | null {
+/** Whether a fact the request states meets a condition that tests it. */
+function matchesFact(when: When, facts: RequestFacts, fact: Fact): boolean {
+	if (fact === "input_tokens") return facts.input_tokens! > when.context_tokens_gt!;
+	if (fact !== "at") return facts[fact] === when[fact];
+	const at = facts.at!;
+	const day = at.slice(0, 10);
+	const range = when.date_range;
+	if (range) {
+		if (range.from !== null && day < range.from) return false;
+		if (range.until !== null && day >= range.until) return false;
+	}
+	const utcWindow = when.utc_window;
+	if (!utcWindow) return true;
+	const date = new Date(at);
+	const minute = date.getUTCHours() * 60 + date.getUTCMinutes();
+	const weekday = date.getUTCDay() || 7;
+	return utcWindow.days.includes(weekday) && minute >= utcWindow.start && minute < utcWindow.end;
+}
+
+/** `true` when every fact the condition tests matches, `false` when one does not, `null` when one is missing. */
+export function match(when: When, facts: RequestFacts): boolean | null {
 	let missing = false;
-	for (const k of T.FACT_KEYS) {
-		if (!tests(when, k)) continue;
-		if (facts[k] === undefined) missing = true;
-		else if (!matchesFact(when, facts, k)) return false;
+	for (const fact of FACT_KEYS) {
+		if (!testsFact(when, fact)) continue;
+		if (facts[fact] === undefined) missing = true;
+		else if (!matchesFact(when, facts, fact)) return false;
 	}
 	return missing ? null : true;
 }
 
-function* instants(rows: readonly T.When[]): Generator<string> {
-	const bounds = new Set([FIRST_DAY, LAST_DAY + DAY_MS]),
-		mins = new Set([0]);
-	for (const { date_range: dr, utc_window: uw } of rows) {
-		if (dr?.from) bounds.add(Date.parse(dr.from));
-		if (dr?.until) bounds.add(Date.parse(dr.until));
-		if (uw) {
-			mins.add(uw.start);
-			if (uw.end < 1440) mins.add(uw.end);
+/**
+ * Instants that between them meet every combination of these rows' date ranges and UTC windows: a week of days
+ * from each range boundary, at each minute a window starts or ends.
+ */
+function* representativeInstants(rows: readonly When[]): Generator<string> {
+	const dayBounds = new Set([FIRST_DAY, LAST_DAY + DAY_MS]);
+	const minutes = new Set([0]);
+	for (const { date_range: range, utc_window: utcWindow } of rows) {
+		if (range?.from) dayBounds.add(Date.parse(range.from));
+		if (range?.until) dayBounds.add(Date.parse(range.until));
+		if (utcWindow) {
+			minutes.add(utcWindow.start);
+			if (utcWindow.end < MINUTES_PER_DAY) minutes.add(utcWindow.end);
 		}
 	}
-	const days = [...bounds].sort((a, b) => a - b);
-	for (let i = 0; i + 1 < days.length; i++) {
-		for (let day = days[i]!; day < Math.min(days[i + 1]!, days[i]! + 7 * DAY_MS); day += DAY_MS) {
-			for (const min of mins) yield new Date(day + min * 60_000).toISOString();
+	const days = [...dayBounds].sort((a, b) => a - b);
+	for (let index = 0; index + 1 < days.length; index++) {
+		const firstDay = days[index]!;
+		const endDay = Math.min(days[index + 1]!, firstDay + 7 * DAY_MS);
+		for (let day = firstDay; day < endDay; day += DAY_MS) {
+			for (const minute of minutes) yield new Date(day + minute * 60_000).toISOString();
 		}
 	}
 }
 
-function reps(key: Fact, rows: readonly T.When[]): Iterable<string | boolean | number> {
-	if (key === "at") return instants(rows);
-	if (key === "batch") return [false, true];
-	if (key === "input_tokens") {
-		const ns = rows.flatMap(({ context_tokens_gt: n }) =>
-			n === undefined || n >= Number.MAX_SAFE_INTEGER ? [] : [n + 1],
+/** Values of a fact the request leaves out that, between them, reach every answer these rows can give. */
+function representativeValues(fact: Fact, rows: readonly When[]): Iterable<string | boolean | number> {
+	if (fact === "at") return representativeInstants(rows);
+	if (fact === "batch") return [false, true];
+	if (fact === "input_tokens") {
+		const justAbove = rows.flatMap(({ context_tokens_gt: threshold }) =>
+			threshold === undefined || threshold >= Number.MAX_SAFE_INTEGER ? [] : [threshold + 1],
 		);
-		return new Set([0, ...ns]);
+		return new Set([0, ...justAbove]);
 	}
-	const lits = new Set(rows.flatMap((w) => (w[key] === undefined ? [] : [w[key]])));
-	if (key === "request_option") {
-		const o = T.REQUEST_OPTIONS.find((v) => !lits.has(v));
-		return o === undefined ? lits : [...lits, o];
+	const named = new Set(rows.flatMap((when) => (when[fact] === undefined ? [] : [when[fact]])));
+	if (fact === "request_option") {
+		const unnamedOption = REQUEST_OPTIONS.find((option) => !named.has(option));
+		return unnamedOption === undefined ? named : [...named, unnamedOption];
 	}
-	let o = "_";
-	while (lits.has(o)) o += "_";
-	return [...lits, o];
+	let unnamed = "_";
+	while (named.has(unnamed)) unnamed += "_";
+	return [...named, unnamed];
 }
 
-function selectFrom<X, U>(table: T.Table<X>, start: number, facts: T.RequestFacts, project: (v: X) => U): U | null {
-	for (let i = start; i < table.length; i++) {
-		const { when, value } = table[i]!,
-			res = match(when, facts);
-		if (res === false) continue;
-		if (res === true) return project(value);
-		const key = T.FACT_KEYS.find((name) => facts[name] === undefined && tests(when, name))!;
-		let out: U | null = null,
-			sig: string | undefined;
-		const tail = table.slice(i).map((r) => r.when);
-		for (const rep of reps(key, tail)) {
-			const cand = selectFrom(table, i, { ...facts, [key]: rep }, project),
-				next = V.structuralKey(cand);
-			if (sig !== undefined && next !== sig) return null;
-			out = cand;
-			sig = next;
+/**
+ * The value of the first row from `start` that matches. When a row tests a fact the request leaves out, the answer
+ * stands only if every representative value of that fact leads to the same one; otherwise it is `null`.
+ */
+function selectFrom<Value, Projected>(
+	table: Table<Value>,
+	start: number,
+	facts: RequestFacts,
+	project: (value: Value) => Projected,
+): Projected | null {
+	for (let index = start; index < table.length; index++) {
+		const { when, value } = table[index]!;
+		const result = match(when, facts);
+		if (result === false) continue;
+		if (result === true) return project(value);
+		const missingFact = FACT_KEYS.find((fact) => facts[fact] === undefined && testsFact(when, fact))!;
+		const remainingConditions = table.slice(index).map((rule) => rule.when);
+		let agreedAnswer: Projected | null = null;
+		let agreedKey: string | undefined;
+		for (const candidate of representativeValues(missingFact, remainingConditions)) {
+			const answer = selectFrom(table, index, { ...facts, [missingFact]: candidate }, project);
+			const answerKey = structuralKey(answer);
+			if (agreedKey !== undefined && answerKey !== agreedKey) return null;
+			agreedAnswer = answer;
+			agreedKey = answerKey;
 		}
-		return out;
+		return agreedAnswer;
 	}
 	return null;
 }
 
-export function select<X>(table: T.Table<X>, facts: Raw): X | null;
-export function select<X, U>(table: T.Table<X>, facts: Raw, project: (v: X) => U): U | null;
-export function select<X, U>(table: T.Table<X>, facts: Raw, project?: (v: X) => U): X | U | null {
-	return selectFrom<X, X | U>(table, 0, normalizeFacts(facts), project ?? ((v) => v));
+export function select<Value>(table: Table<Value>, facts: RawFacts): Value | null;
+export function select<Value, Projected>(
+	table: Table<Value>,
+	facts: RawFacts,
+	project: (value: Value) => Projected,
+): Projected | null;
+export function select<Value, Projected>(
+	table: Table<Value>,
+	facts: RawFacts,
+	project?: (value: Value) => Projected,
+): Value | Projected | null {
+	return selectFrom<Value, Value | Projected>(table, 0, normalizeFacts(facts), project ?? ((value) => value));
 }
 
-export function price<X, U>(table: T.Table<X>, input: Raw, generatedAt: string, meter: (v: X) => U): U | null {
-	const f = normalizeFacts(input);
-	return f.at === undefined || V.instantKey(f.at) < V.instantKey(generatedAt) ? null : selectFrom(table, 0, f, meter);
+/** `select` for a price: known only for a request at or after `generatedAt`, the dataset's own instant. */
+export function price<Value, Projected>(
+	table: Table<Value>,
+	input: RawFacts,
+	generatedAt: string,
+	meter: (value: Value) => Projected,
+): Projected | null {
+	const facts = normalizeFacts(input);
+	if (facts.at === undefined) return null;
+	if (instantKey(facts.at) < instantKey(generatedAt)) return null;
+	return selectFrom(table, 0, facts, meter);
 }

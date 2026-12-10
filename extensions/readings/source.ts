@@ -1,9 +1,12 @@
-import { genKey, sameSnap } from "./cache.ts";
-import type * as T from "./types.ts";
-import * as V from "./validate.ts";
+import { generationKey, sameSnapshot } from "./cache.ts";
+import { instantKey } from "./guards.ts";
+import type { Meta, One, ProviderReadings, ReadingsDiskCache, Snapshot } from "./types.ts";
+import { parseMeta, parseProviderReadingEnvelope } from "./validate.ts";
 
-export type MetaRound = { etag: string | null; meta: T.Meta; snapshot: T.Snapshot; checkedAt: string; newGen: boolean };
-export type ShardFetch = { etag: string | null; body: T.One<T.ProviderReadings> };
+/** One answer from `/meta`, and whether it names another generation than the one held. */
+export type MetaRound = { etag: string | null; meta: Meta; snapshot: Snapshot; checkedAt: string; newGen: boolean };
+/** One provider's shard and its ETag. */
+export type ShardFetch = { etag: string | null; body: One<ProviderReadings> };
 export type ReadingsSourceOptions = {
 	baseUrl: string;
 	fetch: typeof fetch;
@@ -11,145 +14,197 @@ export type ReadingsSourceOptions = {
 	timeoutMs: number;
 	maxBytes: number;
 	futureToleranceMs: number;
-	held: () => T.ReadingsDiskCache | null;
+	/** The cache the client holds at this moment. */
+	held: () => ReadingsDiskCache | null;
 };
+type JsonAnswer = { status: 304; etag: string | null } | { status: 200; etag: string | null; body: unknown };
 
+/** A shard is of another generation than its round's `/meta`: the round must start over. */
 export class SkewError extends Error {}
 
-export function raceAbort<X>(p: Promise<X>, signal?: AbortSignal): Promise<X> {
-	if (!signal) return p;
+/** Settles as `promise` does, or rejects once `signal` aborts; the promise runs on and its failure is ignored. */
+export function raceAbort<Value>(promise: Promise<Value>, signal?: AbortSignal): Promise<Value> {
+	if (!signal) return promise;
 	if (signal.aborted) {
-		void p.catch(() => {});
+		void promise.catch(() => {});
 		return Promise.reject(signal.reason ?? new Error("Aborted"));
 	}
-	return new Promise<X>((res, rej) => {
+	return new Promise<Value>((resolve, reject) => {
 		const onAbort = () => {
-			void p.catch(() => {});
-			rej(signal.reason ?? new Error("Aborted"));
+			void promise.catch(() => {});
+			reject(signal.reason ?? new Error("Aborted"));
 		};
 		signal.addEventListener("abort", onAbort, { once: true });
-		p.finally(() => signal.removeEventListener("abort", onAbort)).then(res, rej);
+		promise.finally(() => signal.removeEventListener("abort", onAbort)).then(resolve, reject);
 	});
 }
 
+/** The whole body of a response, refused past `maxBytes`. */
+async function readBounded(response: Response, maxBytes: number): Promise<Buffer> {
+	const chunks: Uint8Array[] = [];
+	let total = 0;
+	if (response.body) {
+		const reader = response.body.getReader();
+		for (;;) {
+			const { done, value } = await reader.read();
+			if (done) break;
+			total += value.byteLength;
+			if (total > maxBytes) {
+				await reader.cancel();
+				throw new Error("Response too large");
+			}
+			chunks.push(value);
+		}
+	} else {
+		const buffer = await response.arrayBuffer();
+		if (buffer.byteLength > maxBytes) throw new Error("Response too large");
+		chunks.push(new Uint8Array(buffer));
+		total = buffer.byteLength;
+	}
+	return Buffer.concat(chunks, total);
+}
+
+/**
+ * One origin of the readings: a bounded JSON GET with ETags, and the requests in flight to it. Callers asking for
+ * `/meta` or for a shard already on its way share that request.
+ */
 export class ReadingsSource {
-	private readonly o: ReadingsSourceOptions;
-	metaFlight: Promise<MetaRound> | null = null;
-	activeRound: MetaRound | null = null;
-	roundUsers = 0;
+	private readonly options: ReadingsSourceOptions;
+	private metaFlight: Promise<MetaRound> | null = null;
+	private activeRound: MetaRound | null = null;
+	private roundUsers = 0;
 	private readonly shardFlights = new Map<string, Promise<ShardFetch>>();
 
-	constructor(o: ReadingsSourceOptions) {
-		this.o = o;
+	constructor(options: ReadingsSourceOptions) {
+		this.options = options;
 	}
 
-	private async fetchJson(
-		path: string,
-		etag: string | null,
-	): Promise<{ status: 304; etag: string | null } | { status: 200; etag: string | null; body: unknown }> {
-		const res = await this.o.fetch(`${this.o.baseUrl}${path}`, {
+	/** A caller starts a refresh round; while one runs, later callers may share its `/meta` answer. */
+	enterRound(): void {
+		this.roundUsers++;
+	}
+
+	/** A caller's round is over; the last one out forgets the shared answer. */
+	leaveRound(): void {
+		this.roundUsers--;
+		if (this.roundUsers === 0) this.activeRound = null;
+	}
+
+	/** Shares `round` with later callers, unless one is shared already and `replace` is false. */
+	shareRound(round: MetaRound, replace: boolean): void {
+		if (this.activeRound === null || replace) this.activeRound = round;
+	}
+
+	private async fetchJson(path: string, etag: string | null): Promise<JsonAnswer> {
+		const response = await this.options.fetch(`${this.options.baseUrl}${path}`, {
 			headers: { Accept: "application/json", ...(etag ? { "If-None-Match": etag } : {}) },
-			signal: AbortSignal.timeout(this.o.timeoutMs),
+			signal: AbortSignal.timeout(this.options.timeoutMs),
 		});
-		const resEtag = res.headers.get("etag"),
-			max = this.o.maxBytes;
-		const drop = async (msg: string): Promise<never> => {
-			await res.body?.cancel();
-			throw new Error(msg);
+		const responseEtag = response.headers.get("etag");
+		const refuse = async (message: string): Promise<never> => {
+			await response.body?.cancel();
+			throw new Error(message);
 		};
-		if (res.status === 304) {
-			await res.body?.cancel();
-			return { status: 304, etag: resEtag ?? etag };
+		if (response.status === 304) {
+			await response.body?.cancel();
+			return { status: 304, etag: responseEtag ?? etag };
 		}
-		if (res.status !== 200) return drop(`HTTP ${res.status}`);
-		const cl = res.headers.get("content-length");
-		if (cl !== null && Number(cl) > max) return drop("Response too large");
-		const chunks: Uint8Array[] = [];
-		let total = 0;
-		if (res.body) {
-			const reader = res.body.getReader();
-			for (;;) {
-				const { done, value } = await reader.read();
-				if (done) break;
-				total += value.byteLength;
-				if (total > max) {
-					await reader.cancel();
-					throw new Error("Response too large");
-				}
-				chunks.push(value);
-			}
-		} else {
-			const ab = await res.arrayBuffer();
-			if (ab.byteLength > max) throw new Error("Response too large");
-			chunks.push(new Uint8Array(ab));
-			total = ab.byteLength;
-		}
-		return { status: 200, etag: resEtag, body: JSON.parse(Buffer.concat(chunks, total).toString("utf8")) };
+		if (response.status !== 200) return refuse(`HTTP ${response.status}`);
+		const contentLength = response.headers.get("content-length");
+		if (contentLength !== null && Number(contentLength) > this.options.maxBytes) return refuse("Response too large");
+		const bytes = await readBounded(response, this.options.maxBytes);
+		return { status: 200, etag: responseEtag, body: JSON.parse(bytes.toString("utf8")) };
 	}
 
-	fetchMeta(uncond: boolean, force = false): Promise<MetaRound> {
-		if (!uncond && this.metaFlight) return this.metaFlight;
-		if (!uncond && !force && this.activeRound && this.roundUsers > 0) return Promise.resolve(this.activeRound);
-		const run = (async (): Promise<MetaRound> => {
-			const held = this.o.held(),
-				nowMs = this.o.now(),
-				checkedAt = new Date(nowMs).toISOString();
-			const res = await this.fetchJson("/meta", uncond ? null : (held?.meta.etag ?? null));
-			if (res.status === 304) {
-				if (!held) throw new Error("304 without meta");
-				return { etag: res.etag, meta: held.meta.body, snapshot: held.snapshot, checkedAt, newGen: false };
-			}
-			const meta = V.parseMeta(res.body);
-			if (Date.parse(meta.generated_at) > nowMs + this.o.futureToleranceMs) throw new Error("future generated_at");
-			if (held) {
-				const nk = V.instantKey(meta.generated_at),
-					pk = V.instantKey(held.snapshot.generated_at);
-				if (nk < pk || (nk === pk && meta.dataset_version !== held.snapshot.dataset_version))
-					throw new Error("stale or conflicting generation");
-			}
-			const { dataset_version, generated_at } = meta;
-			const snapshot: T.Snapshot = { contract_version: 2, dataset_version, generated_at };
-			return { etag: res.etag, meta, snapshot, checkedAt, newGen: !held || !sameSnap(held.snapshot, snapshot) };
-		})();
-		this.metaFlight = run;
-		void run
+	/**
+	 * Asks `/meta`. A conditional ask joins the one in flight, or takes the answer a running round shares unless
+	 * `force` is set; an unconditional ask always goes out, without an ETag.
+	 */
+	fetchMeta(unconditional: boolean, force = false): Promise<MetaRound> {
+		if (!unconditional && this.metaFlight) return this.metaFlight;
+		if (!unconditional && !force && this.activeRound && this.roundUsers > 0) return Promise.resolve(this.activeRound);
+		const flight = this.askMeta(unconditional);
+		this.metaFlight = flight;
+		void flight
 			.finally(() => {
-				if (this.metaFlight === run) this.metaFlight = null;
+				if (this.metaFlight === flight) this.metaFlight = null;
 			})
 			.catch(() => {});
-		return run;
+		return flight;
 	}
 
-	private fetchShard(snap: T.Snapshot, prov: string, etag: string | null): Promise<ShardFetch> {
-		const key = `${genKey(snap)}\0${prov}`,
-			hit = this.shardFlights.get(key);
-		if (hit) return hit;
-		const run = (async (): Promise<ShardFetch> => {
-			const res = await this.fetchJson(`/readings/${encodeURIComponent(prov)}`, etag);
-			if (res.status === 304) {
-				const prev = this.o.held()?.providers[prov];
-				if (!prev || !sameSnap(prev.body.meta, snap)) throw new SkewError("304 mismatch");
-				return { etag: res.etag, body: prev.body };
-			}
-			const env = V.parseProviderReadingEnvelope(res.body, prov);
-			if (!sameSnap(env.meta, snap)) throw new SkewError(`skew on ${prov}`);
-			return { etag: res.etag, body: env };
-		})();
-		this.shardFlights.set(key, run);
-		void run.finally(() => this.shardFlights.get(key) === run && this.shardFlights.delete(key)).catch(() => {});
-		return run;
+	private async askMeta(unconditional: boolean): Promise<MetaRound> {
+		const held = this.options.held();
+		const nowMs = this.options.now();
+		const checkedAt = new Date(nowMs).toISOString();
+		const answer = await this.fetchJson("/meta", unconditional ? null : (held?.meta.etag ?? null));
+		if (answer.status === 304) {
+			if (!held) throw new Error("304 without meta");
+			return { etag: answer.etag, meta: held.meta.body, snapshot: held.snapshot, checkedAt, newGen: false };
+		}
+		const meta = parseMeta(answer.body);
+		if (Date.parse(meta.generated_at) > nowMs + this.options.futureToleranceMs)
+			throw new Error("future generated_at");
+		if (held) {
+			const answeredKey = instantKey(meta.generated_at);
+			const heldKey = instantKey(held.snapshot.generated_at);
+			const conflicting = answeredKey === heldKey && meta.dataset_version !== held.snapshot.dataset_version;
+			if (answeredKey < heldKey || conflicting) throw new Error("stale or conflicting generation");
+		}
+		const snapshot: Snapshot = {
+			contract_version: 2,
+			dataset_version: meta.dataset_version,
+			generated_at: meta.generated_at,
+		};
+		const newGen = !held || !sameSnapshot(held.snapshot, snapshot);
+		return { etag: answer.etag, meta, snapshot, checkedAt, newGen };
 	}
 
-	loadShards(snap: T.Snapshot, provs: readonly string[], etagFor: (p: string) => string | null, signal?: AbortSignal) {
-		return raceAbort(
-			Promise.all(provs.map(async (p) => [p, await this.fetchShard(snap, p, etagFor(p))] as const)),
-			signal,
+	private fetchShard(snapshot: Snapshot, provider: string, etag: string | null): Promise<ShardFetch> {
+		const key = `${generationKey(snapshot)}\0${provider}`;
+		const inFlight = this.shardFlights.get(key);
+		if (inFlight) return inFlight;
+		const flight = this.askShard(snapshot, provider, etag);
+		this.shardFlights.set(key, flight);
+		void flight
+			.finally(() => {
+				if (this.shardFlights.get(key) === flight) this.shardFlights.delete(key);
+			})
+			.catch(() => {});
+		return flight;
+	}
+
+	private async askShard(snapshot: Snapshot, provider: string, etag: string | null): Promise<ShardFetch> {
+		const answer = await this.fetchJson(`/readings/${encodeURIComponent(provider)}`, etag);
+		if (answer.status === 304) {
+			const held = this.options.held()?.providers[provider];
+			if (!held || !sameSnapshot(held.body.meta, snapshot)) throw new SkewError("304 mismatch");
+			return { etag: answer.etag, body: held.body };
+		}
+		const envelope = parseProviderReadingEnvelope(answer.body, provider);
+		if (!sameSnapshot(envelope.meta, snapshot)) throw new SkewError(`skew on ${provider}`);
+		return { etag: answer.etag, body: envelope };
+	}
+
+	/** One generation's shards for these providers, as `[provider, shard]` pairs. */
+	loadShards(
+		snapshot: Snapshot,
+		providers: readonly string[],
+		etagFor: (provider: string) => string | null,
+		signal?: AbortSignal,
+	): Promise<(readonly [string, ShardFetch])[]> {
+		const loads = providers.map(
+			async (provider) => [provider, await this.fetchShard(snapshot, provider, etagFor(provider))] as const,
 		);
+		return raceAbort(Promise.all(loads), signal);
 	}
 
-	clearGen(snap: T.Snapshot): void {
-		const pfx = `${genKey(snap)}\0`;
-		for (const k of this.shardFlights.keys()) if (k.startsWith(pfx)) this.shardFlights.delete(k);
+	/** Forgets one generation's requests in flight, and any shared `/meta` answer. */
+	clearGen(snapshot: Snapshot): void {
+		const prefix = `${generationKey(snapshot)}\0`;
+		for (const key of this.shardFlights.keys()) {
+			if (key.startsWith(prefix)) this.shardFlights.delete(key);
+		}
 		this.metaFlight = null;
 		this.activeRound = null;
 	}
