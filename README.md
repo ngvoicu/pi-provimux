@@ -17,7 +17,7 @@ Provimux-only footers stay quiet, and `/provimux-route` is unavailable on plain 
 
 ## Requirements
 
-- **Pi** `>= 1.8.0` (`@earendil-works/pi-ai`, `@earendil-works/pi-coding-agent`)
+- **Pi** `>= 1.8.0` (`@earendil-works/pi-ai`, `@earendil-works/pi-coding-agent`; tested on `1.9.0`)
 - **Node.js** `>= 22.19.0`
 - **Provimux** `>= 8.1.15-pmx.2` (supports `X-Provimux-Protocol: 3`), or plain CLIProxyAPI with a client key for Pi
 - **Optional — cache keeper:** [pi-cache-keeper](https://github.com/ngvoicu/pi-cache-keeper) `>= 0.13.0` (paired on `provimux:bridge:v3`)
@@ -222,10 +222,11 @@ multiplied by fallback constants.
 
 ## Multi-folder SDK usage
 
-Pi `1.8.0`'s `DefaultResourceLoader` does not pass `agentDir` onto `ExtensionAPI`, so `getAgentDir()` reads only
-process-level environment (`PI_CODING_AGENT_DIR`). In a same-process Pi SDK host running multiple agent folders (or
-sharing one `EventBus`), pass explicit `agentDir` (and optional `instanceScope` when sharing an `EventBus`) using the
-named `createProvimuxExtension` factory exported alongside `export default` from `./extensions/index.ts`:
+Pi's `DefaultResourceLoader` (`1.8.0` through `1.9.0`) does not pass `agentDir` onto `ExtensionAPI`, so
+`getAgentDir()` reads only process-level environment (`PI_CODING_AGENT_DIR`). In a same-process Pi SDK host running
+multiple agent folders (or sharing one `EventBus`), pass explicit `agentDir` (and optional `instanceScope` when sharing
+an `EventBus`) using the named `createProvimuxExtension` factory exported alongside `export default` from
+`./extensions/index.ts`:
 
 ```ts
 import { createAgentSessionServices } from "@earendil-works/pi-coding-agent";

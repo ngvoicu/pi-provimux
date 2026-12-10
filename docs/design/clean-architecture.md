@@ -2,6 +2,8 @@
 
 This document specifies the clean cutover architecture for `pi-provimux` on Pi `>=1.8.0` (`@earendil-works/pi-ai >=1.8.0`, `@earendil-works/pi-coding-agent >=1.8.0`), paired with `providers.dev` API v2 (`contract_version: 2`), `provimux` gateway protocol 3 (`X-Provimux-Protocol: 3`), and the upcoming `pi-cache-keeper` v2 cutover.
 
+The dev packages are tested on Pi `1.9.0`. The Pi behaviors cited below as verified on `1.8.0` were re-checked unchanged on `1.9.0`: `provider-composer.js:359` (`oauth.modifyModels`), `resource-loader.js:262` (shared `EventBus`), `createExtensionAPI(extension, runtime, cwd, eventBus)` without `agentDir`, `agent-session-services.js:55` (`agentDir` resolution), `anthropic-messages.js:440` (SSE event filter), and Codex `options.headers` on the WebSocket handshake (now `openai-codex-responses.js:191`).
+
 ## Verified Baselines and Design Principles
 
 | Component | Verified Commit / Release | Authoritative Contract Surface |
