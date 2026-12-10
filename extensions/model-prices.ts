@@ -31,18 +31,27 @@ export interface PiProviderCost {
 	tiers?: PiProviderCostTier[];
 }
 
-export const tierPricePublished = (
-	model: { tierCosts?: Partial<Record<FastServiceTier, PiProviderCost | null>> },
-	tier: FastServiceTier,
-): boolean => model.tierCosts?.[tier] !== null;
+/** The cost of each fast service tier; `null` when providers.dev publishes no price for that tier. */
+export type TierCosts = Partial<Record<FastServiceTier, PiProviderCost | null>>;
 
-export const serviceTierOf = (preference: FastPreference | undefined): FastServiceTier | undefined =>
-	!preference ? undefined : preference === "ultrafast" ? "ultrafast" : "priority";
+export const tierPricePublished = (model: { tierCosts?: TierCosts }, tier: FastServiceTier): boolean =>
+	model.tierCosts?.[tier] !== null;
 
+export function serviceTierOf(preference: FastPreference | undefined): FastServiceTier | undefined {
+	if (!preference) return undefined;
+	return preference === "ultrafast" ? "ultrafast" : "priority";
+}
+
+/** Pi cost from a providers.dev price tuple `[input, output, cacheRead, cacheWrite]`; an unpublished rate is 0. */
 export function piPrice(
 	price: readonly [number | null, number | null, number | null, number | null],
 ): Omit<PiProviderCost, "tiers"> {
-	return { input: price[0] ?? 0, output: price[1] ?? 0, cacheRead: price[2] ?? 0, cacheWrite: price[3] ?? 0 };
+	return {
+		input: price[0] ?? 0,
+		output: price[1] ?? 0,
+		cacheRead: price[2] ?? 0,
+		cacheWrite: price[3] ?? 0,
+	};
 }
 
 export const requestLifetime = (api: string | undefined, env: NodeJS.ProcessEnv = process.env): string | null =>
@@ -54,37 +63,33 @@ export function claudeBlockForRequest(
 	env: NodeJS.ProcessEnv = process.env,
 ): ClaudeBlock | undefined {
 	if (api !== ANTHROPIC_MESSAGES_API) return undefined;
-	const ttl = env.PI_CACHE_RETENTION === "long" && compat?.supportsLongCacheRetention !== false ? "1h" : null;
+	const longRetention = env.PI_CACHE_RETENTION === "long" && compat?.supportsLongCacheRetention !== false;
+	const ttl = longRetention ? "1h" : null;
 	return { ttl, preserved: true, eligible: true, client_default: null };
 }
 
+/** Pi cost for `options.facts`, with one tier for each input size above which the price changes. */
 export function piCostOf(
 	catalog: ReadingsCatalog,
 	accounts: readonly GatewayAccount[],
-	opts: { facts: Record<string, unknown>; claudeBlock?: ClaudeBlock },
+	options: { facts: Record<string, unknown>; claudeBlock?: ClaudeBlock },
 ): PiProviderCost {
-	const est = combineRoute(catalog, accounts, {
-		facts: opts.facts,
-		client: CLIENT_PATH,
-		claudeBlock: opts.claudeBlock,
-	});
-	const base = piPrice(est.price);
-	const readings = est.entries.map((ref) => catalog.lookup(ref)).filter((r): r is Reading => r !== undefined);
+	const estimateFor = (facts: Record<string, unknown>) =>
+		combineRoute(catalog, accounts, { facts, client: CLIENT_PATH, claudeBlock: options.claudeBlock });
+	const estimate = estimateFor(options.facts);
+	const basePrice = piPrice(estimate.price);
+	const readings = estimate.entries
+		.map((ref) => catalog.lookup(ref))
+		.filter((reading): reading is Reading => reading !== undefined);
 	const tiers: PiProviderCostTier[] = [];
-	let below: Omit<PiProviderCost, "tiers"> = base;
-	for (const size of priceSizeThresholds(readings)) {
-		const next = piPrice(
-			combineRoute(catalog, accounts, {
-				facts: { ...opts.facts, input_tokens: size + 1 },
-				client: CLIENT_PATH,
-				claudeBlock: opts.claudeBlock,
-			}).price,
-		);
-		if (JSON.stringify(next) === JSON.stringify(below)) continue;
-		tiers.push({ ...next, inputTokensAbove: size });
-		below = next;
+	let priceBelow: Omit<PiProviderCost, "tiers"> = basePrice;
+	for (const threshold of priceSizeThresholds(readings)) {
+		const priceAbove = piPrice(estimateFor({ ...options.facts, input_tokens: threshold + 1 }).price);
+		if (JSON.stringify(priceAbove) === JSON.stringify(priceBelow)) continue;
+		tiers.push({ ...priceAbove, inputTokensAbove: threshold });
+		priceBelow = priceAbove;
 	}
-	return tiers.length > 0 ? { ...base, tiers } : base;
+	return tiers.length > 0 ? { ...basePrice, tiers } : basePrice;
 }
 
 const DEFAULT_GLOBAL_REGION_PROVIDERS: ReadonlySet<string> = new Set(["anthropic", "openai"]);
@@ -96,13 +101,19 @@ function regionGuardedProviders(catalog: ReadingsCatalog, readings: readonly Rea
 	const guarded = new Set<string>();
 	for (const reading of readings) {
 		if (hasRegionGuard(reading.pricing.rates.text)) guarded.add(reading.provider);
-		const ref = reading.pricing.reference;
-		if (ref?.status === "known") {
-			const refRates = ref.rates?.text ?? catalog.lookup(ref.ref)?.pricing.rates.text;
-			if (hasRegionGuard(refRates)) guarded.add(splitRef(ref.ref)?.provider ?? reading.provider);
+		const reference = reading.pricing.reference;
+		if (reference?.status === "known") {
+			const referenceRates = reference.rates?.text ?? catalog.lookup(reference.ref)?.pricing.rates.text;
+			if (hasRegionGuard(referenceRates)) guarded.add(splitRef(reference.ref)?.provider ?? reading.provider);
 		}
 	}
 	return guarded;
+}
+
+/** A region name trimmed and lowercased; blank fails closed to `undefined`. */
+function regionName(value: string): string | undefined {
+	const trimmed = value.trim().toLowerCase();
+	return trimmed.length > 0 ? trimmed : undefined;
 }
 
 /**
@@ -118,27 +129,24 @@ export function resolveBillingRegion(
 	readings: readonly Reading[],
 	options?: { explicit?: unknown; sentBody?: unknown },
 ): string | undefined {
-	if (options && options.explicit !== undefined) {
-		if (typeof options.explicit !== "string") return undefined;
-		const trimmed = options.explicit.trim().toLowerCase();
-		return trimmed.length > 0 ? trimmed : undefined;
+	const explicit = options?.explicit;
+	if (explicit !== undefined) {
+		if (typeof explicit !== "string") return undefined;
+		return regionName(explicit);
 	}
 	const guarded = regionGuardedProviders(catalog, readings);
 	if (guarded.size === 0) return undefined;
-	if (
-		guarded.size === 1 &&
-		guarded.has("anthropic") &&
-		isObj(options?.sentBody) &&
-		Object.hasOwn(options.sentBody, "inference_geo")
-	) {
-		const raw = options.sentBody.inference_geo;
-		if (raw !== undefined && raw !== null) {
-			if (typeof raw !== "string") return undefined;
-			const trimmed = raw.trim().toLowerCase();
-			return trimmed.length > 0 ? trimmed : undefined;
+	const anthropicOnly = guarded.size === 1 && guarded.has("anthropic");
+	const sentBody = options?.sentBody;
+	if (anthropicOnly && isObj(sentBody) && Object.hasOwn(sentBody, "inference_geo")) {
+		const inferenceGeo = sentBody.inference_geo;
+		if (inferenceGeo !== undefined && inferenceGeo !== null) {
+			if (typeof inferenceGeo !== "string") return undefined;
+			return regionName(inferenceGeo);
 		}
 	}
-	return [...guarded].every((provider) => DEFAULT_GLOBAL_REGION_PROVIDERS.has(provider)) ? "global" : undefined;
+	const allDefaultToGlobal = [...guarded].every((provider) => DEFAULT_GLOBAL_REGION_PROVIDERS.has(provider));
+	return allDefaultToGlobal ? "global" : undefined;
 }
 
 export function pricesAt(
@@ -149,7 +157,7 @@ export function pricesAt(
 	at: string,
 	compat?: CacheCompat,
 	explicitRegion?: string | null,
-): { standardCost: PiProviderCost; tierCosts: Partial<Record<FastServiceTier, PiProviderCost | null>> } {
+): { standardCost: PiProviderCost; tierCosts: TierCosts } {
 	const readingApi = piApiToReadingsApi(api);
 	const cacheHint = requestLifetime(api) ?? "none";
 	const claudeBlock = claudeBlockForRequest(api, compat);
@@ -157,7 +165,7 @@ export function pricesAt(
 		.map((ref) => catalog.lookup(ref))
 		.filter((reading): reading is Reading => reading !== undefined);
 	const region = resolveBillingRegion(catalog, readings, { explicit: explicitRegion });
-	const makeFacts = (serviceTier: string): Record<string, unknown> => ({
+	const factsFor = (serviceTier: string): Record<string, unknown> => ({
 		...(readingApi ? { api: readingApi } : {}),
 		batch: false,
 		input_tokens: 0,
@@ -166,13 +174,15 @@ export function pricesAt(
 		...(region !== undefined ? { region } : {}),
 		at,
 	});
-	const tierCosts: Partial<Record<FastServiceTier, PiProviderCost | null>> = {};
+	const tierCosts: TierCosts = {};
 	for (const tier of serviceTiers) {
-		const facts = makeFacts(tier);
-		const priced = combineRoute(catalog, accounts, { facts, client: CLIENT_PATH, claudeBlock }).price;
-		tierCosts[tier] = priced.some((v) => v !== null) ? piCostOf(catalog, accounts, { facts, claudeBlock }) : null;
+		const facts = factsFor(tier);
+		const tierPrice = combineRoute(catalog, accounts, { facts, client: CLIENT_PATH, claudeBlock }).price;
+		const published = tierPrice.some((rate) => rate !== null);
+		tierCosts[tier] = published ? piCostOf(catalog, accounts, { facts, claudeBlock }) : null;
 	}
-	return { standardCost: piCostOf(catalog, accounts, { facts: makeFacts("standard"), claudeBlock }), tierCosts };
+	const standardCost = piCostOf(catalog, accounts, { facts: factsFor("standard"), claudeBlock });
+	return { standardCost, tierCosts };
 }
 
 export function applyFastModeCost<
@@ -182,18 +192,18 @@ export function applyFastModeCost<
 			cost: PiProviderCost;
 			standardCost?: PiProviderCost;
 			serviceTiers?: FastServiceTier[];
-			tierCosts?: Partial<Record<FastServiceTier, PiProviderCost | null>>;
+			tierCosts?: TierCosts;
 		}>;
 	},
 >(loaded: T, fastMode: FastPreference): T {
-	const tier = serviceTierOf(fastMode);
+	const fastTier = serviceTierOf(fastMode);
 	return {
 		...loaded,
 		fastMode,
 		models: loaded.models.map((model) => {
 			if (!model.standardCost) return model;
-			const sent = tier && model.serviceTiers?.includes(tier) ? tier : undefined;
-			const cost = sent ? (model.tierCosts?.[sent] ?? { ...ZERO_COST }) : model.standardCost;
+			const sentTier = fastTier && model.serviceTiers?.includes(fastTier) ? fastTier : undefined;
+			const cost = sentTier ? (model.tierCosts?.[sentTier] ?? { ...ZERO_COST }) : model.standardCost;
 			return { ...model, cost };
 		}),
 	};

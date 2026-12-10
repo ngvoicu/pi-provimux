@@ -8,82 +8,96 @@ import {
 	type ApiImplementation,
 	type ApiMethod,
 	type ApiWrap,
+	type ApiWrapInstance,
 	getRuntime,
 	type ModelBinding,
 	modelBindingOf,
-	type StreamWrapFn,
+	type StreamWrapper,
 } from "./runtime.ts";
 
 function hasAuthorizationHeader(headers: unknown): boolean {
 	if (!headers) return false;
 	if (headers instanceof Headers) return headers.has("authorization");
-	if (isObj(headers)) return Object.keys(headers).some((k) => k.toLowerCase() === "authorization");
+	if (isObj(headers)) return Object.keys(headers).some((name) => name.toLowerCase() === "authorization");
 	return false;
 }
 
-const KEEPER_PATH_RE = /\/v1\/provimux\/keeper\/messages\/?(?:[?#]|$)/;
+const KEEPER_MESSAGES_PATH_PATTERN = /\/v1\/provimux\/keeper\/messages\/?(?:[?#]|$)/;
 
 function isGuardedKeeperCall(
 	model: TransportModelLike,
-	options: Record<string, unknown> | undefined,
+	callOptions: Record<string, unknown> | undefined,
 	binding: ModelBinding,
 ): boolean {
-	const callerFetch = typeof options?.fetch === "function" ? (options.fetch as typeof fetch) : undefined;
+	const callerFetch = typeof callOptions?.fetch === "function" ? (callOptions.fetch as typeof fetch) : undefined;
 	if (callerFetch && binding.isKeeperFetch(callerFetch) === "guarded_messages") return true;
-	const base = typeof model.baseUrl === "string" ? model.baseUrl.trim() : "";
-	if (!base) return false;
+	const baseUrl = typeof model.baseUrl === "string" ? model.baseUrl.trim() : "";
+	if (!baseUrl) return false;
 	const keeperUrl = binding.keeperMessagesUrl();
-	return KEEPER_PATH_RE.test(base) || (keeperUrl !== undefined && base.replace(/\/+$/, "") === keeperUrl);
+	if (KEEPER_MESSAGES_PATH_PATTERN.test(baseUrl)) return true;
+	return keeperUrl !== undefined && baseUrl.replace(/\/+$/, "") === keeperUrl;
 }
 
-function resolveActiveApiEntry(wrap: ApiWrap, binding: ModelBinding) {
-	const direct = wrap.instances.get(binding.instanceId);
-	if (direct) return direct;
+function resolveActiveApiEntry(wrap: ApiWrap, binding: ModelBinding): ApiWrapInstance | undefined {
+	const registered = wrap.instances.get(binding.instanceId);
+	if (registered) return registered;
 	// After `/reload` in the same `(agentDir, instanceScope)`, Pi may still hold a copy of the prior model object.
-	let matched: ApiWrap["instances"] extends Map<string, infer V> ? V | undefined : never;
+	let sameScope: ApiWrapInstance | undefined;
 	for (const candidate of wrap.instances.values()) {
 		if (candidate.agentDir !== binding.agentDir) continue;
 		if ((candidate.instanceScope ?? undefined) !== (binding.instanceScope ?? undefined)) continue;
-		if (matched) return undefined;
-		matched = candidate;
+		if (sameScope) return undefined;
+		sameScope = candidate;
 	}
-	return matched;
+	return sameScope;
 }
 
 function unwrapApi(wrap: ApiWrap): void {
-	if (wrap.implementation.stream === wrap.wrappers.stream) wrap.implementation.stream = wrap.originals.stream;
-	if (wrap.implementation.streamSimple === wrap.wrappers.streamSimple)
-		wrap.implementation.streamSimple = wrap.originals.streamSimple;
+	const { implementation, originals, wrappers } = wrap;
+	if (implementation.stream === wrappers.stream) implementation.stream = originals.stream;
+	if (implementation.streamSimple === wrappers.streamSimple) implementation.streamSimple = originals.streamSimple;
 }
 
-function installApiWrap(api: string, implementation: ApiImplementation, instances: ApiWrap["instances"]): ApiWrap {
+/** Whether `wrap` still sits on `implementation` with its own wrappers installed. */
+function wrapIsCurrent(wrap: ApiWrap, implementation: ApiImplementation): boolean {
+	return (
+		wrap.implementation === implementation &&
+		implementation.stream === wrap.wrappers.stream &&
+		implementation.streamSimple === wrap.wrappers.streamSimple
+	);
+}
+
+function installApiWrap(
+	api: string,
+	implementation: ApiImplementation,
+	instances: Map<string, ApiWrapInstance>,
+): ApiWrap {
 	const originals = { stream: implementation.stream, streamSimple: implementation.streamSimple };
-	const make =
+	const wrapMethod =
 		(original: ApiImplementation[ApiMethod]): ApiImplementation[ApiMethod] =>
 		(model, context, callOptions) => {
-			const binding = modelBindingOf(model);
-			if (!binding) return original(model, context, callOptions);
-			const entry = resolveActiveApiEntry(currentWrap, binding);
+			const modelBinding = modelBindingOf(model);
+			if (!modelBinding) return original(model, context, callOptions);
+			const entry = resolveActiveApiEntry(wrap, modelBinding);
 			if (!entry) return original(model, context, callOptions);
-			const effective = entry.binding ?? binding;
-			if (isGuardedKeeperCall(model, callOptions, effective)) {
-				const startupKey = effective.getConnection()?.apiKey;
-				const pass =
+			const binding = entry.binding ?? modelBinding;
+			if (isGuardedKeeperCall(model, callOptions, binding)) {
+				const startupKey = binding.getConnection()?.apiKey;
+				const needsStartupKey =
 					startupKey !== undefined &&
 					callOptions?.apiKey === undefined &&
-					!hasAuthorizationHeader(callOptions?.headers)
-						? { ...(callOptions ?? {}), apiKey: startupKey }
-						: callOptions;
-				return original(model, context, pass);
+					!hasAuthorizationHeader(callOptions?.headers);
+				const forwardedOptions = needsStartupKey ? { ...(callOptions ?? {}), apiKey: startupKey } : callOptions;
+				return original(model, context, forwardedOptions);
 			}
-			return entry.wrap(original, effective)(model, context, callOptions);
+			return entry.wrap(original, binding)(model, context, callOptions);
 		};
-	const wrappers = { stream: make(originals.stream), streamSimple: make(originals.streamSimple) };
-	const currentWrap: ApiWrap = { implementation, originals, wrappers, instances };
+	const wrappers = { stream: wrapMethod(originals.stream), streamSimple: wrapMethod(originals.streamSimple) };
+	const wrap: ApiWrap = { implementation, originals, wrappers, instances };
 	implementation.stream = wrappers.stream;
 	implementation.streamSimple = wrappers.streamSimple;
-	getRuntime().apiWraps.set(api, currentWrap);
-	return currentWrap;
+	getRuntime().apiWraps.set(api, wrap);
+	return wrap;
 }
 
 /**
@@ -97,10 +111,10 @@ export function ensureNativeApiWrap(api: string, getApiProvider: (api: string) =
 	if (!wrap || wrap.instances.size === 0) return false;
 	const implementation = getApiProvider(api) as ApiImplementation | undefined;
 	if (!implementation || wrap.implementation === implementation) return false;
-	const carried = new Map(wrap.instances);
+	const carriedInstances = new Map(wrap.instances);
 	wrap.instances.clear();
 	unwrapApi(wrap);
-	installApiWrap(api, implementation, carried);
+	installApiWrap(api, implementation, carriedInstances);
 	return true;
 }
 
@@ -116,19 +130,13 @@ export function registerNativeApiWrap(options: {
 	agentDir: string;
 	instanceScope?: string;
 	binding?: ModelBinding;
-	wrapStream: StreamWrapFn;
+	wrapStream: StreamWrapper;
 }): () => void {
 	const runtime = getRuntime();
 	const implementation = options.getApiProvider(options.api) as ApiImplementation | undefined;
 	let wrap = runtime.apiWraps.get(options.api);
-	let carriedInstances: ApiWrap["instances"] | undefined;
-	if (
-		implementation &&
-		wrap &&
-		(wrap.implementation !== implementation ||
-			implementation.stream !== wrap.wrappers.stream ||
-			implementation.streamSimple !== wrap.wrappers.streamSimple)
-	) {
+	let carriedInstances: Map<string, ApiWrapInstance> | undefined;
+	if (implementation && wrap && !wrapIsCurrent(wrap, implementation)) {
 		carriedInstances = new Map(wrap.instances);
 		wrap.instances.clear();
 		unwrapApi(wrap);

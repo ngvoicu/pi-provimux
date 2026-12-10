@@ -30,6 +30,8 @@ export {
 } from "./codex-module-path.ts";
 
 const IMPORT_FROM_SPECIFIER = /from\s+(["'])([^"']+)\1/g;
+/** `O_NOFOLLOW` where the platform has it, so opening a symlink fails instead of following it. */
+const NO_FOLLOW = typeof constants.O_NOFOLLOW === "number" ? constants.O_NOFOLLOW : 0;
 
 export const SERVICE_TIER_PRICING_PATCH = `function applyServiceTierPricing(usage, serviceTier, model) {
     // pi-provimux: the model's cost is providers.dev's price for the tier sent; nothing is multiplied.
@@ -58,13 +60,22 @@ function stripSourceMappingUrl(source: string): string {
 	return source.replace(/^\/\/# sourceMappingURL=.*$/gm, "");
 }
 
+const sha256Hex = (content: string | Buffer): string => createHash("sha256").update(content).digest("hex");
+
+/** Close `descriptor`, ignoring a failure: the caller already has an error or a result to report. */
+function closeQuietly(descriptor: number): void {
+	try {
+		closeSync(descriptor);
+	} catch {}
+}
+
 /** Rewrite relative and bare imports to absolute file URLs resolved from `originalPath`. */
 export function rewritePatchedModuleImports(source: string, originalPath: string): string {
 	const requireFromOriginal = createRequire(pathToFileURL(originalPath));
 	const originalDir = dirname(originalPath);
 	return stripSourceMappingUrl(
-		source.replace(IMPORT_FROM_SPECIFIER, (full, _quote: string, specifier: string) => {
-			if (specifier.startsWith("node:") || isBuiltin(specifier)) return full;
+		source.replace(IMPORT_FROM_SPECIFIER, (statement, _quote: string, specifier: string) => {
+			if (specifier.startsWith("node:") || isBuiltin(specifier)) return statement;
 			if (specifier.startsWith(".")) {
 				return `from ${JSON.stringify(pathToFileURL(join(originalDir, specifier)).href)}`;
 			}
@@ -77,61 +88,53 @@ export function rewritePatchedModuleImports(source: string, originalPath: string
 /** Default private cache directory for patched Codex modules (under `agentDir/tmp/codex-cache` when known). */
 export function defaultCodexCacheDir(agentDir?: string): string {
 	if (agentDir?.trim()) return join(canonicalDir(agentDir), "tmp", "codex-cache");
-	const uid = typeof process.getuid === "function" ? String(process.getuid()) : "local";
-	return join(tmpdir(), `pi-provimux-${uid}`);
+	const userId = typeof process.getuid === "function" ? String(process.getuid()) : "local";
+	return join(tmpdir(), `pi-provimux-${userId}`);
 }
 
 /** Create and verify a non-symlink, owner-only (`0o700`) cache directory. */
-export function ensureSecureCacheDir(dir: string): void {
+export function ensureSecureCacheDir(directory: string): void {
 	let existing: ReturnType<typeof lstatSync> | undefined;
 	try {
-		existing = lstatSync(dir);
+		existing = lstatSync(directory);
 	} catch (error) {
 		if ((error as NodeJS.ErrnoException)?.code !== "ENOENT") throw error;
 	}
 	if (existing) {
 		if (existing.isSymbolicLink() || !existing.isDirectory()) {
-			throw new Error(`Refusing insecure codex cache directory: ${dir}`);
+			throw new Error(`Refusing insecure codex cache directory: ${directory}`);
 		}
 	} else {
-		mkdirSync(dir, { recursive: true, mode: 0o700 });
+		mkdirSync(directory, { recursive: true, mode: 0o700 });
 	}
-	const st = lstatSync(dir);
-	if (st.isSymbolicLink() || !st.isDirectory()) {
-		throw new Error(`Refusing insecure codex cache directory: ${dir}`);
+	const stats = lstatSync(directory);
+	if (stats.isSymbolicLink() || !stats.isDirectory()) {
+		throw new Error(`Refusing insecure codex cache directory: ${directory}`);
 	}
-	if (typeof process.getuid === "function" && st.uid !== process.getuid()) {
-		throw new Error(`Refusing codex cache directory owned by uid ${st.uid}: ${dir}`);
+	if (typeof process.getuid === "function" && stats.uid !== process.getuid()) {
+		throw new Error(`Refusing codex cache directory owned by uid ${stats.uid}: ${directory}`);
 	}
-	if (process.platform !== "win32" && (st.mode & 0o077) !== 0) {
-		chmodSync(dir, 0o700);
+	if (process.platform !== "win32" && (stats.mode & 0o077) !== 0) {
+		chmodSync(directory, 0o700);
 	}
 }
 
 function writePatchedContentAtomic(outputPath: string, content: string): void {
 	ensureSecureCacheDir(dirname(outputPath));
-	const tmpPath = `${outputPath}.${process.pid}.${randomUUID()}.tmp`;
-	const flags =
-		constants.O_WRONLY |
-		constants.O_CREAT |
-		constants.O_EXCL |
-		(typeof constants.O_NOFOLLOW === "number" ? constants.O_NOFOLLOW : 0);
-	let fd: number | undefined;
+	const temporaryPath = `${outputPath}.${process.pid}.${randomUUID()}.tmp`;
+	const createFlags = constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | NO_FOLLOW;
+	let descriptor: number | undefined;
 	try {
-		fd = openSync(tmpPath, flags, 0o600);
-		writeFileSync(fd, content, "utf8");
-		closeSync(fd);
-		fd = undefined;
-		if (process.platform !== "win32") chmodSync(tmpPath, 0o600);
-		renameSync(tmpPath, outputPath);
+		descriptor = openSync(temporaryPath, createFlags, 0o600);
+		writeFileSync(descriptor, content, "utf8");
+		closeSync(descriptor);
+		descriptor = undefined;
+		if (process.platform !== "win32") chmodSync(temporaryPath, 0o600);
+		renameSync(temporaryPath, outputPath);
 	} catch (error) {
-		if (fd !== undefined) {
-			try {
-				closeSync(fd);
-			} catch {}
-		}
+		if (descriptor !== undefined) closeQuietly(descriptor);
 		try {
-			unlinkSync(tmpPath);
+			unlinkSync(temporaryPath);
 		} catch {}
 		throw error;
 	}
@@ -146,30 +149,26 @@ export function writePatchedModuleCache(outputPath: string, source: string, orig
 export function ensurePatchedModuleCache(outputPath: string, source: string, originalPath: string): void {
 	const content = rewritePatchedModuleImports(source, originalPath);
 	ensureSecureCacheDir(dirname(outputPath));
-	const expectedHash = createHash("sha256").update(content, "utf8").digest("hex");
-	const readFlags = constants.O_RDONLY | (typeof constants.O_NOFOLLOW === "number" ? constants.O_NOFOLLOW : 0);
-	let fd: number | undefined;
+	const expectedHash = sha256Hex(content);
+	const readFlags = constants.O_RDONLY | NO_FOLLOW;
+	let descriptor: number | undefined;
 	try {
-		fd = openSync(outputPath, readFlags);
-		const st = fstatSync(fd);
-		const owned = typeof process.getuid !== "function" || st.uid === process.getuid();
-		if (st.isFile() && owned) {
-			const actualHash = createHash("sha256").update(readFileSync(fd)).digest("hex");
-			closeSync(fd);
-			fd = undefined;
+		descriptor = openSync(outputPath, readFlags);
+		const stats = fstatSync(descriptor);
+		const owned = typeof process.getuid !== "function" || stats.uid === process.getuid();
+		if (stats.isFile() && owned) {
+			const actualHash = sha256Hex(readFileSync(descriptor));
+			closeSync(descriptor);
+			descriptor = undefined;
 			if (actualHash === expectedHash) {
-				if (process.platform !== "win32" && (st.mode & 0o077) !== 0) chmodSync(outputPath, 0o600);
+				if (process.platform !== "win32" && (stats.mode & 0o077) !== 0) chmodSync(outputPath, 0o600);
 				return;
 			}
 		}
 	} catch {
 		// Missing, symlink, or unreadable: fall through to atomic write/replace.
 	} finally {
-		if (fd !== undefined) {
-			try {
-				closeSync(fd);
-			} catch {}
-		}
+		if (descriptor !== undefined) closeQuietly(descriptor);
 	}
 	writePatchedContentAtomic(outputPath, content);
 }

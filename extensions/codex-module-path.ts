@@ -13,6 +13,17 @@ const CODEX_DIST_SUBPATH = join("dist", "api", "openai-codex-responses.js");
 const CODEX_MODULE_RELATIVE = join("node_modules", "@earendil-works", "pi-ai", CODEX_DIST_SUBPATH);
 const NESTED_CODEX_MODULE_RELATIVE = join("node_modules", "@earendil-works", "pi-coding-agent", CODEX_MODULE_RELATIVE);
 
+/** An entry file smaller than this is read as a launcher script and searched for the paths it names. */
+const LAUNCHER_SCRIPT_MAX_BYTES = 8192;
+/** A quoted absolute (`/…`, `C:\…`) or relative (`./…`, `../…`) path in a launcher script. */
+const SCRIPT_PATH_LITERAL = /["'`]((\/|[A-Za-z]:[\\/]|\.{1,2}[\\/])[^"'`\r\n]+)["'`]/g;
+/** `join(<home>, …)` in a launcher script, `<home>` being `homedir()`, `process.env.HOME` or `.USERPROFILE`. */
+const SCRIPT_HOME_JOIN = /join\s*\(\s*(homedir\(\)|process\.env\.HOME\b|process\.env\.USERPROFILE\b)\s*,([^)]*)\)/g;
+/** One quoted path segment among the arguments of a `join(…)`. */
+const QUOTED_SEGMENT = /["'`]([^"'`\r\n]+)["'`]/g;
+/** `~/…`, `$HOME/…` or `${HOME}/…` in a launcher script. */
+const SCRIPT_SHELL_HOME_PATH = /["'`]?(?:~|\$HOME|\$\{HOME\})([\\/][^"'`\s\r\n]+)["'`]?/g;
+
 const candidatePair = (base: string): [string, string] => [
 	join(base, CODEX_MODULE_RELATIVE),
 	join(base, NESTED_CODEX_MODULE_RELATIVE),
@@ -32,6 +43,71 @@ export function wellKnownCodexModuleCandidates(homeDirectory: string): string[] 
 	];
 }
 
+/** `pi` launchers in their usual install locations, in probe order. */
+function wellKnownPiLaunchers(homeDirectory: string): string[] {
+	return [
+		join(homeDirectory, ".pi", "agent", "bin", "pi"),
+		join(homeDirectory, ".bun", "bin", "pi"),
+		join(homeDirectory, ".local", "bin", "pi"),
+		join(homeDirectory, ".npm-global", "bin", "pi"),
+		"/usr/local/bin/pi",
+		"/opt/homebrew/bin/pi",
+	];
+}
+
+/** `<installDir>/releases/<current-version>` of a managed Pi install, or `undefined` when no version is current. */
+function currentReleaseDir(installDir: string): string | undefined {
+	const currentVersionPath = join(installDir, "current-version");
+	if (!existsSync(currentVersionPath)) return undefined;
+	const currentVersion = readFileSync(currentVersionPath, "utf8").trim();
+	if (!currentVersion) return undefined;
+	return join(installDir, "releases", currentVersion);
+}
+
+/** The Codex module Node resolves from `realPath`: in `pi-ai`, or in the `pi-ai` that `pi-coding-agent` nests. */
+function codexModuleResolvableFrom(realPath: string): string | undefined {
+	const require = createRequire(pathToFileURL(realPath));
+	for (const nodeModulesDir of require.resolve.paths("@earendil-works/pi-ai") ?? []) {
+		const direct = join(nodeModulesDir, "@earendil-works", "pi-ai", CODEX_DIST_SUBPATH);
+		if (existsSync(direct)) return direct;
+		const nested = join(nodeModulesDir, "@earendil-works", "pi-coding-agent", CODEX_MODULE_RELATIVE);
+		if (existsSync(nested)) return nested;
+	}
+	return undefined;
+}
+
+/** The home folders that `join(<homeExpression>, …)` in a launcher script may mean. */
+function homesFor(homeExpression: string, defaultHome: string): string[] {
+	if (homeExpression === "process.env.USERPROFILE") return [process.env.USERPROFILE || defaultHome];
+	if (homeExpression === "process.env.HOME") return [process.env.HOME || defaultHome];
+	return Array.from(new Set([homedir(), defaultHome].filter(Boolean)));
+}
+
+/** Queue each path the launcher script `content` names: path literals, then home joins, then shell home paths. */
+function queuePathsNamedIn(content: string, realPath: string, queue: string[]): void {
+	for (const match of content.matchAll(SCRIPT_PATH_LITERAL)) {
+		const literal = match[1]?.trim();
+		if (literal) queue.push(resolve(dirname(realPath), literal));
+	}
+	const defaultHome = process.env.HOME || process.env.USERPROFILE || homedir();
+	for (const homeJoin of content.matchAll(SCRIPT_HOME_JOIN)) {
+		const homes = homesFor(homeJoin[1] ?? "", defaultHome);
+		const segments = [...(homeJoin[2] ?? "").matchAll(QUOTED_SEGMENT)]
+			.map((segment) => segment[1]?.trim())
+			.filter((segment): segment is string => Boolean(segment));
+		if (segments.length === 0) continue;
+		for (const home of homes) queue.push(join(home, ...segments));
+	}
+	for (const match of content.matchAll(SCRIPT_SHELL_HOME_PATH)) {
+		const pathUnderHome = match[1]?.trim();
+		if (pathUnderHome) queue.push(join(defaultHome, pathUnderHome.replace(/^[\\/]+/, "")));
+	}
+}
+
+/**
+ * Follow the file at `entryPath` (a `pi` launcher, a script, or a `package.json`) through symlinks, managed
+ * installs, and the paths a launcher script names, to the `openai-codex-responses.js` it runs.
+ */
 export function resolveCodexModuleFromNodeEntry(entryPath: string): string | undefined {
 	const visited = new Set<string>();
 	const queue = [entryPath];
@@ -41,48 +117,13 @@ export function resolveCodexModuleFromNodeEntry(entryPath: string): string | und
 		visited.add(current);
 		try {
 			if (!existsSync(current)) continue;
-			const real = realpathSync(current);
-			const require = createRequire(pathToFileURL(real));
-			for (const nodeModulesDir of require.resolve.paths("@earendil-works/pi-ai") ?? []) {
-				const direct = join(nodeModulesDir, "@earendil-works", "pi-ai", CODEX_DIST_SUBPATH);
-				if (existsSync(direct)) return direct;
-				const nested = join(nodeModulesDir, "@earendil-works", "pi-coding-agent", CODEX_MODULE_RELATIVE);
-				if (existsSync(nested)) return nested;
-			}
-			const managedInstallDir = join(dirname(dirname(real)), "install");
-			const managedCurrentVersionPath = join(managedInstallDir, "current-version");
-			if (existsSync(managedCurrentVersionPath)) {
-				const currentVersion = readFileSync(managedCurrentVersionPath, "utf8").trim();
-				if (currentVersion) queue.push(join(managedInstallDir, "releases", currentVersion, "package.json"));
-			}
-			if (statSync(real).size < 8192) {
-				const content = readFileSync(real, "utf8");
-				for (const match of content.matchAll(/["'`]((\/|[A-Za-z]:[\\/]|\.{1,2}[\\/])[^"'`\r\n]+)["'`]/g)) {
-					const ref = match[1]?.trim();
-					if (ref) queue.push(resolve(dirname(real), ref));
-				}
-				const defaultHome = process.env.HOME || process.env.USERPROFILE || homedir();
-				for (const homeJoinMatch of content.matchAll(
-					/join\s*\(\s*(homedir\(\)|process\.env\.HOME\b|process\.env\.USERPROFILE\b)\s*,([^)]*)\)/g,
-				)) {
-					const baseExpr = homeJoinMatch[1] ?? "";
-					const baseHomes =
-						baseExpr === "process.env.USERPROFILE"
-							? [process.env.USERPROFILE || defaultHome]
-							: baseExpr === "process.env.HOME"
-								? [process.env.HOME || defaultHome]
-								: Array.from(new Set([homedir(), defaultHome].filter(Boolean)));
-					const segments = [...(homeJoinMatch[2] ?? "").matchAll(/["'`]([^"'`\r\n]+)["'`]/g)]
-						.map((m) => m[1]?.trim())
-						.filter((s): s is string => Boolean(s));
-					if (segments.length > 0) {
-						for (const baseHome of baseHomes) queue.push(join(baseHome, ...segments));
-					}
-				}
-				for (const shellHomeMatch of content.matchAll(/["'`]?(?:~|\$HOME|\$\{HOME\})([\\/][^"'`\s\r\n]+)["'`]?/g)) {
-					const rel = shellHomeMatch[1]?.trim();
-					if (rel) queue.push(join(defaultHome, rel.replace(/^[\\/]+/, "")));
-				}
+			const realPath = realpathSync(current);
+			const codexModule = codexModuleResolvableFrom(realPath);
+			if (codexModule) return codexModule;
+			const releaseDir = currentReleaseDir(join(dirname(dirname(realPath)), "install"));
+			if (releaseDir) queue.push(join(releaseDir, "package.json"));
+			if (statSync(realPath).size < LAUNCHER_SCRIPT_MAX_BYTES) {
+				queuePathsNamedIn(readFileSync(realPath, "utf8"), realPath, queue);
 			}
 		} catch {
 			// Ignore invalid or unavailable runtime entrypoints.
@@ -92,17 +133,21 @@ export function resolveCodexModuleFromNodeEntry(entryPath: string): string | und
 }
 
 function resolveManagedInstallCandidates(homeDirectory: string): string[] {
-	const installDir = join(homeDirectory, ".pi", "agent", "install");
 	try {
-		const currentVersionPath = join(installDir, "current-version");
-		if (!existsSync(currentVersionPath)) return [];
-		const currentVersion = readFileSync(currentVersionPath, "utf8").trim();
-		if (!currentVersion) return [];
-		return candidatePair(join(installDir, "releases", currentVersion));
+		const releaseDir = currentReleaseDir(join(homeDirectory, ".pi", "agent", "install"));
+		return releaseDir ? candidatePair(releaseDir) : [];
 	} catch {
 		return [];
 	}
 }
+
+/** The Codex module that the entry at `entryPath` runs, when that module exists on disk. */
+function existingCodexModuleOf(entryPath: string): string | undefined {
+	const codexModule = resolveCodexModuleFromNodeEntry(entryPath);
+	return codexModule && existsSync(codexModule) ? codexModule : undefined;
+}
+
+const locatedAt = (path: string): { path: string; dir: string } => ({ path, dir: dirname(path) });
 
 export interface ResolveOriginalCodexModulePathOptions {
 	resolveSpecifier?: (specifier: string) => string;
@@ -115,64 +160,50 @@ export function resolveOriginalCodexModulePath(options: ResolveOriginalCodexModu
 	path: string;
 	dir: string;
 } {
+	const nodeEntryGiven = "nodeEntry" in options;
+	const resolverGiven = "resolveSpecifier" in options;
 	const resolveSpecifier = options.resolveSpecifier ?? ((specifier: string) => import.meta.resolve(specifier));
-	const nodeEntry = "nodeEntry" in options ? options.nodeEntry : process.argv[1];
+	const nodeEntry = nodeEntryGiven ? options.nodeEntry : process.argv[1];
 	const homeDirectory =
 		"homeDirectory" in options ? options.homeDirectory : process.env.HOME || process.env.USERPROFILE;
 	const candidates: string[] = [];
 
 	if (nodeEntry) {
-		const bundledHostModule = resolveCodexModuleFromNodeEntry(nodeEntry);
-		if (bundledHostModule && existsSync(bundledHostModule)) {
-			return { path: bundledHostModule, dir: dirname(bundledHostModule) };
-		}
+		const hostModule = existingCodexModuleOf(nodeEntry);
+		if (hostModule) return locatedAt(hostModule);
 	}
-	if (!("nodeEntry" in options) && !("resolveSpecifier" in options)) {
+	if (!nodeEntryGiven && !resolverGiven) {
 		try {
 			const packageDir = getPackageDir();
 			if (packageDir) {
-				const bundledHostModule = resolveCodexModuleFromNodeEntry(join(packageDir, "package.json"));
-				if (bundledHostModule && existsSync(bundledHostModule)) {
-					return { path: bundledHostModule, dir: dirname(bundledHostModule) };
-				}
+				const hostModule = existingCodexModuleOf(join(packageDir, "package.json"));
+				if (hostModule) return locatedAt(hostModule);
 			}
 		} catch {}
 	}
-	if (!("nodeEntry" in options) && homeDirectory) {
-		const wellKnownEntries = [
-			join(homeDirectory, ".pi", "agent", "bin", "pi"),
-			join(homeDirectory, ".bun", "bin", "pi"),
-			join(homeDirectory, ".local", "bin", "pi"),
-			join(homeDirectory, ".npm-global", "bin", "pi"),
-			"/usr/local/bin/pi",
-			"/opt/homebrew/bin/pi",
-		];
-		for (const entry of wellKnownEntries) {
-			if (entry !== nodeEntry && existsSync(entry)) {
-				const bundledHostModule = resolveCodexModuleFromNodeEntry(entry);
-				if (bundledHostModule && existsSync(bundledHostModule)) {
-					return { path: bundledHostModule, dir: dirname(bundledHostModule) };
-				}
-			}
+	if (!nodeEntryGiven && homeDirectory) {
+		for (const launcher of wellKnownPiLaunchers(homeDirectory)) {
+			if (launcher === nodeEntry || !existsSync(launcher)) continue;
+			const hostModule = existingCodexModuleOf(launcher);
+			if (hostModule) return locatedAt(hostModule);
 		}
 	}
 	try {
 		candidates.push(fileURLToPath(resolveSpecifier("@earendil-works/pi-ai/api/openai-codex-responses")));
 	} catch {}
 	try {
-		const main = fileURLToPath(resolveSpecifier("@earendil-works/pi-ai"));
-		const directCandidate = join(dirname(main), "api", "openai-codex-responses.js");
-		candidates.push(directCandidate);
-		if (!existsSync(directCandidate)) {
-			const hostModule = resolveCodexModuleFromNodeEntry(main);
+		const piAiMain = fileURLToPath(resolveSpecifier("@earendil-works/pi-ai"));
+		const besidePiAiMain = join(dirname(piAiMain), "api", "openai-codex-responses.js");
+		candidates.push(besidePiAiMain);
+		if (!existsSync(besidePiAiMain)) {
+			const hostModule = resolveCodexModuleFromNodeEntry(piAiMain);
 			if (hostModule) candidates.push(hostModule);
 		}
 	} catch {}
-	if (!candidates.some((c) => c && existsSync(c))) {
+	if (!candidates.some((candidate) => candidate && existsSync(candidate))) {
 		try {
-			const hostModule = resolveCodexModuleFromNodeEntry(
-				fileURLToPath(resolveSpecifier("@earendil-works/pi-coding-agent")),
-			);
+			const codingAgentMain = fileURLToPath(resolveSpecifier("@earendil-works/pi-coding-agent"));
+			const hostModule = resolveCodexModuleFromNodeEntry(codingAgentMain);
 			if (hostModule) candidates.push(hostModule);
 		} catch {}
 	}
@@ -181,7 +212,7 @@ export function resolveOriginalCodexModulePath(options: ResolveOriginalCodexModu
 		candidates.push(...wellKnownCodexModuleCandidates(homeDirectory));
 	}
 	for (const path of candidates) {
-		if (path && existsSync(path)) return { path, dir: dirname(path) };
+		if (path && existsSync(path)) return locatedAt(path);
 	}
 	throw new Error(`Cannot resolve openai-codex-responses.js (tried: ${candidates.join(", ") || "none"})`);
 }

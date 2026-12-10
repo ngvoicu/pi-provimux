@@ -116,6 +116,14 @@ function isModelRow(row: unknown): row is CodexClientModel {
 	return [id, slug].some((value) => typeof value === "string" && value.trim() !== "");
 }
 
+/** The rows of a `/v1/models` answer: the answer itself when it is a list, else its `models` list, else its `data`. */
+function modelRowsOf(payload: unknown): unknown {
+	if (Array.isArray(payload)) return payload;
+	const listObject = (payload && typeof payload === "object" ? payload : {}) as CodexClientModelsResponse;
+	if (Array.isArray(listObject.models)) return listObject.models;
+	return listObject.data;
+}
+
 export async function fetchCodexModels(
 	modelsUrl: string,
 	apiKey: string,
@@ -138,8 +146,7 @@ export async function fetchCodexModels(
 	} catch {
 		throw new NotAModelListError(modelsUrl, text.trim() ? "not JSON" : "an empty body");
 	}
-	const obj = (payload && typeof payload === "object" ? payload : {}) as CodexClientModelsResponse;
-	const rows: unknown = Array.isArray(payload) ? payload : Array.isArray(obj.models) ? obj.models : obj.data;
+	const rows = modelRowsOf(payload);
 	if (!Array.isArray(rows)) throw new NotAModelListError(modelsUrl, "JSON without a models or data list");
 	if (!rows.every(isModelRow)) throw new NotAModelListError(modelsUrl, "a row without a model id");
 	return rows;
@@ -175,11 +182,11 @@ export const findClaudeFormatEntry = (modelId: string, catalog: ClaudeFormatCata
 async function loadBuiltinFormatCatalog(
 	provider: string,
 	api?: string,
-	filter?: (m: BuiltinFormatModel) => boolean,
+	filter?: (model: BuiltinFormatModel) => boolean,
 ): Promise<ClaudeFormatCatalog> {
 	try {
 		const builtins = (await import("@earendil-works/pi-ai/providers/all")) as {
-			getBuiltinModels: (p: string) => BuiltinFormatModel[];
+			getBuiltinModels: (providerId: string) => BuiltinFormatModel[];
 		};
 		const models = builtins.getBuiltinModels(provider) ?? [];
 		return buildClaudeFormatCatalog(filter ? models.filter(filter) : models, api);
@@ -191,7 +198,7 @@ async function loadBuiltinFormatCatalog(
 export const loadBuiltinClaudeFormatCatalog = (): Promise<ClaudeFormatCatalog> => loadBuiltinFormatCatalog("anthropic");
 
 export const loadBuiltinOpenAIFormatCatalog = (): Promise<ClaudeFormatCatalog> =>
-	loadBuiltinFormatCatalog("openai", OPENAI_RESPONSES_API, (m) => m.api === OPENAI_RESPONSES_API);
+	loadBuiltinFormatCatalog("openai", OPENAI_RESPONSES_API, (model) => model.api === OPENAI_RESPONSES_API);
 
 const CLAUDE_FORMAT_PROVIDERS: ReadonlySet<string> = new Set(["claude-subscription", "anthropic"]);
 const OPENAI_FORMAT_PROVIDERS: ReadonlySet<string> = new Set(["openai"]);
@@ -202,7 +209,7 @@ export function uniqueExpectedModel(
 	allowedProviders: ReadonlySet<string>,
 ): string | undefined {
 	if (!accounts || accounts.length === 0) return undefined;
-	let resolved: string | undefined;
+	let expected: string | undefined;
 	for (const account of accounts) {
 		const refs = accountEntries(account);
 		if (refs.length === 0) return undefined;
@@ -210,18 +217,22 @@ export function uniqueExpectedModel(
 			const parsed = splitRef(ref);
 			const model = parsed?.model.trim();
 			if (!parsed || !model || !allowedProviders.has(parsed.provider)) return undefined;
-			if (resolved === undefined) resolved = model;
-			else if (resolved !== model) return undefined;
+			if (expected === undefined) expected = model;
+			if (expected !== model) return undefined;
 		}
 	}
-	return resolved;
+	return expected;
 }
 
-const servedByClaudeOnly = (accounts: readonly GatewayAccount[] | undefined): boolean =>
-	(accounts?.length ?? 0) > 0 && accounts!.every((a) => a.provider.toLowerCase() === "claude");
+function servedByClaudeOnly(accounts: readonly GatewayAccount[] | undefined): boolean {
+	if (!accounts || accounts.length === 0) return false;
+	return accounts.every((account) => account.provider.toLowerCase() === "claude");
+}
 
-export const servedByOpenAIKeysOnly = (accounts: readonly GatewayAccount[] | undefined): boolean =>
-	(accounts?.length ?? 0) > 0 && accounts!.every((a) => a.provider === "codex" && a.kind === "apikey");
+export function servedByOpenAIKeysOnly(accounts: readonly GatewayAccount[] | undefined): boolean {
+	if (!accounts || accounts.length === 0) return false;
+	return accounts.every((account) => account.provider === "codex" && account.kind === "apikey");
+}
 
 export function openaiFormatFor(
 	modelId: string,
@@ -230,9 +241,11 @@ export function openaiFormatFor(
 ): ClaudeFormatEntry | undefined {
 	if (!servedByOpenAIKeysOnly(accounts)) return undefined;
 	const trimmed = modelId.trim();
-	const exact = findClaudeFormatEntry(trimmed, catalog);
-	const upstream = exact || trimmed.includes("/") ? undefined : uniqueExpectedModel(accounts, OPENAI_FORMAT_PROVIDERS);
-	const entry = exact ?? (upstream ? findClaudeFormatEntry(upstream, catalog) : undefined);
+	let entry = findClaudeFormatEntry(trimmed, catalog);
+	if (!entry && !trimmed.includes("/")) {
+		const upstream = uniqueExpectedModel(accounts, OPENAI_FORMAT_PROVIDERS);
+		if (upstream) entry = findClaudeFormatEntry(upstream, catalog);
+	}
 	return entry ? { ...entry, api: OPENAI_RESPONSES_API } : undefined;
 }
 

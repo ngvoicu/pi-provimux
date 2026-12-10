@@ -45,21 +45,32 @@ export interface CompatEntry {
 
 export type ApiMethod = "stream" | "streamSimple";
 
+/** The two stream methods of one of Pi's native API providers. */
 export interface ApiImplementation {
 	stream: (model: TransportModelLike, context: unknown, options?: Record<string, unknown>) => unknown;
 	streamSimple: (model: TransportModelLike, context: unknown, options?: Record<string, unknown>) => unknown;
 }
 
-export type StreamWrapFn = (
+/** How one instance wraps a native stream method for a model it registered. */
+export type StreamWrapper = (
 	original: ApiImplementation[ApiMethod],
 	binding: ModelBinding,
 ) => ApiImplementation[ApiMethod];
 
+/** One instance registered on a wrapped native API. */
+export interface ApiWrapInstance {
+	agentDir: string;
+	instanceScope?: string;
+	binding?: ModelBinding;
+	wrap: StreamWrapper;
+}
+
+/** A native API provider whose stream methods `pi-provimux` replaced, with the originals and its instances. */
 export interface ApiWrap {
 	implementation: ApiImplementation;
 	originals: Pick<ApiImplementation, ApiMethod>;
 	wrappers: Pick<ApiImplementation, ApiMethod>;
-	instances: Map<string, { agentDir: string; instanceScope?: string; binding?: ModelBinding; wrap: StreamWrapFn }>;
+	instances: Map<string, ApiWrapInstance>;
 }
 
 export interface FooterModelLike {
@@ -122,13 +133,15 @@ export function resolveCanonicalAgentDir(
 	apiAgentDir: string | undefined,
 	fallback: () => string,
 ): string {
-	const raw =
-		typeof explicit === "string" && explicit.trim()
-			? explicit.trim()
-			: typeof apiAgentDir === "string" && apiAgentDir.trim()
-				? apiAgentDir.trim()
-				: fallback();
-	return canonicalDir(raw);
+	const agentDir = trimmedOrUndefined(explicit) ?? trimmedOrUndefined(apiAgentDir) ?? fallback();
+	return canonicalDir(agentDir);
+}
+
+/** `value` trimmed, or `undefined` when it is not a string or is blank. */
+function trimmedOrUndefined(value: string | undefined): string | undefined {
+	if (typeof value !== "string") return undefined;
+	const trimmed = value.trim();
+	return trimmed ? trimmed : undefined;
 }
 
 /** Attach an instance `ModelBinding` as an own enumerable non-global symbol (survives `{ ...model }`, omitted by JSON). */
@@ -138,8 +151,8 @@ export function attachModelBinding<M extends object>(model: M, binding: ModelBin
 
 export function modelBindingOf(model: unknown): ModelBinding | undefined {
 	if (!isObj(model)) return undefined;
-	const value = (model as Record<symbol, unknown>)[getRuntime().modelBindingKey];
-	return isObj(value) && typeof value.instanceId === "string" ? (value as unknown as ModelBinding) : undefined;
+	const binding = (model as Record<symbol, unknown>)[getRuntime().modelBindingKey];
+	return isObj(binding) && typeof binding.instanceId === "string" ? (binding as unknown as ModelBinding) : undefined;
 }
 
 /** Resolve the target compat entry strictly by `model[runtime.modelBindingKey]?.instanceId` (no LIFO mixing). */
@@ -155,7 +168,7 @@ function resolveCompatEntry(model: { provider?: string }): CompatEntry | undefin
 /** Register an instance's Codex compat stream entry strictly under `runtime.compat`. */
 export function registerCompatEntry(options: {
 	entry: CompatEntry;
-	wrapServiceTier: (fn: ProvimuxCodexStreamSimple) => ProvimuxCodexStreamSimple;
+	wrapServiceTier: (stream: ProvimuxCodexStreamSimple) => ProvimuxCodexStreamSimple;
 	registerApiProvider: (
 		provider: {
 			api: typeof PROVIMUX_CODEX_API;
@@ -169,16 +182,19 @@ export function registerCompatEntry(options: {
 	const { compat } = getRuntime();
 	const { entry, wrapServiceTier, registerApiProvider, unregisterApiProviders } = options;
 	compat.entries.set(entry.instanceId, entry);
-	const dispatch = (method: "stream" | "streamSimple") =>
-		wrapServiceTier((model, context, callOptions) => {
+	const dispatch = (method: ApiMethod) => {
+		const rawMethod = method === "stream" ? "rawStream" : "rawStreamSimple";
+		return wrapServiceTier((model, context, callOptions) => {
 			const active = resolveCompatEntry(model as { provider?: string });
 			if (!active) {
+				const provider = (model as { provider?: string }).provider;
 				throw new Error(
-					`No active provider ${method} handler registered for provider: ${(model as { provider?: string }).provider} (api: ${PROVIMUX_CODEX_API})`,
+					`No active provider ${method} handler registered for provider: ${provider} (api: ${PROVIMUX_CODEX_API})`,
 				);
 			}
-			return active[method === "stream" ? "rawStream" : "rawStreamSimple"](model, context, callOptions);
+			return active[rawMethod](model, context, callOptions);
 		});
+	};
 	unregisterApiProviders(COMPAT_SOURCE_ID);
 	registerApiProvider(
 		{
@@ -238,10 +254,11 @@ export function installRuntimeFooterPatch(
 				autoCompactEnabled?: boolean;
 			};
 			const model = footer.session?.state?.model;
-			const active = model ? matchFooterController(controllers, model) : undefined;
-			if (!model || !active) return originalRender.call(this, width);
+			if (!model) return originalRender.call(this, width);
+			const active = matchFooterController(controllers, model);
+			if (!active) return originalRender.call(this, width);
 			return active.renderWith(
-				(w) => originalRender.call(this, w),
+				(renderWidth) => originalRender.call(this, renderWidth),
 				footer,
 				model,
 				footer.session?.state?.thinkingLevel ?? "off",
