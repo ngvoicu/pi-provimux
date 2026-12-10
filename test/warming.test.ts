@@ -23,9 +23,10 @@ import {
 	tierValue,
 } from "../extensions/lifetimes.ts";
 import { type CodexClientModel, loadMappedModels, toPiModel } from "../extensions/model-map.ts";
+import { registerNativeApiWrap } from "../extensions/native-api-wrap.ts";
 import { type SentAttemptHandle, wrapStreamWithProtocol3 } from "../extensions/protocol3-transport.ts";
 import type { ReadingsCatalog, Ref } from "../extensions/readings/index.ts";
-import { attachModelBinding, type ModelBinding, registerNativeApiWrap } from "../extensions/runtime.ts";
+import { attachModelBinding, type ModelBinding } from "../extensions/runtime.ts";
 import {
 	answerLifetime,
 	answerRow,

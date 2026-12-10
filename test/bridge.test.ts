@@ -54,6 +54,7 @@ import {
 	PROVIMUX_CODEX_API,
 	resetCompatCoordinator,
 } from "../extensions/index.ts";
+import { registerNativeApiWrap } from "../extensions/native-api-wrap.ts";
 import {
 	type ConfirmedAttempt,
 	PROVIMUX_KEEPER_PIN_HEADER,
@@ -67,13 +68,7 @@ import {
 	type Ref,
 	readingsCachePath,
 } from "../extensions/readings/index.ts";
-import {
-	attachModelBinding,
-	getRuntime,
-	type ModelBinding,
-	modelBindingOf,
-	registerNativeApiWrap,
-} from "../extensions/runtime.ts";
+import { attachModelBinding, getRuntime, type ModelBinding, modelBindingOf } from "../extensions/runtime.ts";
 import { processStart, resetStartRecords, startRecord } from "../extensions/start.ts";
 import { CacheLifetimes } from "../extensions/warm-guard.ts";
 import { exampleDataset, providersDevAnswer } from "./providers-dev-fixture.ts";

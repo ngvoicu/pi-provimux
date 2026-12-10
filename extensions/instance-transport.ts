@@ -17,8 +17,9 @@ import {
 } from "./config.ts";
 import type { FastModeController } from "./fast.ts";
 import type { GatewayState } from "./gateway.ts";
+import { ensureNativeApiWrap, registerNativeApiWrap } from "./native-api-wrap.ts";
 import { type KeeperFetchMode, type StreamTransportConfig, wrapStreamWithProtocol3 } from "./protocol3-transport.ts";
-import { ensureNativeApiWrap, type ModelBinding, registerCompatEntry, registerNativeApiWrap } from "./runtime.ts";
+import { type ModelBinding, registerCompatEntry } from "./runtime.ts";
 import { type ProcessStart, withStartConnection } from "./start.ts";
 
 const errorMessage = (error: unknown): string => (error instanceof Error ? error.message : String(error));

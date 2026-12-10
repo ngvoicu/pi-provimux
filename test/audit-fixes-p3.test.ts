@@ -25,6 +25,7 @@ import {
 import { registerUnknownWindowGuard } from "../extensions/commands.ts";
 import { PROVIDER_ID } from "../extensions/config.ts";
 import { type GatewayAccount, GatewayState } from "../extensions/gateway.ts";
+import { ensureNativeApiWrap, registerNativeApiWrap } from "../extensions/native-api-wrap.ts";
 import { PauseController, waitForPauseToEnd } from "../extensions/pause.ts";
 import {
 	AttemptTracker,
@@ -37,14 +38,7 @@ import {
 	wrapStreamWithProtocol3,
 } from "../extensions/protocol3-transport.ts";
 import { canonicalDir, type Reading, ReadingsClient, type Ref, type Snapshot } from "../extensions/readings/index.ts";
-import {
-	attachModelBinding,
-	ensureNativeApiWrap,
-	getRuntime,
-	type ModelBinding,
-	registerNativeApiWrap,
-	scopeKey,
-} from "../extensions/runtime.ts";
+import { attachModelBinding, getRuntime, type ModelBinding, scopeKey } from "../extensions/runtime.ts";
 import { settleConfirmedAttempt } from "../extensions/settle.ts";
 import { processStart, resetStartRecords, setStartRecord, startRecord } from "../extensions/start.ts";
 import { CacheLifetimes } from "../extensions/warm-guard.ts";
