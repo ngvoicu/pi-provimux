@@ -15,10 +15,10 @@
  *   multi-bucket (`5m` / `1h`) cache writes.
  */
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { type ConfirmedAttempt, confirmedAttemptOf } from "./attempt-tracker.ts";
 import type { GatewayAccount } from "./gateway.ts";
 import { CLIENT_PATH } from "./lifetimes.ts";
-import { resolveBillingRegion } from "./model-formats.ts";
-import { type ConfirmedAttempt, confirmedAttemptOf } from "./protocol3-transport.ts";
+import { resolveBillingRegion } from "./model-prices.ts";
 import {
 	type Billing,
 	evaluateReading,

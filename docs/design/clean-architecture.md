@@ -31,6 +31,8 @@ Replaces `extensions/reading.ts` (**668 LOC**) and `extensions/providers-dev.ts`
 - `extensions/readings/select.ts` (~240 LOC): Ordered `When` selector, representative enumeration, `evaluateReading`, `observeCacheBody`, Claude write-bucket helpers (`captureBlockTtls`, `forecastClaudeBlock`, `observeClaudeAnswer`, `settleClaudeWrite`), `registration`/`piInput`, and conservative multi-account `combineRoute`.
 - `extensions/readings/cache.ts` (~190 LOC): HTTP client for `GET /api/v2/meta` and `GET /api/v2/readings/{provider}`, ETag/`304` handling, snapshot consistency & single skew retry, per-`(agentDir, generation)` in-flight shard coalescing, atomic `0600` disk cache under `agentDir`, and immutable `ReadingsCatalog`.
 
+These three modules were later split into one file per responsibility, with behaviour unchanged. §4.6 lists today's files. The section headings below keep the original three names.
+
 ### 1.1 Wire Projection and Strict Validation (`extensions/readings/types.ts`)
 
 Consumes **only** two endpoints under `https://providers.dev/api/v2`:
@@ -771,7 +773,7 @@ Measured at `669916d6cc6e`: **11 `Symbol.for` keys** (10 static + 1 dynamic per-
 
 ### 4.3 Complete File-by-File Inventory (`extensions/` at `669916d` → Target Map)
 
-Every file in the target layout stays **`<= 450 LOC`**, with `extensions/index.ts <= 300 LOC`, and `extensions/readings/{types,select,cache}.ts` within the reconciled **~500–600 LOC** budget.
+Every file in the target layout stays **`<= 450 LOC`**, with `extensions/index.ts <= 300 LOC`, and `extensions/readings/{types,select,cache}.ts` within the reconciled **~500–600 LOC** budget. This table is the `PPX-05` target. §4.6 shows the layout after the later single-responsibility splits.
 
 | # | Current File (`669916d`) | Measured LOC | Disposition | Target Module(s) | Est. Target LOC |
 |---|---|---:|---|---|---:|
@@ -818,6 +820,60 @@ Verified occurrences at `669916d6cc6e` to update:
 Condense `README.md` from **1,053 LOC** to **~280–340 LOC**:
 - **Keep concise user guide:** What it does (with `Pi >=1.8.0` and `Provimux >=v8.1.15-pmx.2` requirements), Install, `/login Provimux`, Commands summary table (`/login`, `/provimux-refresh`, `/fast`, `/ultrafast`, `/pause`, `/continue`, `/provimux-route [release]`), Non-interactive config (`provimux.json` + `PROVIMUX_*` env vars + baseUrl normalization + offline mode), Key behaviors at a glance (load-at-start pinning, virtual models & provider models with `X1` historical switch note, request formats, footer indicators, `pi-cache-keeper` integration), Credits, License.
 - **Move internal/maintainer prose out:** Internal pricing rules, cache-warming state machine details, protocol-3 framing, and bridge schemas live in `docs/design/clean-architecture.md` (not duplicated in `README.md`).
+
+### 4.6 Module Map After the Single-Responsibility Splits
+
+After `PPX-05`, the larger modules were split so that each file has one responsibility. Behaviour did not change. Every new module lives under `extensions/`, the only folder that ships (`.github/follow/follow.sh`). Line counts are as of the splits.
+
+The upstream-lineage files are merged from the original by `follow.yml`: `extensions/{auto-compact,codex-stream,fast-footer,fast,index,pause,retry,tps}.ts`. None of them was restructured. When one of them imports a symbol that moved, the old module keeps a re-export of that symbol. Fork-owned modules and tests import each name from the module that defines it.
+
+**`extensions/`**
+
+| Module | Responsibility | Lines | Split from |
+|---|---|---:|---|
+| `protocol3-transport.ts` | The fetch and stream wrappers that negotiate protocol 3, the Keeper-pin guards, and `classifyOperation`. | 212 | |
+| `attempt-tracker.ts` | The `AttemptTracker` state machine, and the confirmed and sent attempt symbols it attaches to messages. | 347 | `protocol3-transport.ts` |
+| `sse-receipt-stripper.ts` | Removes `provimux.answered_attempt` receipts from SSE answers before Pi sees them. | 127 | `protocol3-transport.ts` |
+| `bridge.ts` | `ProvimuxBridgeHost`: the handshake, the shared readings, and the turn outcomes on `provimux:bridge:v3`. | 420 | |
+| `bridge-contract.ts` | The `provimux:bridge:v3` channel, its version, and the contract types. | 166 | `bridge.ts` |
+| `oauth.ts` | `/login`, provider and classifier registration, and `readAndSaveList`. | 294 | |
+| `instance-transport.ts` | `createInstanceTransport`, `setupCodexTransport`, and `setupNativeApiWraps`. | 202 | `oauth.ts` |
+| `model-formats.ts` | The built-in Claude Messages and OpenAI Responses format catalogs, and the `/v1/models` fetch. | 267 | |
+| `model-prices.ts` | Pi cost per service tier, the billing region, and the fast-mode cost. | 210 | `model-formats.ts` |
+| `runtime.ts` | The process registry (`Symbol.for("pi-provimux.runtime.v3")`), model bindings, Codex compat dispatch, and the footer patch. | 288 | |
+| `native-api-wrap.ts` | Wraps Pi's native `anthropic-messages` and `openai-responses` providers once per process, and dispatches each call to the instance that registered the model. | 168 | `runtime.ts` |
+| `codex-loader.ts` | Import rewriting, the patched-module cache path, the secure module cache, and the WebSocket transport patch. | 257 | |
+| `codex-module-path.ts` | Finds the `openai-codex-responses.js` that Pi runs. | 218 | `codex-loader.ts` |
+
+`warm-guard.ts`, `config.ts`, and `start.ts` stay whole: each has one subject. `test/warming.test.ts` also reads `warm-guard.ts` by name.
+
+Three old modules keep re-exports, each for an upstream-lineage file:
+
+- `oauth.ts` re-exports `createInstanceTransport`, `setupCodexTransport`, and `setupNativeApiWraps`, because `index.ts` calls them as `oauth.*`.
+- `model-formats.ts` re-exports the `model-prices.ts` names. `model-map.ts` re-exports `model-formats.ts` with `export *`, so it still offers every name it offered before the split. The original's tests import through `model-map.ts`.
+- `codex-loader.ts` re-exports `resolveCodexModuleFromNodeEntry`, `resolveOriginalCodexModulePath`, `wellKnownCodexModuleCandidates`, and `ResolveOriginalCodexModulePathOptions`, because `codex-stream.ts` imports them from there and re-exports them.
+
+`protocol3-transport.ts`, `bridge.ts`, and `runtime.ts` keep no re-exports. `runtime.ts` cannot re-export the native API wrap: `native-api-wrap.ts` reads the registry from `runtime.ts`, so the re-export would create an import cycle at load time.
+
+**`extensions/readings/`**
+
+`pi-cache-keeper` holds the same files. `test/readings-shared.sha256` pins the shared files byte for byte, and `test/readings-shared-sync.test.ts` checks them.
+
+| Module | Responsibility |
+|---|---|
+| `index.ts` | The public surface. Modules not named there are internal to `readings/`. |
+| `types.ts` | The v2 wire and catalog types. |
+| `guards.ts` | The primitive guards and the named schema combinators (`nullable`, `arrayOf`, `recordOf`, `oneOf`, `shape`, `openShape`). |
+| `reading-schema.ts` | The schema of one reading, `isValidReading`, and `parseWhen`. |
+| `validate.ts` | The envelope schemas and the `parse*` entry points. It re-exports the guards that other modules imported from it before the split. |
+| `select.ts` | From request facts to the matching rows to `price`. |
+| `evaluate.ts` | A reading as Pi registration values (`evaluateReading`, `priceSizeThresholds`). |
+| `observe.ts` | What a request and its answer say about the cache, from `observeCacheBody` to `settleClaudeWrite`. |
+| `combine-route.ts` | `combineRoute`: one answer from the readings of several accounts. |
+| `cache.ts` | The held cache: its path, parsing, atomic write, signature, and catalog view. |
+| `source.ts` | `ReadingsSource`: one origin, its bounded JSON GET with ETag, and its in-flight requests. |
+| `client.ts` | `ReadingsClient`: freshness, the refresh round, commit, and the disk flush. |
+| `identity.ts` | The cache file name and temp prefix of this package. It is the only file that differs from `pi-cache-keeper`. |
 
 ---
 

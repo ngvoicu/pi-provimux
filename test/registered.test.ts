@@ -7,15 +7,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { FastModeController } from "../extensions/fast.ts";
 import type { GatewayAccount } from "../extensions/gateway.ts";
 import { CLIENT_PATH } from "../extensions/lifetimes.ts";
-import {
-	applyFastMode,
-	loadMappedModels,
-	type MappedModels,
-	type PiProviderModel,
-	piCostOf,
-	requestLifetime,
-	tierPricePublished,
-} from "../extensions/model-map.ts";
+import { applyFastMode, loadMappedModels, type MappedModels, type PiProviderModel } from "../extensions/model-map.ts";
+import { piCostOf, requestLifetime, tierPricePublished } from "../extensions/model-prices.ts";
 import {
 	combineRoute,
 	priceSizeThresholds,

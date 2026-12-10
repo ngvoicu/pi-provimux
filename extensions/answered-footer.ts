@@ -7,8 +7,8 @@
  * never alter the footer.
  */
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { type AuthHeaderInfo, confirmedAttemptOf } from "./attempt-tracker.ts";
 import { answerLabel } from "./gateway.ts";
-import { type AuthHeaderInfo, confirmedAttemptOf } from "./protocol3-transport.ts";
 
 export const ANSWERED_STATUS_KEY = "provimux-answered";
 

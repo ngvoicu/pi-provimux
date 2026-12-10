@@ -14,29 +14,6 @@ import { isObj } from "./readings/validate.ts";
 import { getRuntime } from "./runtime.ts";
 import { createSseReceiptStripper } from "./sse-receipt-stripper.ts";
 
-export {
-	AttemptTracker,
-	type AttemptTrackerOptions,
-	type AuthHeaderInfo,
-	attachConfirmedAttempt,
-	type CodexWsAttemptHooks,
-	type ConfirmedAttempt,
-	confirmedAttemptOf,
-	type InternalOperationKind,
-	type KeeperAttemptOutcome,
-	PROVIMUX_REQUEST_ID_HEADER,
-	type SentAttemptHandle,
-	sentAttemptOf,
-	type TransportModelLike,
-	type TurnMeta,
-	type TurnOperationKind,
-	type TurnOutcomeEvent,
-	type UnattributedReason,
-	type UsageCounts,
-	type WsTurnStartInfo,
-} from "./attempt-tracker.ts";
-export { createSseReceiptStripper, PROVIMUX_ANSWERED_ATTEMPT_EVENT } from "./sse-receipt-stripper.ts";
-
 /** A callback the caller passed in the stream options; the wrapper runs it, then records what it saw. */
 type CallerHook<Value> = ((value: Value, model: unknown) => unknown) | undefined;
 type FetchInput = string | URL | Request;

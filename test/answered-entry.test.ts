@@ -2,12 +2,13 @@
 // and post-completion `provimux:bridge:v3` route & outcome delivery.
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import type { ConfirmedAttempt } from "../extensions/attempt-tracker.ts";
+import { ProvimuxBridgeHost } from "../extensions/bridge.ts";
 import {
 	type ConfirmedTurnOutcomeEvent,
 	PROVIMUX_BRIDGE_CHANNEL,
-	ProvimuxBridgeHost,
 	type ProvimuxBridgeV3,
-} from "../extensions/bridge.ts";
+} from "../extensions/bridge-contract.ts";
 import {
 	accountEntries,
 	fetchGatewaySources,
@@ -17,7 +18,6 @@ import {
 	namedEntriesOf,
 	parseGatewayAccounts,
 } from "../extensions/gateway.ts";
-import type { ConfirmedAttempt } from "../extensions/protocol3-transport.ts";
 import { createReadingsCatalog, ReadingsClient, type Ref } from "../extensions/readings/index.ts";
 import { CacheLifetimes } from "../extensions/warm-guard.ts";
 import { answeredAttempt, hasProtocol3Header, marker, provimuxList } from "./provimux-fixture.ts";

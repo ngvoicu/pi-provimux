@@ -3,6 +3,7 @@
 // price are unknown; for Claude, explicit request TTLs still take precedence over unknown `adds` per forecastClaudeBlock.
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { attachConfirmedAttempt, type ConfirmedAttempt } from "../extensions/attempt-tracker.ts";
 import { ProvimuxBridgeHost } from "../extensions/bridge.ts";
 import {
 	fetchGatewaySources as fetchModelSources,
@@ -11,7 +12,6 @@ import {
 	parseGatewayAccounts,
 } from "../extensions/gateway.ts";
 import { CLIENT_PATH } from "../extensions/lifetimes.ts";
-import { attachConfirmedAttempt, type ConfirmedAttempt } from "../extensions/protocol3-transport.ts";
 import {
 	type AccountForecast,
 	combineRoute,

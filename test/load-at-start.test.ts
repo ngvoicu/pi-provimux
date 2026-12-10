@@ -7,17 +7,17 @@ import { getApiProvider } from "@earendil-works/pi-ai/compat";
 import { normalizeContext } from "@earendil-works/pi-ai/utils/transcript";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { type ConfirmedAttempt, confirmedAttemptOf } from "../extensions/attempt-tracker.ts";
 import {
 	type ConfirmedTurnOutcomeEvent,
 	PROVIMUX_BRIDGE_CHANNEL,
 	type ProvimuxBridgeV3,
-} from "../extensions/bridge.ts";
+} from "../extensions/bridge-contract.ts";
 import { CONFIG_FILE_NAME, MODEL_FORMATS, resolveEndpoints, VALUES_SOURCE } from "../extensions/config.ts";
 import { type GatewayAccount, type GatewaySources, GatewayState } from "../extensions/gateway.ts";
 import providerExtension from "../extensions/index.ts";
 import type { PiProviderModel } from "../extensions/model-map.ts";
 import { loadModelsCache, saveModelsCache } from "../extensions/models-cache.ts";
-import { type ConfirmedAttempt, confirmedAttemptOf } from "../extensions/protocol3-transport.ts";
 import { ReadingsClient, type Ref } from "../extensions/readings/index.ts";
 import { settleConfirmedAttempt } from "../extensions/settle.ts";
 import { changeLines, hasChanges, listChanges, startRecord } from "../extensions/start.ts";

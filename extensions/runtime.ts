@@ -5,8 +5,9 @@
  * instance-scoped compat dispatch, native Pi API provider wrappers, and footer patch state.
  */
 import type { Api, SimpleStreamOptions, StreamFunction } from "@earendil-works/pi-ai";
+import type { TransportModelLike } from "./attempt-tracker.ts";
 import { PROVIMUX_CODEX_API, type ProvimuxCodexStreamSimple } from "./codex-stream.ts";
-import type { KeeperFetchMode, StreamTransportConfig, TransportModelLike } from "./protocol3-transport.ts";
+import type { KeeperFetchMode, StreamTransportConfig } from "./protocol3-transport.ts";
 import { canonicalDir } from "./readings/cache.ts";
 import { isObj } from "./readings/validate.ts";
 import type { ProcessStart, StartConnection } from "./start.ts";

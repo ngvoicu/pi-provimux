@@ -30,7 +30,7 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { ANSWERED_STATUS_KEY } from "../extensions/answered-footer.ts";
-import { PROVIMUX_BRIDGE_CHANNEL, type ProvimuxBridgeV3 } from "../extensions/bridge.ts";
+import { PROVIMUX_BRIDGE_CHANNEL, type ProvimuxBridgeV3 } from "../extensions/bridge-contract.ts";
 import { MODELS_CACHE_FILE_NAME } from "../extensions/config.ts";
 import providerExtension from "../extensions/index.ts";
 import { resolveMappedModels } from "../extensions/models-cache.ts";

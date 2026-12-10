@@ -14,8 +14,17 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { ANSWERED_STATUS_KEY, registerAnsweredFooter } from "../extensions/answered-footer.ts";
+import {
+	AttemptTracker,
+	attachConfirmedAttempt,
+	type ConfirmedAttempt,
+	type KeeperAttemptOutcome,
+	type SentAttemptHandle,
+	type TurnOutcomeEvent,
+} from "../extensions/attempt-tracker.ts";
 import { ProactiveCompactionController } from "../extensions/auto-compact.ts";
-import { type ConfirmedTurnOutcomeEvent, type KeeperTurnOutcome, ProvimuxBridgeHost } from "../extensions/bridge.ts";
+import { ProvimuxBridgeHost } from "../extensions/bridge.ts";
+import type { ConfirmedTurnOutcomeEvent, KeeperTurnOutcome } from "../extensions/bridge-contract.ts";
 import {
 	defaultCodexCacheDir,
 	ensurePatchedModuleCache,
@@ -27,19 +36,11 @@ import { PROVIDER_ID } from "../extensions/config.ts";
 import { type GatewayAccount, GatewayState } from "../extensions/gateway.ts";
 import { ensureNativeApiWrap, registerNativeApiWrap } from "../extensions/native-api-wrap.ts";
 import { PauseController, waitForPauseToEnd } from "../extensions/pause.ts";
-import {
-	AttemptTracker,
-	attachConfirmedAttempt,
-	type ConfirmedAttempt,
-	createSseReceiptStripper,
-	type KeeperAttemptOutcome,
-	type SentAttemptHandle,
-	type TurnOutcomeEvent,
-	wrapStreamWithProtocol3,
-} from "../extensions/protocol3-transport.ts";
+import { wrapStreamWithProtocol3 } from "../extensions/protocol3-transport.ts";
 import { canonicalDir, type Reading, ReadingsClient, type Ref, type Snapshot } from "../extensions/readings/index.ts";
 import { attachModelBinding, getRuntime, type ModelBinding, scopeKey } from "../extensions/runtime.ts";
 import { settleConfirmedAttempt } from "../extensions/settle.ts";
+import { createSseReceiptStripper } from "../extensions/sse-receipt-stripper.ts";
 import { processStart, resetStartRecords, setStartRecord, startRecord } from "../extensions/start.ts";
 import { CacheLifetimes } from "../extensions/warm-guard.ts";
 

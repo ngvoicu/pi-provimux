@@ -29,11 +29,18 @@ import { normalizeContext } from "@earendil-works/pi-ai/utils/transcript";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import {
+	AttemptTracker,
+	type ConfirmedAttempt,
+	confirmedAttemptOf,
+	type KeeperAttemptOutcome,
+	type TurnOutcomeEvent,
+} from "../extensions/attempt-tracker.ts";
+import { resolveOriginalCodexModulePath } from "../extensions/codex-module-path.ts";
+import {
 	computeCodexPartitionKey,
 	loadProvimuxCodexStreams,
 	PROVIMUX_CODEX_API,
 	patchCodexSource,
-	resolveOriginalCodexModulePath,
 } from "../extensions/codex-stream.ts";
 import { CONFIG_FILE_NAME } from "../extensions/config.ts";
 import { fetchGatewaySources, parseLiveAccountForecast, parseLiveAnsweredAttempt } from "../extensions/gateway.ts";
@@ -41,15 +48,10 @@ import providerExtension from "../extensions/index.ts";
 import { CLIENT_PATH } from "../extensions/lifetimes.ts";
 import type { PiProviderModel } from "../extensions/model-map.ts";
 import {
-	AttemptTracker,
-	type ConfirmedAttempt,
-	confirmedAttemptOf,
 	createProtocol3Fetch,
-	type KeeperAttemptOutcome,
 	type KeeperFetchMode,
 	PROVIMUX_KEEPER_MESSAGES_PATH,
 	PROVIMUX_KEEPER_PIN_HEADER,
-	type TurnOutcomeEvent,
 	wrapStreamWithProtocol3,
 } from "../extensions/protocol3-transport.ts";
 import { combineRoute, parseAccountForecast, parseAnsweredAttempt, type Ref } from "../extensions/readings/index.ts";

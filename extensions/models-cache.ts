@@ -17,7 +17,8 @@ import {
 import type { FastPreference } from "./fast.ts";
 import { namedEntriesOf, type SourcesReader } from "./gateway.ts";
 import { forecastAccounts } from "./lifetimes.ts";
-import { applyFastMode, loadMappedModels, type MappedModels, type PiProviderModel, pricesAt } from "./model-map.ts";
+import { applyFastMode, loadMappedModels, type MappedModels, type PiProviderModel } from "./model-map.ts";
+import { pricesAt } from "./model-prices.ts";
 import { type ReadingsCatalog, ReadingsClient } from "./readings/index.ts";
 
 export interface ModelsCacheFile extends MappedModels {

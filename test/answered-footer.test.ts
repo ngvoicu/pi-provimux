@@ -7,13 +7,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { answeredStatus, isAnswer } from "../extensions/answered-footer.ts";
+import { type CodexWsAttemptHooks, confirmedAttemptOf } from "../extensions/attempt-tracker.ts";
 import { resolveAnsweredDefault } from "../extensions/config.ts";
 import { answerLabel, sourceLabel } from "../extensions/gateway.ts";
-import {
-	type CodexWsAttemptHooks,
-	confirmedAttemptOf,
-	wrapStreamWithProtocol3,
-} from "../extensions/protocol3-transport.ts";
+import { wrapStreamWithProtocol3 } from "../extensions/protocol3-transport.ts";
 
 const tempDirs: string[] = [];
 afterEach(() => {

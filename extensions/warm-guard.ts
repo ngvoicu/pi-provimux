@@ -1,6 +1,7 @@
 /** Protocol-3 cache lifetime declaration & Pi built-in warm guard (zero raw SSE scraping or global observers). */
 import { type Api, getPromptCacheTtlMs, type Model } from "@earendil-works/pi-ai";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { type ConfirmedAttempt, confirmedAttemptOf, type SentAttemptHandle, sentAttemptOf } from "./attempt-tracker.ts";
 import { type GatewayAccount, likelyAccounts } from "./gateway.ts";
 import {
 	addedRetention,
@@ -15,12 +16,6 @@ import {
 	tierLifetime,
 	tierValue,
 } from "./lifetimes.ts";
-import {
-	type ConfirmedAttempt,
-	confirmedAttemptOf,
-	type SentAttemptHandle,
-	sentAttemptOf,
-} from "./protocol3-transport.ts";
 import { type AnsweredAttempt, isObj, type ReadingsCatalog, type Ref } from "./readings/index.ts";
 
 /** What an answer reports of its cache write. */

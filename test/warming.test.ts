@@ -13,6 +13,7 @@ import {
 } from "@earendil-works/pi-ai";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { describe, expect, it, vi } from "vitest";
+import type { SentAttemptHandle } from "../extensions/attempt-tracker.ts";
 import { ANTHROPIC_MESSAGES_API, OPENAI_RESPONSES_API } from "../extensions/config.ts";
 import { type GatewayAccount, parseGatewayAccounts } from "../extensions/gateway.ts";
 import {
@@ -24,7 +25,7 @@ import {
 } from "../extensions/lifetimes.ts";
 import { type CodexClientModel, loadMappedModels, toPiModel } from "../extensions/model-map.ts";
 import { registerNativeApiWrap } from "../extensions/native-api-wrap.ts";
-import { type SentAttemptHandle, wrapStreamWithProtocol3 } from "../extensions/protocol3-transport.ts";
+import { wrapStreamWithProtocol3 } from "../extensions/protocol3-transport.ts";
 import type { ReadingsCatalog, Ref } from "../extensions/readings/index.ts";
 import { attachModelBinding, type ModelBinding } from "../extensions/runtime.ts";
 import {

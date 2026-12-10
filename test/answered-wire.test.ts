@@ -18,10 +18,12 @@ import { stream as anthropicStream } from "@earendil-works/pi-ai/api/anthropic-m
 import { normalizeContext } from "@earendil-works/pi-ai/utils/transcript";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { type ConfirmedTurnOutcomeEvent, ProvimuxBridgeHost } from "../extensions/bridge.ts";
+import type { TurnOutcomeEvent } from "../extensions/attempt-tracker.ts";
+import { ProvimuxBridgeHost } from "../extensions/bridge.ts";
+import type { ConfirmedTurnOutcomeEvent } from "../extensions/bridge-contract.ts";
 import { loadProvimuxCodexStreams, PROVIMUX_CODEX_API, type ProvimuxCodexStreams } from "../extensions/codex-stream.ts";
 import { emptyGatewaySources, GatewayState } from "../extensions/gateway.ts";
-import { type TurnOutcomeEvent, wrapStreamWithProtocol3 } from "../extensions/protocol3-transport.ts";
+import { wrapStreamWithProtocol3 } from "../extensions/protocol3-transport.ts";
 import { createReadingsCatalog, ReadingsClient, type Ref } from "../extensions/readings/index.ts";
 import { CacheLifetimes } from "../extensions/warm-guard.ts";
 import { answeredAttempt, marker, sseAnsweredFrame, wsAnsweredFrame } from "./provimux-fixture.ts";

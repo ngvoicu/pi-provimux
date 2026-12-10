@@ -33,8 +33,8 @@ import {
 import { PROVIMUX_CODEX_API } from "./codex-stream.ts";
 import { keeperMessagesUrlFor, PROVIDER_ID, resolveEndpoints } from "./config.ts";
 import type { GatewayAccount, GatewayState } from "./gateway.ts";
-import { resolveBillingRegion } from "./model-formats.ts";
 import type { PiProviderModel } from "./model-map.ts";
+import { resolveBillingRegion } from "./model-prices.ts";
 import {
 	type AnsweredAttempt,
 	canonicalDir,
@@ -48,25 +48,6 @@ import {
 import { answeringAdds, normalizeSentServiceTier, settleConfirmedAttempt } from "./settle.ts";
 import type { StartConnection } from "./start.ts";
 import type { CacheLifetimes } from "./warm-guard.ts";
-
-export {
-	type ConfirmedTurnBase,
-	type ConfirmedTurnOutcomeEvent,
-	type GatewayAccountView,
-	type GatewayCapabilities,
-	type GatewayEndpointsView,
-	type GatewayProtocolStatus,
-	type KeeperFetchMode,
-	type KeeperTurnBase,
-	type KeeperTurnOutcome,
-	type ModelRouteView,
-	PROVIMUX_BRIDGE_CHANNEL,
-	PROVIMUX_BRIDGE_VERSION,
-	type ProvimuxBridgeMessage,
-	type ProvimuxBridgeV3,
-	type TurnOperationKind,
-	type WarmGuardView,
-} from "./bridge-contract.ts";
 
 export interface BridgeHostOptions {
 	readonly pi: ExtensionAPI;

@@ -47,7 +47,8 @@ Technical reference for `pi-provimux` internals and extension integrations. For 
 Startup, `/login`, and `/provimux-refresh` run two parallel model-list fetches:
 
 1. `GET {root}/v1/models?client_version=pi` (unnegotiated Codex client descriptor list: `slug`/`id`, `display_name`,
-   `visibility`, `supports_decisions`).
+   `visibility`, `supports_decisions`). A model listed with `visibility: "hide"` is not registered for chat; one with
+   `supports_decisions: true` still registers as a classifier, whatever its `visibility`.
 2. `GET {root}/v1/models` with header `X-Provimux-Protocol: 3`.
 
 | Gateway response | Protocol status | Behavior |

@@ -3,10 +3,11 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { type ConfirmedTurnOutcomeEvent, ProvimuxBridgeHost } from "../extensions/bridge.ts";
+import type { ConfirmedAttempt } from "../extensions/attempt-tracker.ts";
+import { ProvimuxBridgeHost } from "../extensions/bridge.ts";
+import type { ConfirmedTurnOutcomeEvent } from "../extensions/bridge-contract.ts";
 import { type GatewayAccount, GatewayState } from "../extensions/gateway.ts";
-import { pricesAt, resolveBillingRegion } from "../extensions/model-formats.ts";
-import type { ConfirmedAttempt } from "../extensions/protocol3-transport.ts";
+import { pricesAt, resolveBillingRegion } from "../extensions/model-prices.ts";
 import {
 	type ClaudeTtl,
 	type Reading,

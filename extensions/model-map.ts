@@ -14,6 +14,14 @@ import {
 import { CLIENT_PATH, type DeclaredLifetimes, declaredLifetimes, forecastAccounts, orNone } from "./lifetimes.ts";
 import * as fmt from "./model-formats.ts";
 import {
+	applyFastModeCost,
+	claudeBlockForRequest,
+	type PiProviderCost,
+	piPrice,
+	pricesAt,
+	requestLifetime,
+} from "./model-prices.ts";
+import {
 	combineRoute,
 	createReadingsCatalog,
 	piInput,
@@ -29,7 +37,7 @@ export interface PiProviderModel {
 	name: string;
 	reasoning: boolean;
 	input: Array<"text" | "image">;
-	cost: fmt.PiProviderCost;
+	cost: PiProviderCost;
 	contextWindow: number;
 	maxTokens: number;
 	thinkingLevelMap?: fmt.ThinkingLevelMap;
@@ -39,8 +47,8 @@ export interface PiProviderModel {
 	stale?: boolean;
 	lastSeenAt?: number;
 	staleSince?: number;
-	standardCost?: fmt.PiProviderCost;
-	tierCosts?: Partial<Record<FastServiceTier, fmt.PiProviderCost | null>>;
+	standardCost?: PiProviderCost;
+	tierCosts?: Partial<Record<FastServiceTier, PiProviderCost | null>>;
 	serviceTiers?: FastServiceTier[];
 	serviceTiersUnknown?: true;
 	reasoningDefault?: string;
@@ -74,7 +82,7 @@ export interface MappedModels {
 export type ModelSources = GatewaySources;
 
 export const applyFastMode = <T extends MappedModels>(loaded: T, fastMode: FastPreference): T =>
-	fmt.applyFastModeCost(loaded, fastMode);
+	applyFastModeCost(loaded, fastMode);
 
 export function buildThinkingLevelMap(levels: readonly string[]): fmt.ThinkingLevelMap | undefined {
 	if (levels.length === 0) return undefined;
@@ -126,7 +134,7 @@ export const sentTiersOf = (values: Pick<RouteEstimate, "service_tiers">): FastS
 export function toPiModel(
 	model: fmt.CodexClientModel,
 	values: RouteEstimate = UNKNOWN_VALUES,
-	cost: fmt.PiProviderCost = fmt.piPrice(values.price),
+	cost: PiProviderCost = piPrice(values.price),
 	claudeFormat?: fmt.ClaudeFormatEntry,
 	source?: string,
 	promptCache?: DeclaredLifetimes,
@@ -272,15 +280,15 @@ export async function loadMappedModels(
 							batch: false,
 							input_tokens: 0,
 							service_tier: "standard",
-							cache_hint: fmt.requestLifetime(api) ?? "none",
+							cache_hint: requestLifetime(api) ?? "none",
 							at,
 						},
 						client: CLIENT_PATH,
-						claudeBlock: fmt.claudeBlockForRequest(api, messagesFormat.compat),
+						claudeBlock: claudeBlockForRequest(api, messagesFormat.compat),
 					})
 				: responses;
 			const serviceTiers = decisions || claudeFormat ? [] : sentTiersOf(values);
-			const priced = fmt.pricesAt(catalog, primary, api, serviceTiers, at, claudeFormat?.compat);
+			const priced = pricesAt(catalog, primary, api, serviceTiers, at, claudeFormat?.compat);
 			const promptCache = claudeFormat
 				? declaredLifetimes(catalog, primary, { api, compat: claudeFormat.compat }, at)
 				: undefined;

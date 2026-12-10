@@ -2,6 +2,7 @@
 import { getSupportedThinkingLevels } from "@earendil-works/pi-ai";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { attachConfirmedAttempt, type ConfirmedAttempt } from "../extensions/attempt-tracker.ts";
 import { ANTHROPIC_MESSAGES_API, type ClaudeMessagesMode, OPENAI_RESPONSES_API } from "../extensions/config.ts";
 import { type GatewayAccount, parseGatewayAccounts } from "../extensions/gateway.ts";
 import {
@@ -12,7 +13,6 @@ import {
 	uniqueExpectedModel,
 } from "../extensions/model-map.ts";
 import { repriceAt } from "../extensions/models-cache.ts";
-import { attachConfirmedAttempt, type ConfirmedAttempt } from "../extensions/protocol3-transport.ts";
 import type { ReadingsCatalog, Ref } from "../extensions/readings/index.ts";
 import { registerAnswerSettlement, settleConfirmedAttempt, UNKNOWN_COST } from "../extensions/settle.ts";
 import { catalogOf, exampleDataset, readingOf } from "./providers-dev-fixture.ts";

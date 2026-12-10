@@ -38,14 +38,15 @@ import {
 	SessionManager,
 } from "@earendil-works/pi-coding-agent";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import type { ConfirmedAttempt, TurnOutcomeEvent } from "../extensions/attempt-tracker.ts";
+import { ProvimuxBridgeHost } from "../extensions/bridge.ts";
 import {
 	type ConfirmedTurnOutcomeEvent,
 	type KeeperTurnOutcome,
 	PROVIMUX_BRIDGE_CHANNEL,
 	PROVIMUX_BRIDGE_VERSION,
-	ProvimuxBridgeHost,
 	type ProvimuxBridgeV3,
-} from "../extensions/bridge.ts";
+} from "../extensions/bridge-contract.ts";
 import { CONFIG_FILE_NAME, PROVIDER_ID } from "../extensions/config.ts";
 import { GatewayState } from "../extensions/gateway.ts";
 import {
@@ -55,12 +56,7 @@ import {
 	resetCompatCoordinator,
 } from "../extensions/index.ts";
 import { registerNativeApiWrap } from "../extensions/native-api-wrap.ts";
-import {
-	type ConfirmedAttempt,
-	PROVIMUX_KEEPER_PIN_HEADER,
-	type TurnOutcomeEvent,
-	wrapStreamWithProtocol3,
-} from "../extensions/protocol3-transport.ts";
+import { PROVIMUX_KEEPER_PIN_HEADER, wrapStreamWithProtocol3 } from "../extensions/protocol3-transport.ts";
 import {
 	canonicalDir,
 	createReadingsCatalog,

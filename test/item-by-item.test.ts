@@ -7,10 +7,10 @@ import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { ConfirmedAttempt } from "../extensions/attempt-tracker.ts";
 import { MODEL_FORMATS, VALUES_SOURCE } from "../extensions/config.ts";
 import { CLIENT_PATH } from "../extensions/lifetimes.ts";
 import { loadMappedModels, type PiProviderModel } from "../extensions/model-map.ts";
-import type { ConfirmedAttempt } from "../extensions/protocol3-transport.ts";
 import { type AccountForecast, combineRoute, evaluateReading, type Ref } from "../extensions/readings/index.ts";
 import { settleConfirmedAttempt } from "../extensions/settle.ts";
 import {
