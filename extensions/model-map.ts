@@ -121,6 +121,7 @@ export const UNKNOWN_VALUES: RouteEstimate = {
 	rely_on_s: null,
 	hit_rate_inside: null,
 	rely_on_checks: null,
+	rely_on_source: null,
 	effort_levels: null,
 	effort_default: null,
 	effort_updates: null,
