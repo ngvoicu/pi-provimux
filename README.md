@@ -220,6 +220,53 @@ multiplied by fallback constants.
   - **Long-wait refreshes:** built-in `model.promptCache` lifetimes are declared only when every top-priority account
     adds the same `cache.retention`, and are guarded before and after using confirmed receipts.
 
+### Automatic Provimux readings fallback
+
+When `https://providers.dev/api/v2` cannot be reached from your machine, `pi-provimux` automatically falls back to your
+Protocol-3 Provimux gateway's held copy of the v2 readings—with zero extra configuration.
+
+- **Direct-first, zero-config:** `https://providers.dev/api/v2` stays primary so non-default direct Pi providers keep
+  their coverage. There are no new `provimux.json` keys or environment variables. Once a Protocol-3 Provimux gateway has
+  answered, any round where direct access is unreachable (network, DNS, TLS, or proxy error, redirect, quick-direct
+  timeout, unexpected HTTP status other than `400`, `410`, or shard `404`, an unsolicited `304`, or invalid JSON on
+  `200`) falls back atomically as a whole round to the gateway's authenticated read-only mirror
+  (`GET <baseUrl>/v1/provimux/readings/v2/meta` and `GET <baseUrl>/v1/provimux/readings/v2/readings/:provider`),
+  preserving gateway base paths (for example `https://host/gw`). Redirects are never followed, gateway credentials are
+  sent only to the asserted gateway origin (omitted when the key is empty or whitespace, and never sent to
+  `providers.dev`), and caller aborts detach only that caller without triggering fallback.
+- **Gateway scope & Home-mode bypass:** the mirror serves the gateway's held snapshot locally with zero outbound HTTP
+  (covering the fixed default provider set; valid providers absent from the snapshot return `404 reading_not_cached` and
+  are omitted for that round without mixing direct and mirror answers inside one generation). On Provimux gateways
+  running in Home mode (`home.enabled: true`), these read-only readings routes bypass the Home-heartbeat gate so requests
+  reach `/v1` auth and answer locally (`401` when unauthenticated, `503 readings_disabled` JSON with
+  `Cache-Control: no-store` when authenticated, rather than a bare empty `503`), while
+  `POST /v1/provimux/session-route*` keeps its existing Home-heartbeat behavior.
+- **Timeouts & backoff:**
+  - **Quick direct** (when a usable Protocol-3 mirror is known): `1,500 ms` TTFB / `15,000 ms` body.
+  - **Mirror:** `3,000 ms` TTFB / `5,000 ms` total.
+  - **Patient direct** (when no usable mirror exists—unconfigured, non-Protocol-3, or suppressed mirror): `30,000 ms`
+    total.
+  - **Direct cooldown & mirror suppression:** an unreachable quick-direct failure starts a `15 min` direct cooldown. On
+    the mirror leg, `/meta` `404` suppresses that gateway target permanently for the process and clears direct cooldown
+    (the round keeps the held catalog and the next round uses the `30,000 ms` direct clock); `503 readings_disabled` or a
+    stale/conflicting generation suppresses the mirror for `15 min`; `503 readings_unavailable` and other transient
+    mirror errors suppress it for `30 s`. Changing the gateway URL or API key creates a fresh mirror record;
+    `/provimux-refresh` re-reads the gateway model list and calls `ensureProviders` with `signal` only (not `force`),
+    which still triggers a `30,000 ms` direct probe once a mirror `/meta` `404` has suppressed the mirror and cleared
+    cooldown, whereas paired `pi-cache-keeper`'s `/cache-keeper-refresh` passes `force: true` over `provimux:bridge:v3`
+    to bypass both cooldown and suppression immediately and clear the absent-shard set to re-probe.
+- **Notices & offline mode:** `pi-provimux` emits at most one discreet warning per Pi session when fallback serves a
+  round (`ctx.ui.notify(..., "warning")` in UI sessions, or stderr otherwise; queued across startup if it occurs before
+  `session_start`), and at most one stale-mirror warning per `15 min` suppression window. Offline mode (`pi --offline`
+  or `PI_OFFLINE` set to `1`, `true`, or `yes`) makes zero direct or mirror requests and uses the cached disk snapshot
+  only.
+- **`pi-cache-keeper` interaction:** a paired `pi-cache-keeper` inherits the fallback transparently over
+  `provimux:bridge:v3` and writes no standalone cache file. Standalone `pi-cache-keeper` remains direct-only (only the
+  mirrored shared `readings/` files track the optional router seam; zero keeper-owned behavior changes).
+- **Standalone proxy guidance (without Provimux):** when running without Provimux behind a restricted network,
+  configure Pi's `httpProxy` setting in `<agentDir>/settings.json` or Node/Pi proxy environment variables (`HTTP_PROXY`,
+  `HTTPS_PROXY`, and `NO_PROXY`).
+
 ## Multi-folder SDK usage
 
 Pi's `DefaultResourceLoader` (`1.8.0` through `1.9.0`) does not pass `agentDir` onto `ExtensionAPI`, so
