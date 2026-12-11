@@ -616,6 +616,60 @@ describe("ReadingsClient HTTP/ETag/skew/coalescing/disk-cache lifecycle", () => 
 		const after = await pending;
 		expect(after.latest).toBe(true);
 	});
+
+	it("keeps the newer observed snapshot across a skew retry so a failed retry still marks a committed older gen as not latest", async () => {
+		const agentDir = makeTempDir();
+		const meta1 = makeMeta("gen-1", "2026-12-05T00:00:00.000Z");
+		const meta2 = makeMeta("gen-2", "2026-12-05T06:00:00.000Z");
+		const retryOpenaiGate = deferred();
+		let metaCount = 0;
+		let openaiCount = 0;
+		let retryOpenaiPending = false;
+		const client = new ReadingsClient({
+			agentDir,
+			now: () => Date.parse("2026-12-05T12:00:00.000Z"),
+			offline: () => false,
+			fetch: (async (input: string | URL | Request) => {
+				const url = String(input);
+				if (url.endsWith("/meta")) {
+					metaCount++;
+					return metaCount === 1
+						? jsonResponse(meta2, 200, { etag: '"m2"' })
+						: jsonResponse(meta1, 200, { etag: '"m1"' });
+				}
+				if (url.endsWith("/readings/openai")) {
+					openaiCount++;
+					if (openaiCount === 1) return jsonResponse(makeEnvelope(meta1, openaiShard), 200, { etag: '"o1"' });
+					retryOpenaiPending = true;
+					await retryOpenaiGate.promise;
+					return new Response("missing", { status: 404 });
+				}
+				if (url.endsWith("/readings/anthropic")) {
+					return jsonResponse(makeEnvelope(meta1, anthropicShard), 200, { etag: '"a1"' });
+				}
+				throw new Error(`Unexpected URL ${url}`);
+			}) as typeof fetch,
+		});
+
+		const caller1 = client.ensureProviders(["openai"]);
+		await waitUntil(() => retryOpenaiPending);
+
+		// Ordinary (non-forced) coalesced caller 2 commits gen-1 while caller 1's retried openai GET is still pending.
+		const caller2 = await client.ensureProviders(["anthropic"]);
+		expect(caller2.snapshot?.dataset_version).toBe("gen-1");
+		expect(caller2.hasProvider("anthropic")).toBe(true);
+		expect(caller2.latest).toBe(true);
+
+		// Now caller 1's pending retried openai GET returns 404.
+		retryOpenaiGate.resolve();
+		const res1 = await caller1;
+		expect(res1.snapshot?.dataset_version).toBe("gen-1");
+		expect(res1.latest).toBe(false);
+
+		const subsequent = await client.ensureProviders(["anthropic"]);
+		expect(subsequent.snapshot?.dataset_version).toBe("gen-1");
+		expect(subsequent.latest).toBe(false);
+	});
 });
 
 describe("one source a round: the RoundRouter seam", () => {

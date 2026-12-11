@@ -81,6 +81,8 @@ export class RefreshFailure extends Error {
 const isOfflineEnv = () => ["1", "true", "yes"].includes(process.env.PI_OFFLINE?.trim().toLowerCase() ?? "");
 const ignore = () => {};
 const directRoute: RoundRouter = (run, ask) => run(ask.direct);
+const isNewerSnapshot = (candidate: Snapshot, current: Snapshot | null | undefined): boolean =>
+	!current || (!sameSnapshot(candidate, current) && !olderOrConflicting(candidate, current));
 
 /**
  * The readings this process holds: read once from disk, refreshed from providers.dev once they are a day old (or
@@ -250,9 +252,9 @@ export class ReadingsClient {
 		const refresh = failure instanceof RefreshFailure ? failure : new RefreshFailure("round", failure, null);
 		this.settings.onWarning?.(refresh.message);
 		const { observed } = refresh;
-		const held = this.cache?.snapshot;
-		const behind = observed && (!held || (!sameSnapshot(observed, held) && !olderOrConflicting(observed, held)));
-		if (behind) this.catalog = this.rebuild(this.cache, false);
+		if (observed && isNewerSnapshot(observed, this.cache?.snapshot)) {
+			this.catalog = this.rebuild(this.cache, false);
+		}
 		return this.catalog;
 	}
 
@@ -333,7 +335,7 @@ export class ReadingsClient {
 				const askUnconditionally = attempt > 0 || unconditional;
 				round = await raceAbort(source.fetchMeta(this.view, askUnconditionally, force), options.signal);
 				source.shareRound(round, askUnconditionally || force);
-				if (round.newGen) observed = round.snapshot;
+				if (round.newGen && isNewerSnapshot(round.snapshot, observed)) observed = round.snapshot;
 				const toFetch = this.shardsToFetch(round, requested, force);
 				const reuseEtags = attempt === 0 && !round.newGen;
 				const etagFor = (provider: string) => (reuseEtags ? (this.cache?.providers[provider]?.etag ?? null) : null);
