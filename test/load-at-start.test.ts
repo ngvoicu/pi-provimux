@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { getApiProvider } from "@earendil-works/pi-ai/compat";
 import { normalizeContext } from "@earendil-works/pi-ai/utils/transcript";
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { type ConfirmedAttempt, confirmedAttemptOf } from "../extensions/attempt-tracker.ts";
 import {
@@ -14,16 +14,19 @@ import {
 	type ProvimuxBridgeV3,
 } from "../extensions/bridge-contract.ts";
 import { CONFIG_FILE_NAME, MODEL_FORMATS, resolveEndpoints, VALUES_SOURCE } from "../extensions/config.ts";
+import { FastModeController } from "../extensions/fast.ts";
 import { type GatewayAccount, type GatewaySources, GatewayState } from "../extensions/gateway.ts";
 import providerExtension from "../extensions/index.ts";
 import type { PiProviderModel } from "../extensions/model-map.ts";
 import { loadModelsCache, saveModelsCache } from "../extensions/models-cache.ts";
+import { readAndSaveList } from "../extensions/oauth.ts";
 import { ReadingsClient, type Ref } from "../extensions/readings/index.ts";
 import { scopeKey } from "../extensions/runtime.ts";
 import { settleConfirmedAttempt } from "../extensions/settle.ts";
 import {
 	changeLines,
 	hasChanges,
+	ListReadCoordinator,
 	listChanges,
 	processStart,
 	resetStartRecords,
@@ -715,6 +718,249 @@ describe("one Pi process: the extension called again (a new session, /reload) re
 		again.ask();
 		await vi.waitFor(() => expect(again.told).toEqual(start.told));
 		expect(reads.length).toBe(sent);
+	});
+
+	describe("the readings fallback's gateway and its notices", () => {
+		const entry = "acme/acme-small" as Ref;
+		const NOTICE = "providers.dev is unreachable; using Provimux readings from http://127.0.0.1:18541/.";
+
+		/**
+		 * A Provimux gateway at any local address, holding providers.dev's readings, and providers.dev refused (or never
+		 * answering) while `blocked`. A key in `withRoutes` lists one account priced by `acme`, so its read asks readings.
+		 */
+		function serveGateway(options: {
+			blocked?: "refused" | "silent";
+			list?: "protocol3" | "plain" | "down";
+			withRoutes?: string[];
+		}) {
+			const data = exampleDataset();
+			const seen = { direct: 0, mirror: [] as string[], lists: [] as string[] };
+			const keyOf = (init?: RequestInit) =>
+				new Headers(init?.headers).get("authorization")?.replace(/^Bearer /, "") ?? "";
+			vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+				const url = String(input);
+				if (url.startsWith("https://providers.dev/")) {
+					seen.direct++;
+					if (options.blocked === "refused") throw new TypeError("fetch failed");
+					if (options.blocked === "silent") {
+						return new Promise<Response>((_resolve, reject) =>
+							init?.signal?.addEventListener("abort", () => reject(init.signal?.reason)),
+						);
+					}
+					return providersDevAnswer(data, url, undefined, 200, init)!;
+				}
+				const mirrored = url.match(/\/v1\/provimux\/readings\/v2(\/.+)$/);
+				if (mirrored) {
+					seen.mirror.push(`${keyOf(init)} ${mirrored[1]}`);
+					return providersDevAnswer(data, `https://providers.dev/api/v2${mirrored[1]}`, undefined, 200, init)!;
+				}
+				if (url.includes("client_version")) return Response.json({ models: [{ slug: "m", display_name: "m" }] });
+				seen.lists.push(`${new URL(url).origin} ${keyOf(init)}`);
+				if (options.list === "down") return new Response("down", { status: 503 });
+				const routed = (options.withRoutes ?? ["sk"]).includes(keyOf(init));
+				const accounts = routed
+					? [{ provider: "codex", kind: "oauth" as const, expected: entry, answered: [] }]
+					: [];
+				const list = provimuxList([{ id: "m", owned_by: "openai", accounts }]);
+				return Response.json(options.list === "plain" ? { object: "list", data: list.data } : list);
+			});
+			return seen;
+		}
+
+		const stateOf = () => processStart(agentDir, () => {});
+		const runtimeKeyContext = (apiKey: string, notify = vi.fn()) =>
+			({
+				hasUI: true,
+				ui: { notify },
+				model: { provider: "provimux", id: "m" },
+				modelRegistry: {
+					getProviderAuthStatus: () => ({ source: "runtime" }),
+					getAll: () => [{ provider: "provimux", id: "m" }],
+					getApiKeyAndHeaders: async () => ({ ok: true, apiKey }),
+				},
+			}) as unknown as ExtensionContext;
+
+		/** Runs `/provimux-refresh` as typed in the session `start` registered it in. */
+		const refreshCommand = (start: ReturnType<typeof piMock>) => {
+			const command = (start.pi.registerCommand as ReturnType<typeof vi.fn>).mock.calls.find(
+				([name]) => name === "provimux-refresh",
+			)?.[1] as { handler: (args: string, ctx: unknown) => Promise<void> };
+			return () => command.handler("", { hasUI: true, ui: { notify: vi.fn() } });
+		};
+
+		it("the start read points it at the gateway that answered, as an immutable copy; no Protocol 3, no mirror", async () => {
+			const gateway: Parameters<typeof serveGateway>[0] = { list: "protocol3" };
+			serveGateway(gateway);
+			const start = piMock();
+			await providerExtension(start.pi);
+			const mirror = stateOf().readingsMirror;
+			expect(mirror).toEqual({ baseUrl: `${BASE}/`, origin: BASE, apiKey: "sk" });
+			expect(Object.isFrozen(mirror)).toBe(true);
+
+			const refresh = refreshCommand(start);
+			for (const [list, expected] of [
+				["plain", null],
+				["protocol3", mirror],
+				["down", null],
+			] as const) {
+				gateway.list = list;
+				await refresh();
+				expect(stateOf().readingsMirror).toEqual(expected);
+			}
+		});
+
+		it("/provimux-refresh and /login repoint it; a superseded read writes nothing", async () => {
+			const seen = serveGateway({});
+			const start = piMock();
+			await providerExtension(start.pi);
+			const second = "http://127.0.0.1:18542";
+			writeFileSync(
+				join(agentDir, CONFIG_FILE_NAME),
+				JSON.stringify({ baseUrl: second, apiKey: "sk-2", apiKeyFor: second }),
+			);
+			await refreshCommand(start)();
+			expect(seen.lists.at(-1)).toBe(`${second} sk-2`);
+			expect(stateOf().readingsMirror).toEqual({ baseUrl: `${second}/`, origin: second, apiKey: "sk-2" });
+
+			const listReads = new ListReadCoordinator();
+			const read = (baseUrlInput: string, apiKey: string) =>
+				readAndSaveList({
+					agentDir,
+					startState: stateOf(),
+					listReads,
+					fastMode: new FastModeController(false),
+					connection: { baseUrlInput, apiKey },
+					login: true,
+				});
+			// The first read's gateway answers only after a second read has begun and finished.
+			const gate = deferred<void>();
+			const held: string[] = [];
+			const answer = vi.mocked(globalThis.fetch).getMockImplementation()!;
+			vi.mocked(globalThis.fetch).mockImplementation(async (input, init) => {
+				if (String(input) === "http://127.0.0.1:18543/v1/models") {
+					held.push(String(input));
+					await gate.promise;
+				}
+				return answer(input, init);
+			});
+			const superseded = read("http://127.0.0.1:18543", "sk-old");
+			await vi.waitFor(() => expect(held).toHaveLength(1));
+			await read("gw.local.invalid:18544/gw/v1", "sk-login");
+			const login = { baseUrl: "http://gw.local.invalid:18544/gw/", origin: "http://gw.local.invalid:18544" };
+			expect(stateOf().readingsMirror).toEqual({ ...login, apiKey: "sk-login" });
+			gate.resolve();
+			await superseded;
+			expect(seen.lists.at(-1)).toBe("http://127.0.0.1:18543 sk-old");
+			expect(stateOf().readingsMirror).toEqual({ ...login, apiKey: "sk-login" });
+		});
+
+		it("an --api-key rebind repoints it with the runtime key; the start's copy keeps its key", async () => {
+			const seen = serveGateway({ blocked: "silent", withRoutes: ["sk-runtime"] });
+			const start = piMock();
+			await providerExtension(start.pi);
+			const startMirror = stateOf().readingsMirror;
+			expect(seen.direct).toBe(0);
+
+			const begun = Date.now();
+			await start.emit("session_start", { reason: "startup" }, runtimeKeyContext("sk-runtime"));
+			// providers.dev never answers: the post-rebind round reads the gateway after 1.5 s, not 30 s.
+			expect(Date.now() - begun).toBeLessThan(4_000);
+			expect(startRecord(agentDir)?.connection?.apiKey).toBe("sk-runtime");
+			expect(startMirror).toEqual({ baseUrl: `${BASE}/`, origin: BASE, apiKey: "sk" });
+			expect(stateOf().readingsMirror).toEqual({ baseUrl: `${BASE}/`, origin: BASE, apiKey: "sk-runtime" });
+			expect(seen.mirror).toEqual(["sk-runtime /meta", "sk-runtime /readings/acme"]);
+			expect(startRecord(agentDir)?.catalog.hasProvider("acme")).toBe(true);
+			await start.emit("session_shutdown", { reason: "quit" });
+		}, 10_000);
+
+		it.each([
+			["no model registry", { hasUI: false, ui: { notify: vi.fn() } }],
+			["the runtime key is the start's", runtimeKeyContext("sk")],
+		])("a session start with %s leaves the start read's mirror", async (_name, ctx) => {
+			serveGateway({});
+			const start = piMock();
+			await providerExtension(start.pi);
+			const startMirror = stateOf().readingsMirror;
+			await start.emit("session_start", { reason: "startup" }, ctx);
+			expect(stateOf().readingsMirror).toBe(startMirror);
+			expect(startMirror?.apiKey).toBe("sk");
+		});
+
+		it("a fallback during the start is shown once, by the first session; each later session may show its own", async () => {
+			const seen = serveGateway({ blocked: "refused" });
+			const start = piMock();
+			await providerExtension(start.pi);
+			expect(seen.mirror).toEqual(["sk /meta", "sk /readings/acme"]);
+			const readingsNotices = (notify: ReturnType<typeof vi.fn>) =>
+				notify.mock.calls.filter(([message]) => String(message).includes("Provimux readings"));
+
+			const notify = vi.fn();
+			const tui = { hasUI: true, ui: { notify } };
+			await start.emit("session_start", { reason: "startup" }, tui);
+			expect(readingsNotices(notify)).toEqual([[NOTICE, "warning"]]);
+			await stateOf().readingsClient.ensureProviders(["acme"], { force: true });
+			expect(readingsNotices(notify)).toHaveLength(1);
+
+			await start.emit("session_start", { reason: "new" }, tui);
+			expect(readingsNotices(notify)).toHaveLength(1);
+			await stateOf().readingsClient.ensureProviders(["acme"], { force: true });
+			await stateOf().readingsClient.ensureProviders(["acme"], { force: true });
+			expect(readingsNotices(notify)).toEqual([
+				[NOTICE, "warning"],
+				[NOTICE, "warning"],
+			]);
+			await start.emit("session_shutdown", { reason: "quit" });
+		});
+
+		it.each([
+			["without a UI", { hasUI: false, ui: { notify: vi.fn() } }],
+			[
+				"when the UI's notify throws",
+				{
+					hasUI: true,
+					ui: {
+						notify: vi.fn(() => {
+							throw new Error("no UI");
+						}),
+					},
+				},
+			],
+		])("%s, the notice goes to the log", async (_name, ctx) => {
+			serveGateway({ blocked: "refused" });
+			const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+			const start = piMock();
+			await providerExtension(start.pi);
+			await start.emit("session_start", { reason: "startup" }, ctx);
+			expect(warn.mock.calls.filter(([text]) => String(text).includes("Provimux readings"))).toEqual([
+				[`[pi-provimux] ${NOTICE}`],
+			]);
+		});
+
+		it("PI_OFFLINE: no request on either leg, and no mirror", async () => {
+			const endpoints = resolveEndpoints(BASE);
+			saveModelsCache(
+				agentDir,
+				{
+					models: [model("saved", { route: [account(entry)] })],
+					fastModelIds: [],
+					inferenceBaseUrl: endpoints.inferenceBaseUrl,
+					modelsUrl: endpoints.modelsUrl,
+					claudeMessages: "off",
+					values: VALUES_SOURCE,
+					formats: MODEL_FORMATS,
+				},
+				Date.now(),
+				"sk",
+			);
+			process.env.PI_OFFLINE = "1";
+			const fetch = vi.spyOn(globalThis, "fetch");
+			const start = piMock();
+			await providerExtension(start.pi);
+			await start.emit("session_start", { reason: "startup" }, { hasUI: true, ui: { notify: vi.fn() } });
+			await stateOf().readingsClient.ensureProviders(["acme"], { force: true });
+			expect(stateOf().readingsMirror).toBeNull();
+			expect(fetch).not.toHaveBeenCalled();
+		});
 	});
 });
 

@@ -2,6 +2,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, st
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { createReadingsFallback, mirrorOf } from "../extensions/readings/fallback.ts";
 import {
 	createReadingsCatalog,
 	type Meta,
@@ -12,6 +13,9 @@ import {
 	parseProviderReadings,
 	READINGS_CACHE_FORMAT,
 	ReadingsClient,
+	ReadingsSource,
+	type ReadingsTransport,
+	RefreshFailure,
 	readingsCachePath,
 	writeDiskCacheAtomic,
 } from "../extensions/readings/index.ts";
@@ -49,6 +53,18 @@ function jsonResponse(body: unknown, status = 200, headers: Record<string, strin
 		status,
 		headers: { "content-type": "application/json", ...headers },
 	});
+}
+
+function deferred() {
+	let resolve!: () => void;
+	const promise = new Promise<void>((settle) => {
+		resolve = settle;
+	});
+	return { promise, resolve };
+}
+
+async function waitUntil(condition: () => boolean): Promise<void> {
+	while (!condition()) await new Promise((r) => setTimeout(r, 1));
 }
 
 const dirs: string[] = [];
@@ -599,5 +615,241 @@ describe("ReadingsClient HTTP/ETag/skew/coalescing/disk-cache lifecycle", () => 
 		ac.abort();
 		const after = await pending;
 		expect(after.latest).toBe(true);
+	});
+});
+
+describe("one source a round: the RoundRouter seam", () => {
+	const T = Date.parse("2026-12-05T12:00:00.000Z");
+	const gen1 = makeMeta("gen-1", "2026-12-05T00:00:00.000Z");
+	const gen2 = makeMeta("gen-2", "2026-12-05T06:00:00.000Z");
+	const shards: Record<string, ProviderReadings> = { openai: openaiShard, anthropic: anthropicShard };
+
+	/**
+	 * A source's transport serving `meta`'s generation, ETags named `"<tag>-<path>"`: a shard in `absent` is one it
+	 * holds none of, and `fail` may throw instead of answering. `asked` records each path and the ETag it carried.
+	 */
+	function transportOf(
+		meta: Meta,
+		options: { tag?: string; absent?: string[]; fail?: (path: string) => Promise<void> | void } = {},
+	) {
+		const asked: string[] = [];
+		const tag = options.tag ?? meta.dataset_version;
+		const transport: ReadingsTransport = async (path, etag) => {
+			asked.push(etag ? `${path} ${etag}` : path);
+			await options.fail?.(path);
+			const answerEtag = `"${tag}-${path}"`;
+			if (etag === answerEtag) return { status: 304, etag };
+			if (path === "/meta") return { status: 200, etag: answerEtag, body: meta };
+			const provider = path.slice("/readings/".length);
+			if (options.absent?.includes(provider)) return { status: "absent" };
+			return { status: 200, etag: answerEtag, body: makeEnvelope(meta, shards[provider]!) };
+		};
+		return { transport, asked };
+	}
+
+	/** Holds `meta`'s generation on disk with these shards, checked at `checkedAt`. */
+	function seed(agentDir: string, meta: Meta, checkedAt: string, providers = ["openai"]): void {
+		const snapshot = makeEnvelope(meta, openaiShard).meta;
+		const held = Object.fromEntries(
+			providers.map((p) => [p, { etag: `"held-${p}"`, body: makeEnvelope(meta, shards[p]!) }]),
+		);
+		writeDiskCacheAtomic(readingsCachePath(agentDir), {
+			format: READINGS_CACHE_FORMAT,
+			checked_at: checkedAt,
+			snapshot,
+			meta: { etag: '"held-meta"', body: meta },
+			providers: held,
+		});
+	}
+	const onDisk = (agentDir: string) => parseDiskCache(JSON.parse(readFileSync(readingsCachePath(agentDir), "utf8")));
+	const refused = () => Promise.reject(new TypeError("fetch failed"));
+
+	it("without a route every round asks baseUrl directly; a route's null keeps the held catalog with no request", async () => {
+		const asked: string[] = [];
+		const fetchGen1 = (async (input: string | URL | Request) => {
+			const url = String(input);
+			asked.push(url);
+			return url.endsWith("/meta") ? jsonResponse(gen1) : jsonResponse(makeEnvelope(gen1, openaiShard));
+		}) as typeof fetch;
+		const kept = new ReadingsClient({
+			agentDir: makeTempDir(),
+			fetch: fetchGen1,
+			now: () => T,
+			route: async () => null,
+		});
+		expect((await kept.ensureProviders(["openai"])).snapshot).toBeNull();
+		expect(asked).toEqual([]);
+
+		const routes: string[] = [];
+		const direct = new ReadingsClient({
+			agentDir: makeTempDir(),
+			fetch: fetchGen1,
+			now: () => T,
+			route: (run, ask) => {
+				routes.push(`force=${ask.force}`);
+				return run(ask.direct);
+			},
+		});
+		expect((await direct.ensureProviders(["openai"], { force: true })).snapshot?.dataset_version).toBe("gen-1");
+		expect(routes).toEqual(["force=true"]);
+		expect(asked).toEqual(["https://providers.dev/api/v2/meta", "https://providers.dev/api/v2/readings/openai"]);
+	});
+
+	it("a failed round throws RefreshFailure { cause, phase, newer }; the client warns today's texts once", async () => {
+		const failures: RefreshFailure[] = [];
+		const warnings: string[] = [];
+		let answer: (url: string) => Response = () => new Response("down", { status: 503 });
+		const agentDir = makeTempDir();
+		const client = () =>
+			new ReadingsClient({
+				agentDir,
+				fetch: (async (input: string | URL | Request) => answer(String(input))) as typeof fetch,
+				now: () => T,
+				onWarning: (message) => warnings.push(message),
+				route: async (run, ask) => {
+					try {
+						return await run(ask.direct);
+					} catch (failure) {
+						failures.push(failure as RefreshFailure);
+						throw failure;
+					}
+				},
+			});
+
+		expect((await client().ensureProviders(["openai"])).latest).toBe(true);
+		expect(failures[0]).toBeInstanceOf(RefreshFailure);
+		expect(failures[0]).toMatchObject({ phase: "round", newer: false, cause: new Error("HTTP 503") });
+		expect(warnings).toEqual(["providers.dev refresh failed: HTTP 503"]);
+
+		// A newer generation seen, its shard failed: the held catalog is no longer the latest.
+		seed(agentDir, gen1, "2026-12-03T00:00:00.000Z");
+		answer = (url) => (url.endsWith("/meta") ? jsonResponse(gen2) : new Response("down", { status: 503 }));
+		const behind = await client().ensureProviders(["openai"]);
+		expect(behind.snapshot?.dataset_version).toBe("gen-1");
+		expect(behind.latest).toBe(false);
+		expect(failures[1]).toMatchObject({ phase: "round", newer: true });
+
+		// Within the day: the missing shard's fill fails with its own text.
+		seed(agentDir, gen1, "2026-12-05T11:00:00.000Z");
+		const filled = await client().ensureProviders(["openai", "anthropic"]);
+		expect(filled.latest).toBe(true);
+		expect(failures[2]).toMatchObject({ phase: "fill", newer: false });
+		expect(warnings).toEqual([
+			"providers.dev refresh failed: HTTP 503",
+			"providers.dev refresh failed: HTTP 503",
+			"providers.dev shard fetch failed: HTTP 503",
+		]);
+	});
+
+	it("a round failed on one source commits nothing; its replay on another commits that source's round whole", async () => {
+		const agentDir = makeTempDir();
+		seed(agentDir, gen1, "2026-12-03T00:00:00.000Z", ["openai", "anthropic"]);
+		const first = transportOf(gen2, { tag: "first", fail: (path) => (path === "/meta" ? undefined : refused()) });
+		const second = transportOf(gen2, { tag: "second" });
+		const sources = [new ReadingsSource(first.transport), new ReadingsSource(second.transport)];
+		let committedBeforeReplay: string | undefined;
+		const client = new ReadingsClient({
+			agentDir,
+			now: () => T,
+			fetch: () => refused(),
+			route: async (run) => {
+				try {
+					return await run(sources[0]!);
+				} catch {
+					committedBeforeReplay = onDisk(agentDir)?.snapshot.dataset_version;
+					return run(sources[1]!);
+				}
+			},
+		});
+		const catalog = await client.ensureProviders(["openai"]);
+		expect(committedBeforeReplay).toBe("gen-1");
+		expect(catalog.snapshot?.dataset_version).toBe("gen-2");
+		expect(catalog.latest).toBe(true);
+		// Both rounds asked /meta with the held ETag; a new generation's shards go without one.
+		expect(first.asked).toEqual(['/meta "held-meta"', "/readings/anthropic", "/readings/openai"]);
+		expect(second.asked).toEqual(['/meta "held-meta"', "/readings/anthropic", "/readings/openai"]);
+		const disk = onDisk(agentDir)!;
+		expect(disk.meta.etag).toBe('"second-/meta"');
+		expect(Object.values(disk.providers).map((shard) => shard.etag)).toEqual([
+			'"second-/readings/anthropic"',
+			'"second-/readings/openai"',
+		]);
+	});
+
+	it("the commit guard refuses an older generation from an overlapping round: nothing older is written", async () => {
+		const agentDir = makeTempDir();
+		const shardGate = deferred();
+		const slow = transportOf(gen1, { fail: (path) => (path === "/meta" ? undefined : shardGate.promise) });
+		const slowSource = new ReadingsSource(slow.transport);
+		const warnings: string[] = [];
+		const client = new ReadingsClient({
+			agentDir,
+			now: () => T,
+			onWarning: (message) => warnings.push(message),
+			fetch: (async (input: string | URL | Request) =>
+				String(input).endsWith("/meta")
+					? jsonResponse(gen2)
+					: jsonResponse(makeEnvelope(gen2, openaiShard))) as typeof fetch,
+			route: (run, ask) => run(ask.force ? ask.direct : slowSource),
+		});
+		const older = client.ensureProviders(["openai"]);
+		await waitUntil(() => slow.asked.length === 2);
+		expect((await client.ensureProviders(["openai"], { force: true })).snapshot?.dataset_version).toBe("gen-2");
+		shardGate.resolve();
+		expect((await older).snapshot?.dataset_version).toBe("gen-2");
+		expect(warnings).toEqual(["providers.dev refresh failed: stale or conflicting generation"]);
+		expect(onDisk(agentDir)?.snapshot.dataset_version).toBe("gen-2");
+	});
+
+	it("an absent shard is asked, then left out on commit; a new generation drops a held shard the source lacks", async () => {
+		const cold = transportOf(gen1, { absent: ["anthropic"] });
+		const coldSource = new ReadingsSource(cold.transport);
+		const coldClient = new ReadingsClient({ agentDir: makeTempDir(), now: () => T, route: (run) => run(coldSource) });
+		const catalog = await coldClient.ensureProviders(["openai", "anthropic"]);
+		expect(cold.asked).toEqual(["/meta", "/readings/anthropic", "/readings/openai"]);
+		expect(catalog.hasProvider("openai")).toBe(true);
+		expect(catalog.hasProvider("anthropic")).toBe(false);
+
+		const agentDir = makeTempDir();
+		seed(agentDir, gen1, "2026-12-03T00:00:00.000Z", ["openai", "anthropic"]);
+		const rollover = transportOf(gen2, { absent: ["anthropic"] });
+		const rolloverSource = new ReadingsSource(rollover.transport);
+		const client = new ReadingsClient({ agentDir, now: () => T, route: (run) => run(rolloverSource) });
+		const next = await client.ensureProviders(["openai"]);
+		expect(rollover.asked).toEqual(['/meta "held-meta"', "/readings/anthropic", "/readings/openai"]);
+		expect(next.snapshot?.dataset_version).toBe("gen-2");
+		expect(next.hasProvider("anthropic")).toBe(false);
+		expect(Object.keys(onDisk(agentDir)!.providers)).toEqual(["openai"]);
+	});
+
+	it("a fill within the day moves to the gateway when providers.dev cannot be reached", async () => {
+		const agentDir = makeTempDir();
+		seed(agentDir, gen1, "2026-12-05T11:00:00.000Z");
+		const asked: string[] = [];
+		const fetchImpl = (async (input: string | URL | Request) => {
+			const url = new URL(String(input));
+			asked.push(`${url.host}${url.pathname}`);
+			if (url.host === "providers.dev") throw new TypeError("fetch failed");
+			return jsonResponse(makeEnvelope(gen1, anthropicShard), 200, { etag: '"gw-anthropic"' });
+		}) as typeof fetch;
+		const events: string[] = [];
+		const client = new ReadingsClient({
+			agentDir,
+			now: () => T,
+			fetch: fetchImpl,
+			route: createReadingsFallback({
+				mirror: () => mirrorOf("http://127.0.0.1:8317/gw", "sk"),
+				fetch: fetchImpl,
+				now: () => T,
+				onEvent: (event) => events.push(event.kind),
+			}),
+		});
+		const catalog = await client.ensureProviders(["openai", "anthropic"]);
+		expect(catalog.hasProvider("anthropic")).toBe(true);
+		expect(asked).toEqual([
+			"providers.dev/api/v2/readings/anthropic",
+			"127.0.0.1:8317/gw/v1/provimux/readings/v2/readings/anthropic",
+		]);
+		expect(events).toEqual(["committed"]);
 	});
 });
