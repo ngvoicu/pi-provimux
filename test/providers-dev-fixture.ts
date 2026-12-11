@@ -14,6 +14,7 @@ import {
 	parseProviderReadings,
 	type Reading,
 	type ReadingsCatalog,
+	type Ref,
 	type Source,
 } from "../extensions/readings/index.ts";
 
@@ -466,4 +467,53 @@ export function providersDevAnswer(
 		});
 	}
 	return respond({ error: "not_found" }, 404);
+}
+
+/** A hand-built reading for `ref`: flat per-use text rates and one short cache profile, with top-level overrides. */
+export function makeReading(ref: Ref, overrides: Partial<Reading> = {}): Reading {
+	const [provider, ...rest] = ref.split("/");
+	const model = rest.join("/");
+	return {
+		provider: provider!,
+		model,
+		name: model,
+		canonical_id: ref,
+		type: "chat",
+		release_date: "2026-01-01",
+		access: "api",
+		family: "test",
+		limits: { context: 200_000, input_window: 200_000, max_output: 16_000 },
+		limit_notes: {
+			context: { at_least: false },
+			input_window: { at_least: false },
+			max_output: { at_least: false },
+		},
+		modalities: { input: ["text"], output: ["text"] },
+		recommended_api: "responses",
+		apis: {
+			responses: { effort_levels: null, effort_default: null, effort_updates: null },
+		},
+		offers: [],
+		controls: {
+			"cache.retention": { support: "unsupported", default: [], options: null },
+			service_tier: { support: "unsupported", default: [], options: null },
+		},
+		cache: {
+			short_profile: "short",
+			long_profile: null,
+			profiles: { short: { retention_s: 300, rely_on_s: 300, through: {} } },
+			regimes: [{ when: {}, value: "short" }],
+		},
+		pricing: {
+			billing: [{ when: {}, value: "per_use" }],
+			reference: null,
+			conditions: [],
+			rates: {
+				text: [{ when: {}, value: { input: 2, output: 10, cache_read: 0.2, cache_write: { "*": 2.5 } } }],
+				other: [],
+				withheld: [],
+			},
+		},
+		...overrides,
+	} as unknown as Reading;
 }

@@ -13,8 +13,12 @@ import {
 } from "@earendil-works/pi-ai";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { describe, expect, it, vi } from "vitest";
-import type { SentAttemptHandle } from "../extensions/attempt-tracker.ts";
-import { ANTHROPIC_MESSAGES_API, OPENAI_RESPONSES_API } from "../extensions/config.ts";
+import {
+	attachConfirmedAttempt,
+	type ConfirmedAttempt,
+	type SentAttemptHandle,
+} from "../extensions/attempt-tracker.ts";
+import { ANTHROPIC_MESSAGES_API, OPENAI_RESPONSES_API, PROVIDER_ID } from "../extensions/config.ts";
 import { type GatewayAccount, parseGatewayAccounts } from "../extensions/gateway.ts";
 import {
 	answeringAccounts,
@@ -26,8 +30,8 @@ import {
 import { type CodexClientModel, loadMappedModels, toPiModel } from "../extensions/model-map.ts";
 import { registerNativeApiWrap } from "../extensions/native-api-wrap.ts";
 import { wrapStreamWithProtocol3 } from "../extensions/protocol3-transport.ts";
-import type { ReadingsCatalog, Ref } from "../extensions/readings/index.ts";
-import { attachModelBinding, type ModelBinding } from "../extensions/runtime.ts";
+import type { ReadingsCatalog, Ref, Snapshot } from "../extensions/readings/index.ts";
+import { attachModelBinding, getRuntime, type ModelBinding } from "../extensions/runtime.ts";
 import {
 	answerLifetime,
 	answerRow,
@@ -38,7 +42,7 @@ import {
 	registerWarmGuard,
 	writeReportFromAttempt,
 } from "../extensions/warm-guard.ts";
-import { catalogOf, exampleDataset, readingOf } from "./providers-dev-fixture.ts";
+import { catalogOf, exampleDataset, makeReading, readingOf } from "./providers-dev-fixture.ts";
 import { answeredAttempt, marker, servedRow, sseAnsweredFrame } from "./provimux-fixture.ts";
 
 const published = () => exampleDataset();
@@ -870,5 +874,97 @@ describe("12. virtual models (section 4.11)", () => {
 			hour: 3600,
 			five: 300,
 		});
+	});
+});
+
+describe("13. with the Keeper active, Pi's own warming of a proven run", () => {
+	const ACCT_PRIMARY = "a.aaaaaaaaaaaaaaaaaaaa";
+
+	it("setKeeperActive(true) does not block proven safe built-in warming, while unsafe runs still stop", () => {
+		const ref = "openai/gpt-5" as Ref;
+		const reading = makeReading(ref);
+		const snap: Snapshot = {
+			contract_version: 2,
+			dataset_version: "2026-12-01",
+			generated_at: "2026-12-01T00:00:00Z",
+		};
+		const catalog = {
+			snapshot: snap,
+			latest: true,
+			lookup: (r: string) => (r === ref ? reading : undefined),
+			hasProvider: (p: string) => p === "openai",
+			isListedProvider: (p: string) => p === "openai",
+		};
+		const row: GatewayAccount = {
+			provider: "openai",
+			kind: "apikey",
+			priority: 10,
+			host: null,
+			forecast: {
+				gateway_protocol: 3,
+				account: ACCT_PRIMARY,
+				model: "gpt-5",
+				answered: [ref],
+				expected: ref,
+				adds: {},
+				billing_mode: null,
+			},
+		};
+		const lifetimes = new CacheLifetimes({
+			rows: (id) => (id === "gpt-5" ? [row] : undefined),
+			catalog: () => catalog as never,
+			now: () => Date.parse("2026-12-02T00:00:00Z"),
+		});
+		const model = { provider: PROVIDER_ID, id: "gpt-5", api: "openai-responses", promptCache: { short: 300 } };
+		const handle: SentAttemptHandle = {
+			provider: PROVIDER_ID,
+			model,
+			options: { cacheRetention: "short", sessionId: "s-1" },
+			operation: "ordinary",
+			done: Promise.resolve(null),
+		};
+		lifetimes.turnStarted();
+		lifetimes.observed(handle);
+		const attempt: ConfirmedAttempt = {
+			version: 3,
+			providerId: PROVIDER_ID,
+			modelId: "gpt-5",
+			registeredApi: "openai-responses",
+			operation: "ordinary",
+			protocolNegotiated: true,
+			dispatchAt: "2026-12-02T00:00:00Z",
+			completedAt: "2026-12-02T00:00:01Z",
+			receipt: {
+				gateway_protocol: 3,
+				request_id: "r-1",
+				attempt_id: "a-1",
+				account: ACCT_PRIMARY,
+				entry: ref,
+				api: "responses",
+				billing_mode: null,
+				block_ttls: null,
+				write_tokens: null,
+			},
+			auth: { kind: "apikey", provider: "openai" },
+			sentBody: {},
+			sentServiceTier: null,
+			usage: { input: 100, output: 10, cacheRead: 0, cacheWrite: 500 },
+			stopReason: "stop",
+		};
+		const msg: Record<string, unknown> = {
+			role: "assistant",
+			provider: PROVIDER_ID,
+			model: "gpt-5",
+			stopReason: "stop",
+			usage: attempt.usage,
+			[getRuntime().sentAttemptKey]: handle,
+		};
+		attachConfirmedAttempt(msg, attempt);
+		lifetimes.settle(msg, PROVIDER_ID);
+
+		lifetimes.setKeeperActive(true);
+		expect(lifetimes.decide("gpt-5", "warm")).toBeUndefined();
+		// Unsettled / unknown model is still stopped by safety guard.
+		expect(lifetimes.decide("other-model", "warm")).toBe("stop");
 	});
 });

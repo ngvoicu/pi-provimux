@@ -1,4 +1,4 @@
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -544,5 +544,60 @@ describe("ReadingsClient HTTP/ETag/skew/coalescing/disk-cache lifecycle", () => 
 		} finally {
 			process.off("unhandledRejection", onUnhandled);
 		}
+	});
+
+	it("flushes an uncommitted disk cache within the TTL and does not flip catalog.latest to false on a caller abort", async () => {
+		const dir = makeTempDir();
+		let gen = "2026-12-01";
+		let abortNextShard = false;
+		const makeMeta = (dv: string) => ({
+			contract_version: 2,
+			dataset_version: dv,
+			generated_at: `${dv}T00:00:00Z`,
+			directory: { providers: ["openai"], pi_routes: [] },
+		});
+		const makeShard = (dv: string) => ({
+			meta: { contract_version: 2, dataset_version: dv, generated_at: `${dv}T00:00:00Z` },
+			data: { provider: "openai", listing: null, readings: [] },
+		});
+		let metaCalls = 0;
+		const client = new ReadingsClient({
+			agentDir: dir,
+			now: () => Date.parse(`${gen}T00:01:00Z`),
+			fetch: (async (input: string | URL | Request, init?: RequestInit) => {
+				const url = String(input);
+				if (url.includes("/meta")) {
+					metaCalls++;
+					return new Response(JSON.stringify(makeMeta(gen)), { status: 200, headers: { etag: `"m-${gen}"` } });
+				}
+				if (abortNextShard) {
+					return await new Promise<Response>((_res, rej) => {
+						init?.signal?.addEventListener("abort", () => rej(new Error("aborted")));
+					});
+				}
+				return new Response(JSON.stringify(makeShard(gen)), { status: 200, headers: { etag: `"s-${gen}"` } });
+			}) as typeof fetch,
+		});
+
+		// First ensure populates memory only (shouldCommit: false).
+		await client.ensureProviders(["openai"], { shouldCommit: () => false });
+		expect(existsSync(client.cachePath)).toBe(false);
+
+		// Second ensure within TTL with zero missing shards flushes disk cache without re-fetching meta.
+		const beforeMeta = metaCalls;
+		await client.ensureProviders(["openai"], { shouldCommit: () => true });
+		expect(metaCalls).toBe(beforeMeta);
+		expect(existsSync(client.cachePath)).toBe(true);
+		expect(client.getCatalog().latest).toBe(true);
+
+		// Caller-aborted force refresh on a newer generation must NOT flip catalog.latest to false.
+		gen = "2026-12-02";
+		abortNextShard = true;
+		const ac = new AbortController();
+		const pending = client.ensureProviders(["openai"], { force: true, signal: ac.signal });
+		await new Promise((r) => setTimeout(r, 15));
+		ac.abort();
+		const after = await pending;
+		expect(after.latest).toBe(true);
 	});
 });

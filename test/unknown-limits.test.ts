@@ -9,7 +9,14 @@ import { streamSimple as anthropicStreamSimple } from "@earendil-works/pi-ai/api
 import { streamSimple as responsesStreamSimple } from "@earendil-works/pi-ai/api/openai-responses";
 import { describe, expect, it } from "vitest";
 import { loadProvimuxCodexStreams, PROVIMUX_CODEX_API } from "../extensions/codex-stream.ts";
-import { ANTHROPIC_MESSAGES_API, OPENAI_RESPONSES_API, UNKNOWN_OUTPUT, UNKNOWN_WINDOW } from "../extensions/config.ts";
+import { registerUnknownWindowGuard } from "../extensions/commands.ts";
+import {
+	ANTHROPIC_MESSAGES_API,
+	OPENAI_RESPONSES_API,
+	PROVIDER_ID,
+	UNKNOWN_OUTPUT,
+	UNKNOWN_WINDOW,
+} from "../extensions/config.ts";
 import { type PiProviderModel, toPiModel, UNKNOWN_VALUES } from "../extensions/model-map.ts";
 import type { RouteEstimate } from "../extensions/readings/index.ts";
 
@@ -148,5 +155,30 @@ describe("a model of unknown limits, as registered: what Pi sends", () => {
 		const model = registered(known(null, null), ANTHROPIC_MESSAGES_API, { api: ANTHROPIC_MESSAGES_API });
 		await anthropicStreamSimple(model as Model<"anthropic-messages">, userTurn, options(sent)).result();
 		expect(sent[0]?.max_tokens).toBe(1);
+	});
+});
+
+describe("the unknown-window guard before compaction", () => {
+	it("lets a pi-virtual model compact, and cancels compaction for a physical model of unknown window", () => {
+		const handlers = new Map<string, Array<(e: unknown, ctx: unknown) => unknown>>();
+		const pi = {
+			on(ev: string, fn: (e: unknown, ctx: unknown) => unknown) {
+				handlers.set(ev, [...(handlers.get(ev) ?? []), fn]);
+			},
+		};
+		registerUnknownWindowGuard(pi as never, PROVIDER_ID);
+		const compactGuard = handlers.get("session_before_compact")![0]!;
+		expect(
+			compactGuard(
+				{ reason: "threshold" },
+				{ model: { provider: PROVIDER_ID, id: "auto", api: "pi-virtual", contextWindow: 0 } },
+			),
+		).toBeUndefined();
+		expect(
+			compactGuard(
+				{ reason: "threshold" },
+				{ model: { provider: PROVIDER_ID, id: "phys", api: "openai-responses", contextWindow: 0 } },
+			),
+		).toEqual({ cancel: true });
 	});
 });

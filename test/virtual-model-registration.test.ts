@@ -1,9 +1,18 @@
 /** Primary-group virtual-model registration, upstream Pi wire-format selection, cache repricing, and null-entry settlement. */
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { getSupportedThinkingLevels } from "@earendil-works/pi-ai";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { attachConfirmedAttempt, type ConfirmedAttempt } from "../extensions/attempt-tracker.ts";
-import { ANTHROPIC_MESSAGES_API, type ClaudeMessagesMode, OPENAI_RESPONSES_API } from "../extensions/config.ts";
+import { ProactiveCompactionController } from "../extensions/auto-compact.ts";
+import {
+	ANTHROPIC_MESSAGES_API,
+	type ClaudeMessagesMode,
+	OPENAI_RESPONSES_API,
+	PROVIDER_ID,
+} from "../extensions/config.ts";
 import { type GatewayAccount, parseGatewayAccounts } from "../extensions/gateway.ts";
 import {
 	buildClaudeFormatCatalog,
@@ -539,5 +548,69 @@ describe("settlement fails closed when a confirmed Protocol-3 failover receipt h
 		const out = handler!({ message }) as { message: { usage: { cost: typeof UNKNOWN_COST } } };
 		expect(out.message.usage.cost).toEqual(UNKNOWN_COST);
 		expect(seen).toEqual([["claude-fable-5-2", true]]);
+	});
+});
+
+describe("auto-compact under a pi-virtual model", () => {
+	const tempDirs: string[] = [];
+	function makeTempDir(prefix: string): string {
+		const dir = mkdtempSync(join(tmpdir(), prefix));
+		tempDirs.push(dir);
+		return dir;
+	}
+
+	afterEach(() => {
+		while (tempDirs.length > 0) {
+			const dir = tempDirs.pop()!;
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	it("resolves the physical model through modelRegistry.find and compacts before its next request", async () => {
+		// auto-compact resolves physical model via modelRegistry.find when ctx.model is pi-virtual.
+		const dir = makeTempDir("pipmx-virtual-compact-");
+		writeFileSync(
+			join(dir, "settings.json"),
+			JSON.stringify({ compaction: { enabled: true, reserveTokens: 20_000 } }),
+		);
+		const acHandlers = new Map<string, (e: unknown, ctx: unknown) => unknown>();
+		const controller = new ProactiveCompactionController(dir, PROVIDER_ID);
+		controller.register({
+			on: (ev: string, fn: (e: unknown, ctx: unknown) => unknown) => acHandlers.set(ev, fn),
+		} as never);
+		await acHandlers.get("session_start")!({}, { cwd: dir, isProjectTrusted: () => false });
+		const physical = {
+			provider: PROVIDER_ID,
+			id: "gpt-5-codex",
+			api: "provimux-codex-responses",
+			contextWindow: 100_000,
+		};
+		await acHandlers.get("turn_end")!(
+			{
+				message: {
+					role: "assistant",
+					provider: PROVIDER_ID,
+					model: "gpt-5-codex",
+					stopReason: "toolUse",
+					content: [{ type: "toolCall", id: "t1", name: "bash", arguments: {} }],
+				},
+			},
+			{
+				model: { provider: "router", id: "auto", api: "pi-virtual", contextWindow: 0 },
+				modelRegistry: {
+					find: (p: string, id: string) => (p === PROVIDER_ID && id === "gpt-5-codex" ? physical : undefined),
+				},
+				getContextUsage: () => ({ tokens: 85_000 }),
+			},
+		);
+		let underlyingCalled = false;
+		const wrapped = controller.wrapStreamSimple(() => {
+			underlyingCalled = true;
+			return {} as never;
+		});
+		const stream = wrapped(physical as never, { messages: [] } as never);
+		const msg = await stream.result();
+		expect(underlyingCalled).toBe(false);
+		expect(msg.stopReason).toBe("error");
 	});
 });

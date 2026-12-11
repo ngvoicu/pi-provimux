@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ConfirmedAttempt } from "../extensions/attempt-tracker.ts";
 import { ProvimuxBridgeHost } from "../extensions/bridge.ts";
 import type { ConfirmedTurnOutcomeEvent } from "../extensions/bridge-contract.ts";
+import { PROVIDER_ID } from "../extensions/config.ts";
 import { type GatewayAccount, GatewayState } from "../extensions/gateway.ts";
 import { pricesAt, resolveBillingRegion } from "../extensions/model-prices.ts";
 import {
@@ -17,7 +18,7 @@ import {
 } from "../extensions/readings/index.ts";
 import { settleConfirmedAttempt } from "../extensions/settle.ts";
 import { CacheLifetimes } from "../extensions/warm-guard.ts";
-import { catalogOf, exampleDataset, providersDevAnswer } from "./providers-dev-fixture.ts";
+import { catalogOf, exampleDataset, makeReading, providersDevAnswer } from "./providers-dev-fixture.ts";
 import { accountRow, answeredAttempt, marker } from "./provimux-fixture.ts";
 
 afterEach(() => {
@@ -448,5 +449,57 @@ describe("scoped billing region resolution", () => {
 		} finally {
 			rmSync(dir, { recursive: true, force: true });
 		}
+	});
+});
+
+describe("an entry whose price card is all null", () => {
+	it("detects an empty cache_write at cacheWrite 0 and settles the price unknown at 0", () => {
+		const ref = "meta/muse-null" as Ref;
+		const reading = makeReading(ref, {
+			pricing: {
+				billing: [{ when: {}, value: "per_use" }],
+				reference: null,
+				stamp: { source: null, date: null },
+				conditions: [],
+				rates: {
+					text: [{ when: {}, value: { input: null, output: null, cache_read: null, cache_write: {} } }],
+					other: [],
+					withheld: [],
+				},
+			},
+		} as unknown as Partial<Reading>);
+		const catalog = {
+			snapshot: { contract_version: 2, dataset_version: "2026-12-01", generated_at: "2026-12-01T00:00:00Z" },
+			latest: true,
+			lookup: (r: string) => (r === ref ? reading : undefined),
+		};
+		const settled = settleConfirmedAttempt(catalog as never, {
+			version: 3,
+			providerId: PROVIDER_ID,
+			modelId: "muse-null",
+			registeredApi: "openai-responses",
+			operation: "ordinary",
+			protocolNegotiated: true,
+			dispatchAt: "2026-12-02T00:00:00Z",
+			completedAt: "2026-12-02T00:00:01Z",
+			receipt: {
+				gateway_protocol: 3,
+				request_id: "req-1",
+				attempt_id: "att-1",
+				account: "acct-1",
+				entry: ref,
+				api: "responses",
+				billing_mode: "per_use",
+				block_ttls: null,
+				write_tokens: null,
+			},
+			auth: null,
+			sentBody: {},
+			sentServiceTier: null,
+			usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+			stopReason: "stop",
+		})!;
+		expect(settled.priceUnknown).toBe(true);
+		expect(settled.cost.total).toBe(0);
 	});
 });

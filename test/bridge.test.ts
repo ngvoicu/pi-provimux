@@ -38,7 +38,13 @@ import {
 	SessionManager,
 } from "@earendil-works/pi-coding-agent";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { ConfirmedAttempt, TurnOutcomeEvent } from "../extensions/attempt-tracker.ts";
+import {
+	AttemptTracker,
+	type ConfirmedAttempt,
+	type KeeperAttemptOutcome,
+	type SentAttemptHandle,
+	type TurnOutcomeEvent,
+} from "../extensions/attempt-tracker.ts";
 import { ProvimuxBridgeHost } from "../extensions/bridge.ts";
 import {
 	type ConfirmedTurnOutcomeEvent,
@@ -1398,6 +1404,245 @@ describe("registerNativeApiWrap sibling preservation across provider reset", () 
 			releaseA();
 			releaseB();
 			getRuntime().apiWraps.delete(api);
+		}
+	});
+});
+
+describe("keeper_paid outcomes reach the per-fetch onOutcome", () => {
+	const ACCT_FALLBACK = "a.bbbbbbbbbbbbbbbbbbbb";
+
+	function miniEvents() {
+		const map = new Map<string, Set<(raw: unknown) => void>>();
+		return {
+			on(ch: string, fn: (raw: unknown) => void) {
+				const set = map.get(ch) ?? new Set();
+				set.add(fn);
+				map.set(ch, set);
+				return () => set.delete(fn);
+			},
+			emit(ch: string, raw: unknown) {
+				for (const fn of [...(map.get(ch) ?? [])]) fn(raw);
+			},
+		};
+	}
+
+	it("routes attributed and unattributed keeper_paid outcomes strictly to per-fetch onOutcome (never 1-arg onConfirmedTurnOutcome)", async () => {
+		const dir = makeTempDir("pipmx-keeper-paid-");
+		const gateway = new GatewayState();
+		gateway.set({
+			owners: new Map(),
+			accounts: new Map(),
+			protocol: { supported: true, version: 3 },
+			keeperPinSupported: true,
+			endpoints: null,
+		} as never);
+		const readingsClient = new ReadingsClient({ agentDir: dir, offline: () => true });
+		const lifetimes = new CacheLifetimes({ rows: () => undefined, catalog: () => readingsClient.getCatalog() });
+		let settled = false;
+		const host = new ProvimuxBridgeHost({
+			pi: { events: miniEvents() } as never,
+			agentDir: dir,
+			gateway,
+			readingsClient,
+			lifetimes,
+			hasStartRecord: () => true,
+			isSessionStartSettled: () => settled,
+			getConnection: () => ({ baseUrlInput: "http://gw.invalid", apiKey: "k" }),
+			getModelById: () => undefined,
+		});
+		expect(host.bridge.getCapabilities().keeperOutcomesSupported).toBe(false);
+		settled = true;
+		expect(host.bridge.getCapabilities().keeperOutcomesSupported).toBe(true);
+
+		const bridgeEvents: ConfirmedTurnOutcomeEvent[] = [];
+		const dispatches: SentAttemptHandle[] = [];
+		host.bridge.onConfirmedTurnOutcome((e) => bridgeEvents.push(e));
+
+		const attrOutcomes: KeeperTurnOutcome[] = [];
+		const keeperFetch = (async () =>
+			new Response(
+				JSON.stringify({
+					id: "resp_1",
+					provimux_answered_attempt: {
+						gateway_protocol: 3,
+						request_id: "req-fb",
+						attempt_id: "att-1",
+						account: ACCT_FALLBACK,
+						entry: "openai/gpt-5",
+						api: "responses",
+						billing_mode: null,
+						block_ttls: null,
+						write_tokens: null,
+					},
+				}),
+				{ status: 200, headers: { "content-type": "application/json", "x-provimux-request-id": "req-fb" } },
+			)) as typeof fetch;
+		const unreg = host.bridge.registerKeeperFetch(keeperFetch, "unpinned_responses", (ev) => attrOutcomes.push(ev));
+
+		const unattrOutcomes: KeeperTurnOutcome[] = [];
+		const noReceiptFetch = (async () =>
+			new Response(JSON.stringify({ id: "resp_2" }), {
+				status: 200,
+				headers: { "content-type": "application/json", "x-provimux-request-id": "req-missing" },
+			})) as typeof fetch;
+		const unregNoRec = host.bridge.registerKeeperFetch(noReceiptFetch, "unpinned_responses", (ev) =>
+			unattrOutcomes.push(ev),
+		);
+
+		let throwCalls = 0;
+		const throwingFetch = (async () =>
+			new Response(JSON.stringify({ id: "resp_3" }), {
+				status: 200,
+				headers: { "content-type": "application/json", "x-provimux-request-id": "req-throw" },
+			})) as typeof fetch;
+		const unregThrow = host.bridge.registerKeeperFetch(throwingFetch, "unpinned_responses", () => {
+			throwCalls += 1;
+			throw new Error("boom in listener");
+		});
+
+		const wrapped = wrapStreamWithProtocol3(
+			(_model, _ctx, opts?: { fetch?: typeof fetch }) => {
+				const p = (async () => {
+					await opts?.fetch?.("http://gw.invalid/v1/responses", { method: "POST" });
+					return { stopReason: "stop", usage: { input: 100, output: 1, cacheRead: 900, cacheWrite: 0 } };
+				})();
+				return { result: () => p };
+			},
+			{
+				providerId: PROVIDER_ID,
+				isProtocol3: () => true,
+				getKeeperFetchMode: (fn) => host.getKeeperFetchMode(fn),
+				getKeeperFetchOutcome: (fn) => host.getKeeperFetchOutcome(fn),
+				onDispatch: (h) => dispatches.push(h),
+				onOutcome: (e) => host.onTurnOutcome(e),
+			},
+		);
+
+		try {
+			await wrapped(
+				{ provider: PROVIDER_ID, id: "gpt-5", api: "openai-responses" },
+				{},
+				{ fetch: keeperFetch },
+			).result();
+			expect(dispatches).toEqual([]);
+			expect(bridgeEvents).toEqual([]);
+			expect(attrOutcomes).toHaveLength(1);
+			expect(Object.isFrozen(attrOutcomes[0])).toBe(true);
+			expect(attrOutcomes[0]).toMatchObject({
+				kind: "attributed",
+				operation: "keeper_paid",
+				modelId: "gpt-5",
+				receipt: { account: ACCT_FALLBACK, entry: "openai/gpt-5", request_id: "req-fb" },
+			});
+
+			await wrapped(
+				{ provider: PROVIDER_ID, id: "gpt-5", api: "openai-responses" },
+				{},
+				{ fetch: noReceiptFetch },
+			).result();
+			expect(bridgeEvents).toEqual([]);
+			expect(unattrOutcomes).toHaveLength(1);
+			expect(Object.isFrozen(unattrOutcomes[0])).toBe(true);
+			expect(unattrOutcomes[0]).toMatchObject({
+				kind: "unattributed",
+				operation: "keeper_paid",
+				modelId: "gpt-5",
+				reason: "no_receipt",
+			});
+
+			// Throwing callback is swallowed cleanly and per-attempt formatter is strictly single-shot.
+			await wrapped(
+				{ provider: PROVIDER_ID, id: "gpt-5", api: "openai-responses" },
+				{},
+				{ fetch: throwingFetch },
+			).result();
+			expect(throwCalls).toBe(1);
+			let onceCount = 0;
+			const onceFetch = (async () => new Response("")) as typeof fetch;
+			const unregOnce = host.bridge.registerKeeperFetch(onceFetch, "unpinned_responses", () => {
+				onceCount += 1;
+			});
+			const deliverOnce = host.getKeeperFetchOutcome(onceFetch)!;
+			const syntheticUnattr: KeeperAttemptOutcome = {
+				kind: "unattributed",
+				reason: "no_receipt",
+				attempt: {
+					providerId: PROVIDER_ID,
+					modelId: "gpt-5",
+					registeredApi: "openai-responses",
+					operation: "keeper_paid",
+					dispatchAt: "2026-12-01T00:00:00.000Z",
+					completedAt: "2026-12-01T00:00:01.000Z",
+					usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0 },
+				} as never,
+			};
+			deliverOnce(syntheticUnattr);
+			deliverOnce(syntheticUnattr);
+			expect(onceCount).toBe(1);
+			unregOnce();
+
+			// All 4 unattributed reasons route exclusively to onKeeperOutcome and never to onOutcome.
+			const cases: Array<{
+				expected: "no_receipt" | "invalid_receipt" | "uncorrelated" | "protocol_unnegotiated";
+				protocolNegotiated: boolean;
+				headerId?: string;
+				receipt?: unknown;
+			}> = [
+				{ expected: "no_receipt", protocolNegotiated: true, headerId: "r-1" },
+				{
+					expected: "invalid_receipt",
+					protocolNegotiated: true,
+					headerId: "r-2",
+					receipt: { gateway_protocol: 3, bad: true },
+				},
+				{
+					expected: "uncorrelated",
+					protocolNegotiated: true,
+					headerId: "r-3",
+					receipt: {
+						gateway_protocol: 3,
+						request_id: "r-other",
+						attempt_id: "att-1",
+						account: ACCT_FALLBACK,
+						entry: "openai/gpt-5",
+						api: "responses",
+						billing_mode: null,
+						block_ttls: null,
+						write_tokens: null,
+					},
+				},
+				{ expected: "protocol_unnegotiated", protocolNegotiated: false },
+			];
+			for (const c of cases) {
+				const rawOutcomes: TurnOutcomeEvent[] = [];
+				const perKeeper: KeeperAttemptOutcome[] = [];
+				const tracker = new AttemptTracker({
+					providerId: PROVIDER_ID,
+					modelId: "gpt-5",
+					registeredApi: "openai-responses",
+					operation: "keeper_paid",
+					protocolNegotiated: c.protocolNegotiated,
+					onOutcome: (e) => rawOutcomes.push(e),
+					onKeeperOutcome: (e) => perKeeper.push(e),
+				});
+				tracker.onHttpAttemptStart(new Headers(c.headerId ? { "x-provimux-request-id": c.headerId } : {}));
+				if (c.receipt !== undefined) tracker.onProvisionalReceipt(c.receipt);
+				tracker.onNonStreamJsonBodyComplete();
+				tracker.finalize({
+					ok: true,
+					message: { stopReason: "stop", usage: { input: 10, output: 1, cacheRead: 90, cacheWrite: 0 } },
+				});
+				expect(rawOutcomes).toEqual([]);
+				expect(perKeeper).toHaveLength(1);
+				expect(perKeeper[0]).toMatchObject({ kind: "unattributed", reason: c.expected });
+			}
+			expect(bridgeEvents).toEqual([]);
+		} finally {
+			unreg();
+			unregNoRec();
+			unregThrow();
+			host.dispose();
+			expect(host.bridge.getCapabilities().keeperOutcomesSupported).toBe(false);
 		}
 	});
 });

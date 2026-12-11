@@ -19,8 +19,17 @@ import providerExtension from "../extensions/index.ts";
 import type { PiProviderModel } from "../extensions/model-map.ts";
 import { loadModelsCache, saveModelsCache } from "../extensions/models-cache.ts";
 import { ReadingsClient, type Ref } from "../extensions/readings/index.ts";
+import { scopeKey } from "../extensions/runtime.ts";
 import { settleConfirmedAttempt } from "../extensions/settle.ts";
-import { changeLines, hasChanges, listChanges, startRecord } from "../extensions/start.ts";
+import {
+	changeLines,
+	hasChanges,
+	listChanges,
+	processStart,
+	resetStartRecords,
+	setStartRecord,
+	startRecord,
+} from "../extensions/start.ts";
 import { exampleDataset, providersDevAnswer, withEntry, withServiceTiers } from "./providers-dev-fixture.ts";
 import { answeredAttempt, hasProtocol3Header, marker, provimuxList, sseAnsweredFrame } from "./provimux-fixture.ts";
 
@@ -706,5 +715,50 @@ describe("one Pi process: the extension called again (a new session, /reload) re
 		again.ask();
 		await vi.waitFor(() => expect(again.told).toEqual(start.told));
 		expect(reads.length).toBe(sent);
+	});
+});
+
+describe("start records, one per (agentDir, instanceScope)", () => {
+	const tempDirs: string[] = [];
+	function makeTempDir(prefix: string): string {
+		const dir = mkdtempSync(join(tmpdir(), prefix));
+		tempDirs.push(dir);
+		return dir;
+	}
+
+	afterEach(() => {
+		resetStartRecords();
+		while (tempDirs.length > 0) {
+			const dir = tempDirs.pop()!;
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	it("partitions processStart/startRecord by (agentDir, instanceScope)", () => {
+		const dir = makeTempDir("pipmx-start-scope-");
+		expect(scopeKey(dir, "a")).not.toBe(scopeKey(dir, "b"));
+		expect(scopeKey(dir, "a")).not.toBe(scopeKey(dir));
+
+		const sA = processStart(dir, () => {}, { offline: true, instanceScope: "a" });
+		const sB = processStart(dir, () => {}, { offline: true, instanceScope: "b" });
+		const sDefault = processStart(dir, () => {}, { offline: true });
+		expect(sA).not.toBe(sB);
+		expect(sA).not.toBe(sDefault);
+
+		setStartRecord(sA, {
+			modelsById: new Map(),
+			connection: { baseUrlInput: "http://a.invalid", apiKey: "key-a" },
+			catalog: sA.readingsClient.getCatalog(),
+			readingsClient: sA.readingsClient,
+		});
+		setStartRecord(sB, {
+			modelsById: new Map(),
+			connection: { baseUrlInput: "http://b.invalid", apiKey: "key-b" },
+			catalog: sB.readingsClient.getCatalog(),
+			readingsClient: sB.readingsClient,
+		});
+		expect(startRecord(dir, "a")?.connection?.apiKey).toBe("key-a");
+		expect(startRecord(dir, "b")?.connection?.apiKey).toBe("key-b");
+		expect(startRecord(dir)).toBeUndefined();
 	});
 });

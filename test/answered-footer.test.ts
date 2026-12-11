@@ -6,9 +6,19 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { answeredStatus, isAnswer } from "../extensions/answered-footer.ts";
-import { type CodexWsAttemptHooks, confirmedAttemptOf } from "../extensions/attempt-tracker.ts";
-import { resolveAnsweredDefault } from "../extensions/config.ts";
+import {
+	ANSWERED_STATUS_KEY,
+	answeredStatus,
+	isAnswer,
+	registerAnsweredFooter,
+} from "../extensions/answered-footer.ts";
+import {
+	attachConfirmedAttempt,
+	type CodexWsAttemptHooks,
+	type ConfirmedAttempt,
+	confirmedAttemptOf,
+} from "../extensions/attempt-tracker.ts";
+import { PROVIDER_ID, resolveAnsweredDefault } from "../extensions/config.ts";
 import { answerLabel, sourceLabel } from "../extensions/gateway.ts";
 import { wrapStreamWithProtocol3 } from "../extensions/protocol3-transport.ts";
 
@@ -246,5 +256,65 @@ describe("answered setting", () => {
 		expect(resolveAnsweredDefault(agentDir)).toBe(true);
 		writeFileSync(join(agentDir, "provimux.json"), '{"answered":"no"}\n', "utf8");
 		expect(() => resolveAnsweredDefault(agentDir)).toThrow(/"answered" must be a boolean/);
+	});
+});
+
+describe("the answered footer under a pi-virtual model", () => {
+	it("shows the own answer, clears on a foreign model or answer, and restores from the branch on model_select", () => {
+		// answered-footer shows answered: on pi-virtual when assistant message is own, and clears/restores on model_select.
+		const afHandlers = new Map<string, (e: unknown, ctx: unknown) => unknown>();
+		registerAnsweredFooter(
+			{ on: (ev: string, fn: (e: unknown, ctx: unknown) => unknown) => afHandlers.set(ev, fn) } as never,
+			PROVIDER_ID,
+			() => true,
+		);
+		const statuses: Array<string | undefined> = [];
+		const branch: Array<{ type: string; message: Record<string, unknown> }> = [];
+		const virtualModel = { provider: "router", id: "auto", api: "pi-virtual" };
+		const foreignModel = { provider: "other", id: "m", api: "anthropic-messages" };
+		const ctx = {
+			hasUI: true,
+			model: virtualModel,
+			ui: {
+				setStatus: (k: string, v: string | undefined) => {
+					if (k === ANSWERED_STATUS_KEY) statuses.push(v);
+				},
+				theme: { fg: (_c: string, s: string) => s },
+			},
+			sessionManager: { getBranch: () => branch },
+		};
+		const ownMsg: Record<string, unknown> = {
+			role: "assistant",
+			provider: PROVIDER_ID,
+			stopReason: "stop",
+			timestamp: 1234,
+			content: [{ type: "text", text: "hi" }],
+		};
+		attachConfirmedAttempt(ownMsg, {
+			auth: { kind: "oauth", provider: "anthropic" },
+		} as ConfirmedAttempt);
+		branch.push({ type: "message", message: ownMsg });
+		afHandlers.get("message_end")!({ message: ownMsg }, ctx);
+		expect(statuses.at(-1)).toBe("answered: anthropic sub");
+
+		// Switch to non-virtual foreign model clears footer; switching back to pi-virtual restores from latest branch answer.
+		ctx.model = foreignModel;
+		afHandlers.get("model_select")!({ model: foreignModel }, ctx);
+		expect(statuses.at(-1)).toBeUndefined();
+		ctx.model = virtualModel;
+		afHandlers.get("model_select")!({ model: virtualModel }, ctx);
+		expect(statuses.at(-1)).toBe("answered: anthropic sub");
+
+		// Foreign answer under virtual model clears footer.
+		const otherMsg = {
+			role: "assistant",
+			provider: "openai",
+			stopReason: "stop",
+			timestamp: 2345,
+			content: [{ type: "text", text: "yo" }],
+		};
+		branch.push({ type: "message", message: otherMsg });
+		afHandlers.get("message_end")!({ message: otherMsg }, ctx);
+		expect(statuses.at(-1)).toBeUndefined();
 	});
 });
