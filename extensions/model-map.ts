@@ -2,6 +2,7 @@
 import * as cfg from "./config.ts";
 import type { FastPreference, FastServiceTier } from "./fast.ts";
 import {
+	accountEntries,
 	fetchGatewaySources,
 	type GatewayAccount,
 	type GatewayProtocolStatus,
@@ -132,7 +133,32 @@ export const UNKNOWN_VALUES: RouteEstimate = {
 export const sentTiersOf = (values: Pick<RouteEstimate, "service_tiers">): FastServiceTier[] =>
 	(["priority", "ultrafast"] as const).filter((tier) => values.service_tiers?.includes(tier));
 
-/** Map a gateway model descriptor + combined v2 `RouteEstimate` to a Pi registered model. */
+/**
+ * The providers.dev `reading.name` every entry of the primary (highest-priority) accounts agrees on,
+ * compared case-insensitively. Undefined when an account names no entry, an entry is not held or
+ * unnamed, or the entries name different models; lower-priority fallbacks never count.
+ */
+export function resolvedModelName(catalog: ReadingsCatalog, accounts: readonly GatewayAccount[]): string | undefined {
+	const primary = forecastAccounts(accounts);
+	if (primary.length === 0) return undefined;
+	let agreed: string | undefined;
+	for (const account of primary) {
+		const refs = accountEntries(account);
+		if (refs.length === 0) return undefined;
+		for (const ref of refs) {
+			const name = catalog.lookup(ref)?.name.trim();
+			if (!name) return undefined;
+			if (agreed === undefined) agreed = name;
+			else if (agreed.toLowerCase() !== name.toLowerCase()) return undefined;
+		}
+	}
+	return agreed;
+}
+
+/**
+ * Map a gateway model descriptor + combined v2 `RouteEstimate` to a Pi registered model.
+ * `resolvedName` (the agreed providers.dev name) replaces the gateway's name, except on decisions models.
+ */
 export function toPiModel(
 	model: fmt.CodexClientModel,
 	values: RouteEstimate = UNKNOWN_VALUES,
@@ -140,10 +166,12 @@ export function toPiModel(
 	claudeFormat?: fmt.ClaudeFormatEntry,
 	source?: string,
 	promptCache?: DeclaredLifetimes,
+	resolvedName?: string,
 ): PiProviderModel | null {
 	const id = codexModelId(model);
 	if (!id) return null;
-	const baseName = (model.display_name ?? model.name ?? id).trim() || id;
+	const official = model.supports_decisions === true ? undefined : resolvedName?.trim();
+	const baseName = (official || model.display_name || model.name || id).trim() || id;
 	const name = source ? `${baseName} · ${source}` : baseName;
 	if (model.supports_decisions === true) {
 		const gatewayWindow = [model.context_window, model.max_context_window].find(
@@ -295,7 +323,15 @@ export async function loadMappedModels(
 			const promptCache = claudeFormat
 				? declaredLifetimes(catalog, primary, { api, compat: claudeFormat.compat }, at)
 				: undefined;
-			const mapped = toPiModel(model, values, priced.standardCost, claudeFormat, sourceLabel(accounts), promptCache);
+			const mapped = toPiModel(
+				model,
+				values,
+				priced.standardCost,
+				claudeFormat,
+				sourceLabel(accounts),
+				promptCache,
+				resolvedModelName(catalog, primary),
+			);
 			if (!mapped) return null;
 			if (mapped.reasoning && (values.effort_updates === null || values.effort_default === null)) {
 				effortGaps.push({

@@ -114,7 +114,9 @@ Notes:
 
 - **Model name suffix (in `/model`):** appends serving accounts ordered by priority, e.g.
   `Claude Opus 5.5 · Anthropic api, fallback OpenRouter api` (`api` = API key, `sub` = subscription login; searchable via
-  `--model` patterns).
+  `--model` patterns). The name before `·` is the `providers.dev` name every highest-priority account's entry agrees on,
+  so a virtual model keeps its id but shows what it routes to (`sol` → `GPT-6.2 Sol · OpenAI sub`); when those entries
+  are unknown or name different models (and on decisions models), it is the server's own name.
 - **Answered route:** `answered: OpenRouter api` (or `answered: unknown` when a Provimux server leaves a turn unnamed)
   after each completed non-empty turn on a Provimux model. Disable with `"answered": false`.
 - **Speed & pricing badges:** `fast`, `Ultra Fast`, and `price unknown` (warning color) beside the model name when a
