@@ -1,8 +1,8 @@
 /**
  * pi-cache-keeper ships the same `readings/` files byte for byte; only `identity.ts` (the cache file name and its
- * temp-file prefix) is each package's own. Both packages keep this list of SHA-256 sums next to their tests, so a
- * change to a shared file here fails until the list is updated, and the same list in the other package tells it to
- * take the change. No sibling checkout is needed.
+ * temp-file prefix) is each package's own, and `fallback.ts` (the Provimux readings mirror) is this package's alone.
+ * Both packages keep this list of SHA-256 sums next to their tests, so a change to a shared file here fails until the
+ * list is updated, and the same list in the other package tells it to take the change. No sibling checkout is needed.
  */
 import { createHash } from "node:crypto";
 import { readdirSync, readFileSync } from "node:fs";
@@ -13,7 +13,7 @@ import { describe, expect, it } from "vitest";
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
 const READINGS_DIR = join(ROOT, "extensions", "readings");
 const MANIFEST_PATH = join(ROOT, "test", "readings-shared.sha256");
-const PACKAGE_OWN = new Set(["identity.ts"]);
+const PACKAGE_OWN = new Set(["identity.ts", "fallback.ts"]);
 const MANIFEST_LINE = /^([0-9a-f]{64}) {2}([A-Za-z0-9._-]+\.ts)$/;
 
 const sha256Of = (file: string) =>
@@ -40,7 +40,7 @@ describe("readings/ files shared with pi-cache-keeper", () => {
 		expect(files).toEqual([...new Set(files)].sort());
 	});
 
-	it("names every readings/*.ts file but identity.ts, and no other", () => {
+	it("names every readings/*.ts file but identity.ts and fallback.ts, and no other", () => {
 		const listed = manifestLines().map((line) => MANIFEST_LINE.exec(line)?.[2]);
 		expect(listed).toEqual(sharedFiles());
 	});
