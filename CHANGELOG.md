@@ -4,6 +4,15 @@ To update an installed pi-provimux to any version below: `pi update --extension 
 `pi update --extension git:github.com/ngvoicu/pi-provimux` for a Git install), then restart each Pi that is open (quit
 it and start it again; `/reload` is not enough). A bare `pi update` updates Pi itself, not this extension.
 
+## 105.1.6
+
+Maintenance release registering gateway models under their agreed `providers.dev` display names and mirroring shared `readings/` profile-evidence support. Backward-compatible with Provimux `>= 8.1.15-pmx.2` and `pi-cache-keeper >= 0.13.0`.
+
+- **Official `providers.dev` model names for virtual and regular models (`resolvedModelName`):** registers each gateway model under the agreed `providers.dev` `reading.name` when every entry of its highest-priority accounts agrees on one model name (keeping the gateway model `id` and serving-account suffix, e.g. `sol` → `GPT-6.2 Sol · OpenAI sub`). On Pi versions that emit a `<model>` system-prompt section, virtual aliases now identify themselves by the actual underlying model rather than only the short alias; mixed-model primary routes, unmapped/unknown entries, and decisions models keep the server's name. Lower-priority fallbacks never alter the primary name.
+- **Mirrored shared `readings/` evidence support (`31fc701`):** mirrors the shared `readings/profile-evidence.ts` and tolerant `hit_rate_inside` / `rely_on_checks` readers byte-for-byte with `pi-cache-keeper` (keeping `reading-schema.ts` and `examples.json` untouched).
+
+**Update** with `pi update --extension npm:pi-provimux`, then restart Pi.
+
 ## 105.1.5
 
 Release adding zero-config automatic Provimux v2 readings fallback (requires Provimux `>= 8.1.20-pmx.2` for the mirror endpoint; stays backward-compatible with older Provimux gateways `>= 8.1.15-pmx.2`, plain CLIProxyAPI, and `pi-cache-keeper >= 0.13.0`), aligning dev dependencies on Pi `1.9.0`, and reorganizing fork modules into focused single-responsibility files.

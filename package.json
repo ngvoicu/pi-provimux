@@ -1,6 +1,6 @@
 {
 	"name": "pi-provimux",
-	"version": "105.1.5",
+	"version": "105.1.6",
 	"description": "Use your AI API keys in Pi through Provimux or CLIProxyAPI. With Provimux, see which service answered and share published prices and cache lifetimes with pi-cache-keeper when available.",
 	"type": "module",
 	"keywords": [
