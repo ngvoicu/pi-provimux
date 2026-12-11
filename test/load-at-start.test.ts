@@ -787,6 +787,9 @@ describe("one Pi process: the extension called again (a new session, /reload) re
 			)?.[1] as { handler: (args: string, ctx: unknown) => Promise<void> };
 			return () => command.handler("", { hasUI: true, ui: { notify: vi.fn() } });
 		};
+		const readingsNotices = (notify: ReturnType<typeof vi.fn>) =>
+			notify.mock.calls.filter(([message]) => String(message).includes("Provimux readings"));
+		const forcedRound = () => stateOf().readingsClient.ensureProviders(["acme"], { force: true });
 
 		it("the start read points it at the gateway that answered, as an immutable copy; no Protocol 3, no mirror", async () => {
 			const gateway: Parameters<typeof serveGateway>[0] = { list: "protocol3" };
@@ -891,25 +894,76 @@ describe("one Pi process: the extension called again (a new session, /reload) re
 			const start = piMock();
 			await providerExtension(start.pi);
 			expect(seen.mirror).toEqual(["sk /meta", "sk /readings/acme"]);
-			const readingsNotices = (notify: ReturnType<typeof vi.fn>) =>
-				notify.mock.calls.filter(([message]) => String(message).includes("Provimux readings"));
 
 			const notify = vi.fn();
 			const tui = { hasUI: true, ui: { notify } };
 			await start.emit("session_start", { reason: "startup" }, tui);
 			expect(readingsNotices(notify)).toEqual([[NOTICE, "warning"]]);
-			await stateOf().readingsClient.ensureProviders(["acme"], { force: true });
+			await forcedRound();
 			expect(readingsNotices(notify)).toHaveLength(1);
 
+			// The next session takes the place of this extension's last one.
 			await start.emit("session_start", { reason: "new" }, tui);
+			expect(stateOf().readingsNotices.bindings.size).toBe(1);
 			expect(readingsNotices(notify)).toHaveLength(1);
-			await stateOf().readingsClient.ensureProviders(["acme"], { force: true });
-			await stateOf().readingsClient.ensureProviders(["acme"], { force: true });
+			await forcedRound();
+			await forcedRound();
 			expect(readingsNotices(notify)).toEqual([
 				[NOTICE, "warning"],
 				[NOTICE, "warning"],
 			]);
 			await start.emit("session_shutdown", { reason: "quit" });
+		});
+
+		it("two sessions on one start: each shows its own notice, and one ending leaves the other's", async () => {
+			serveGateway({ blocked: "refused" });
+			const [a, b, c] = [piMock(), piMock(), piMock()];
+			const [notifyA, notifyB, notifyC] = [vi.fn(), vi.fn(), vi.fn()];
+			const shown = () => [notifyA, notifyB, notifyC].map((notify) => readingsNotices(notify).length);
+			await providerExtension(a.pi);
+			await providerExtension(b.pi);
+			await a.emit("session_start", { reason: "startup" }, { hasUI: true, ui: { notify: notifyA } });
+			await b.emit("session_start", { reason: "startup" }, { hasUI: true, ui: { notify: notifyB } });
+			// The start's fallback is shown once, by the first session.
+			expect(shown()).toEqual([1, 0, 0]);
+
+			await a.emit("session_shutdown", { reason: "new" });
+			await forcedRound();
+			expect(shown()).toEqual([1, 1, 0]);
+			expect(readingsNotices(notifyB)).toEqual([[NOTICE, "warning"]]);
+			expect(stateOf().readingsNotices.bindings.size).toBe(1);
+
+			// A third joins: only the session that has not shown its notice shows one.
+			await providerExtension(c.pi);
+			await c.emit("session_start", { reason: "startup" }, { hasUI: true, ui: { notify: notifyC } });
+			await forcedRound();
+			expect(shown()).toEqual([1, 1, 1]);
+
+			// Ending twice, or after the others, unbinds only its own.
+			await a.emit("session_shutdown", { reason: "new" });
+			expect(stateOf().readingsNotices.bindings.size).toBe(2);
+			await b.emit("session_shutdown", { reason: "new" });
+			await c.emit("session_shutdown", { reason: "quit" });
+			expect(stateOf().readingsNotices.bindings.size).toBe(0);
+		});
+
+		it("a reload: a fallback between two sessions waits for the next one, which shows it once", async () => {
+			serveGateway({ blocked: "refused" });
+			const [before, after] = [piMock(), piMock()];
+			const [notifyBefore, notifyAfter] = [vi.fn(), vi.fn()];
+			await providerExtension(before.pi);
+			await before.emit("session_start", { reason: "startup" }, { hasUI: true, ui: { notify: notifyBefore } });
+			await before.emit("session_shutdown", { reason: "reload" });
+			expect(stateOf().readingsNotices.bindings.size).toBe(0);
+			await forcedRound();
+			await forcedRound();
+
+			await providerExtension(after.pi);
+			await after.emit("session_start", { reason: "reload" }, { hasUI: true, ui: { notify: notifyAfter } });
+			await forcedRound();
+			expect(readingsNotices(notifyBefore)).toHaveLength(1);
+			expect(readingsNotices(notifyAfter)).toEqual([[NOTICE, "warning"]]);
+			await after.emit("session_shutdown", { reason: "quit" });
 		});
 
 		it.each([

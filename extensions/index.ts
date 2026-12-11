@@ -148,6 +148,7 @@ export function createProvimuxExtension(options?: ProvimuxExtensionOptions): Ext
 		let activeContext: ExtensionContext | undefined;
 		let staleIds: string[] = [];
 		let notifiedStale: string | undefined;
+		let unbindReadings: (() => void) | undefined;
 		let lastSettled = startState.requestKeySettled;
 		let lastCatalog = currentCatalog();
 
@@ -255,7 +256,8 @@ export function createProvimuxExtension(options?: ProvimuxExtensionOptions): Ext
 				startState.renameNoticePending = false;
 			}
 			await start.settleSessionStartKey(startState, ctx, offline);
-			start.bindReadingsNotices(startState, (message) => notifyReadings(ctx, message));
+			unbindReadings?.();
+			unbindReadings = start.bindReadingsNotices(startState, (message) => notifyReadings(ctx, message));
 			activeContext = ctx;
 			const res = cmd.notifyStaleModelIfNeeded(ctx, agentDir, staleIds, notifiedStale);
 			notifiedStale = res.notified;
@@ -263,7 +265,8 @@ export function createProvimuxExtension(options?: ProvimuxExtensionOptions): Ext
 			sayLate(ctx);
 		});
 		pi.on("session_shutdown", (event) => {
-			start.unbindReadingsNotices(startState);
+			unbindReadings?.();
+			unbindReadings = undefined;
 			activeContext = undefined;
 			notifiedStale = undefined;
 			listReads.stop();

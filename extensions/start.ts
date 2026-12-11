@@ -92,15 +92,17 @@ export interface ProcessStart {
 	saves: number;
 }
 
-/**
- * The readings fallback's notices: one kept for the first session while none can show it, where the current session
- * shows them, and whether it has shown its one "using Provimux readings" notice.
- */
+/** Where one session shows readings notices, and whether it has shown its one "using Provimux readings" notice. */
+export interface ReadingsNoticeBinding {
+	readonly sink: (message: string) => void;
+	committedNotified: boolean;
+}
+
+/** The readings fallback's notices: the sessions showing them, and those kept for the next while there is none. */
 export interface ReadingsNotices {
 	committed?: string;
 	stale?: string;
-	committedNotified: boolean;
-	sink?: (message: string) => void;
+	readonly bindings: Set<ReadingsNoticeBinding>;
 }
 
 export interface CatalogRead {
@@ -113,41 +115,41 @@ export interface CatalogRead {
 const starts = (): Map<string, ProcessStart> => getRuntime().starts;
 const fetchLate: typeof fetch = (input, init) => globalThis.fetch(input, init);
 
-/** Shows a readings fallback event in the current session, or keeps it for the next: one "using" notice a session. */
+/** Shows a readings fallback event in every session, or keeps it for the next: one "using" notice a session. */
 function noticeReadings(state: ProcessStart, event: ReadingsEvent): void {
 	const notices = state.readingsNotices;
-	if (event.kind === "stale_suppressed") {
-		const message = `Provimux readings at ${event.baseUrl} are older than the local cache; keeping local readings for 15 min.`;
-		if (notices.sink) notices.sink(message);
+	const committed = event.kind === "committed";
+	const message = committed
+		? `providers.dev is unreachable; using Provimux readings from ${event.baseUrl}.`
+		: `Provimux readings at ${event.baseUrl} are older than the local cache; keeping local readings for 15 min.`;
+	if (notices.bindings.size === 0) {
+		if (committed) notices.committed ??= message;
 		else notices.stale = message;
 		return;
 	}
-	if (notices.committedNotified || notices.committed) return;
-	const message = `providers.dev is unreachable; using Provimux readings from ${event.baseUrl}.`;
-	if (!notices.sink) {
-		notices.committed = message;
-		return;
+	for (const binding of notices.bindings) {
+		if (committed && binding.committedNotified) continue;
+		if (committed) binding.committedNotified = true;
+		binding.sink(message);
 	}
-	notices.committedNotified = true;
-	notices.sink(message);
 }
 
-/** A session starts showing readings notices: it may show its own "using" notice, and those kept for it now. */
-export function bindReadingsNotices(state: ProcessStart, sink: (message: string) => void): void {
+/**
+ * A session starts showing readings notices: it may show its own "using" notice, and those kept for it now. The
+ * callback it gets back ends that, for this session alone.
+ */
+export function bindReadingsNotices(state: ProcessStart, sink: (message: string) => void): () => void {
 	const notices = state.readingsNotices;
-	notices.sink = sink;
-	notices.committedNotified = notices.committed !== undefined;
+	const binding: ReadingsNoticeBinding = { sink, committedNotified: notices.committed !== undefined };
+	notices.bindings.add(binding);
 	for (const message of [notices.committed, notices.stale]) {
 		if (message) sink(message);
 	}
 	notices.committed = undefined;
 	notices.stale = undefined;
-}
-
-/** The session has ended: notices are kept for the next one. */
-export function unbindReadingsNotices(state: ProcessStart): void {
-	state.readingsNotices.sink = undefined;
-	state.readingsNotices.committedNotified = false;
+	return () => {
+		notices.bindings.delete(binding);
+	};
 }
 
 /** Points the readings fallback at the gateway that answered `sources`, or at none when it does not speak Protocol 3. */
@@ -173,7 +175,7 @@ function newProcessStart(agentDir: string, offline: boolean, instanceScope: stri
 			}),
 		}),
 		readingsMirror: null,
-		readingsNotices: { committedNotified: false },
+		readingsNotices: { bindings: new Set() },
 		requestKeySettled: false,
 		listeners: new Set(),
 		saves: 0,
