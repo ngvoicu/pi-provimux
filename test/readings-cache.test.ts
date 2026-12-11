@@ -796,9 +796,103 @@ describe("one source a round: the RoundRouter seam", () => {
 		await waitUntil(() => slow.asked.length === 2);
 		expect((await client.ensureProviders(["openai"], { force: true })).snapshot?.dataset_version).toBe("gen-2");
 		shardGate.resolve();
-		expect((await older).snapshot?.dataset_version).toBe("gen-2");
+		const kept = await older;
+		expect(kept.snapshot?.dataset_version).toBe("gen-2");
+		expect(kept.latest).toBe(true);
 		expect(warnings).toEqual(["providers.dev refresh failed: stale or conflicting generation"]);
 		expect(onDisk(agentDir)?.snapshot.dataset_version).toBe("gen-2");
+	});
+
+	it("a failed round marks the held catalog as behind only when it saw a generation newer than the one held by then", async () => {
+		const agentDir = makeTempDir();
+		seed(agentDir, gen1, "2026-12-03T00:00:00.000Z");
+		const shardGate = deferred();
+		const shardsFail = (failed: () => Promise<void>) => (path: string) => (path === "/meta" ? undefined : failed());
+		const slow = transportOf(gen2, { fail: shardsFail(() => shardGate.promise.then(refused)) });
+		let source = new ReadingsSource(slow.transport);
+		const client = new ReadingsClient({ agentDir, now: () => T, route: (run) => run(source) });
+
+		// A round sees gen-2 and waits on its shard; another commits gen-2 before that shard fails.
+		const failed = client.ensureProviders(["openai"]);
+		await waitUntil(() => slow.asked.length === 2);
+		source = new ReadingsSource(transportOf(gen2).transport);
+		expect((await client.ensureProviders(["openai"], { force: true })).snapshot?.dataset_version).toBe("gen-2");
+		shardGate.resolve();
+		const kept = await failed;
+		expect(kept.snapshot?.dataset_version).toBe("gen-2");
+		expect(kept.latest).toBe(true);
+
+		// A round that sees gen-3 and fails leaves gen-2 held, no longer the latest.
+		const gen3 = makeMeta("gen-3", "2026-12-05T09:00:00.000Z");
+		source = new ReadingsSource(transportOf(gen3, { fail: shardsFail(refused) }).transport);
+		const behind = await client.ensureProviders(["openai"], { force: true });
+		expect(behind.snapshot?.dataset_version).toBe("gen-2");
+		expect(behind.latest).toBe(false);
+	});
+
+	it("an aborted caller starts no request: none at the door, none when a router replays its round", async () => {
+		const idle = transportOf(gen1);
+		const idleSource = new ReadingsSource(idle.transport);
+		let routed = 0;
+		const cold = new ReadingsClient({
+			agentDir: makeTempDir(),
+			now: () => T,
+			route: (run) => {
+				routed++;
+				return run(idleSource);
+			},
+		});
+		expect((await cold.ensureProviders(["openai"], { signal: AbortSignal.abort() })).snapshot).toBeNull();
+		expect([routed, idle.asked]).toEqual([0, []]);
+
+		// A router that replays a failed round without looking at the signal: a whole round, then a fill within the day.
+		for (const checkedAt of ["2026-12-03T00:00:00.000Z", "2026-12-05T11:00:00.000Z"]) {
+			const agentDir = makeTempDir();
+			seed(agentDir, gen1, checkedAt);
+			const caller = new AbortController();
+			const first = transportOf(gen1, {
+				fail: () => {
+					caller.abort();
+					return refused();
+				},
+			});
+			const second = transportOf(gen1);
+			const sources = [new ReadingsSource(first.transport), new ReadingsSource(second.transport)];
+			const client = new ReadingsClient({
+				agentDir,
+				now: () => T,
+				route: (run) => run(sources[0]!).catch(() => run(sources[1]!)),
+			});
+			const catalog = await client.ensureProviders(["openai", "anthropic"], { signal: caller.signal });
+			expect(first.asked).toHaveLength(1);
+			expect(second.asked).toEqual([]);
+			expect(catalog.hasProvider("anthropic")).toBe(false);
+		}
+	});
+
+	it("a fill whose source holds none of the missing shards commits nothing, and tells the router so", async () => {
+		const agentDir = makeTempDir();
+		seed(agentDir, gen1, "2026-12-05T11:00:00.000Z");
+		const lacking = transportOf(gen1, { absent: ["anthropic"] });
+		const source = new ReadingsSource(lacking.transport);
+		const supplied: boolean[] = [];
+		const client = new ReadingsClient({
+			agentDir,
+			now: () => T,
+			route: async (run) => {
+				const outcome = await run(source);
+				supplied.push(outcome.supplied);
+				return outcome;
+			},
+		});
+		const held = client.getCatalog();
+		expect(await client.ensureProviders(["openai", "anthropic"])).toBe(held);
+		expect(lacking.asked).toEqual(["/readings/anthropic"]);
+		expect(onDisk(agentDir)?.checked_at).toBe("2026-12-05T11:00:00.000Z");
+
+		// A whole round revalidates from the source, so it did supply.
+		await client.ensureProviders(["openai"], { force: true });
+		expect(supplied).toEqual([false, true]);
 	});
 
 	it("an absent shard is asked, then left out on commit; a new generation drops a held shard the source lacks", async () => {

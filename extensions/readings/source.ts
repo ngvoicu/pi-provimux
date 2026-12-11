@@ -87,7 +87,10 @@ export function readingsHeaders(etag: string | null): Record<string, string> {
 	return etag ? { Accept: "application/json", "If-None-Match": etag } : { Accept: "application/json" };
 }
 
-/** A response as a transport answer: a 304 keeps the sent ETag when it names none, a 200 is bounded JSON, else refused. */
+/**
+ * A response as a transport answer: a 304 answers the ETag that was sent, and keeps it when it names none; a 200 is
+ * bounded JSON; anything else is refused, a 304 to a request that carried no ETag included.
+ */
 export async function answerOf(response: Response, sentEtag: string | null, maxBytes: number): Promise<JsonAnswer> {
 	const etag = response.headers.get("etag");
 	const refuse = async (message: string): Promise<never> => {
@@ -95,6 +98,7 @@ export async function answerOf(response: Response, sentEtag: string | null, maxB
 		throw new Error(message);
 	};
 	if (response.status === 304) {
+		if (!sentEtag) return refuse("304 without If-None-Match");
 		await response.body?.cancel();
 		return { status: 304, etag: etag ?? sentEtag };
 	}
@@ -224,7 +228,10 @@ export class ReadingsSource {
 		return { etag: answer.etag, body: envelope };
 	}
 
-	/** One generation's shards for these providers, by provider; `null` for a shard the source holds none of. */
+	/**
+	 * One generation's shards for these providers, by provider; `null` for a shard the source holds none of. A caller
+	 * that has aborted already starts no request.
+	 */
 	async loadShards(
 		view: HeldView,
 		snapshot: Snapshot,
@@ -232,6 +239,7 @@ export class ReadingsSource {
 		etagFor: (provider: string) => string | null,
 		signal?: AbortSignal,
 	): Promise<Map<string, ShardFetch | null>> {
+		signal?.throwIfAborted();
 		const loads = providers.map(
 			async (provider) => [provider, await this.fetchShard(view, snapshot, provider, etagFor(provider))] as const,
 		);

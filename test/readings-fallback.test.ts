@@ -120,15 +120,15 @@ function setup(options: { target?: ReadingsMirror | null; ttlMs?: number } = {})
 	return { answers, seen, events, warnings, client, agentDir, legs };
 }
 
-/** Holds `meta`'s generation on disk, checked at `checkedAt`. */
-function seed(agentDir: string, meta: Meta, checkedAt: string): void {
+/** Holds `meta`'s generation on disk, checked at `checkedAt`; `metaEtag` replaces the validator held for `/meta`. */
+function seed(agentDir: string, meta: Meta, checkedAt: string, metaEtag?: string | null): void {
 	const { contract_version, dataset_version, generated_at } = meta;
 	const snapshot = { contract_version, dataset_version, generated_at };
 	writeDiskCacheAtomic(readingsCachePath(agentDir), {
 		format: READINGS_CACHE_FORMAT,
 		checked_at: checkedAt,
 		snapshot,
-		meta: { etag: `"m-${dataset_version}"`, body: meta },
+		meta: { etag: metaEtag === undefined ? `"m-${dataset_version}"` : metaEtag, body: meta },
 		providers: { openai: { etag: `"openai-${dataset_version}"`, body: { meta: snapshot, data: SHARDS.openai! } } },
 	});
 }
@@ -331,6 +331,52 @@ describe("Direct Failure Classification: six failures move the round to the gate
 		expect((await peer).snapshot?.dataset_version).toBe("gen-1");
 		expect(t.legs()).toEqual(["quick /meta", "quick /readings/openai"]);
 		expect(t.events).toEqual([]);
+	});
+});
+
+describe("a 304 nobody asked for: the held /meta ETag is null or empty, so no If-None-Match went out", () => {
+	const unasked = () => new Response(null, { status: 304 });
+	const CHECKED = "2026-12-03T00:00:00.000Z";
+	const checkedAt = (agentDir: string) =>
+		(JSON.parse(readFileSync(readingsCachePath(agentDir), "utf8")) as { checked_at: string }).checked_at;
+
+	it.each([null, ""])("held ETag %j, from providers.dev: the round moves to the gateway", async (etag) => {
+		const t = setup();
+		seed(t.agentDir, GEN1, CHECKED, etag);
+		t.answers.direct = unasked;
+		await t.client.ensureProviders(["openai"]);
+		expect(t.seen.map((request) => request.headers.has("if-none-match"))).toEqual([false, false]);
+		expect(t.legs()).toEqual(["quick /meta", "mirror /meta"]);
+		expect(t.events).toEqual([{ kind: "committed", baseUrl: "https://gw.example/gw/" }]);
+	});
+
+	it.each([null, ""])("held ETag %j, from the gateway: a transient failure, left alone 30 s", async (etag) => {
+		const t = setup();
+		seed(t.agentDir, GEN1, CHECKED, etag);
+		t.answers.direct = () => refuse();
+		t.answers.mirror = unasked;
+		expect((await t.client.ensureProviders(["openai"])).snapshot?.dataset_version).toBe("gen-1");
+		expect(t.legs()).toEqual(["quick /meta", "mirror /meta"]);
+		expect(t.events).toEqual([]);
+		expect(t.warnings).toEqual(["providers.dev refresh failed: fetch failed"]);
+		expect(checkedAt(t.agentDir)).toBe(CHECKED);
+
+		t.answers.clock += 29_999;
+		await t.client.ensureProviders(["openai"]);
+		expect(t.legs()).toEqual([]);
+		t.answers.clock += 1;
+		await t.client.ensureProviders(["openai"]);
+		expect(t.legs()).toEqual(["mirror /meta"]);
+	});
+
+	it.each([null, ""])("held ETag %j, with no gateway: the round fails, nothing is revalidated", async (etag) => {
+		const t = setup({ target: null });
+		seed(t.agentDir, GEN1, CHECKED, etag);
+		t.answers.direct = unasked;
+		expect((await t.client.ensureProviders(["openai"])).snapshot?.dataset_version).toBe("gen-1");
+		expect(t.legs()).toEqual(["patient /meta"]);
+		expect(t.warnings).toEqual(["providers.dev refresh failed: 304 without If-None-Match"]);
+		expect(checkedAt(t.agentDir)).toBe(CHECKED);
 	});
 });
 
@@ -590,9 +636,10 @@ describe("a shard the gateway holds none of", () => {
 		]);
 		expect(t.events).toHaveLength(1);
 
-		// Fresh cache, anthropic missing, direct cooling down: the gateway's absent answer needs no request.
+		// Fresh cache, anthropic missing, direct cooling down: the gateway's absent answer needs no request, or notice.
 		await t.client.ensureProviders(["openai", "anthropic"]);
 		expect(t.legs()).toEqual([]);
+		expect(t.events).toHaveLength(1);
 
 		// The gateway's /meta answers 200 in a full round: anthropic is asked again.
 		t.answers.clock += 2 * MINUTE;
@@ -618,6 +665,44 @@ describe("a shard the gateway holds none of", () => {
 		t.answers.clock += 16 * MINUTE;
 		await t.client.ensureProviders(["openai", "anthropic"]);
 		expect(t.legs()).toEqual(["quick /meta", "mirror /meta", "mirror /readings/anthropic"]);
+	});
+
+	it("an answer already on its way when the set was cleared is not remembered", async () => {
+		const t = setup();
+		t.answers.direct = () => refuse();
+		let release!: () => void;
+		const gate = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		t.answers.mirror = async (path, init) => {
+			if (path === "/readings/anthropic") await gate;
+			return served(GEN1, path, init, ["openai"], "reading_not_cached");
+		};
+		const waiting = t.client.ensureProviders(["openai", "anthropic"]);
+		await vi.waitFor(() => expect(t.seen.map((request) => request.path)).toContain("/readings/anthropic"));
+
+		// A forced round reaches providers.dev: the force and its success both clear the set.
+		t.answers.direct = (path, init) => served(GEN1, path, init);
+		await t.client.ensureProviders(["openai"], { force: true });
+		release();
+		expect((await waiting).hasProvider("anthropic")).toBe(false);
+		t.legs();
+
+		// Direct is still cooling down from the first round: the gateway is asked, not answered for from memory.
+		await t.client.ensureProviders(["openai", "anthropic"]);
+		expect(t.legs()).toEqual(["mirror /readings/anthropic"]);
+	});
+
+	it("a fill the gateway supplies no shard of commits nothing, so no notice says it is in use", async () => {
+		const t = setup();
+		seed(t.agentDir, GEN1, "2026-12-05T11:00:00.000Z");
+		t.answers.direct = () => refuse();
+		t.answers.mirror = (path, init) => served(GEN1, path, init, ["openai"], "reading_not_cached");
+		const catalog = await t.client.ensureProviders(["openai", "anthropic"]);
+		expect(catalog.hasProvider("anthropic")).toBe(false);
+		expect(t.legs()).toEqual(["quick /readings/anthropic", "mirror /readings/anthropic"]);
+		expect(t.events).toEqual([]);
+		expect(t.warnings).toEqual([]);
 	});
 });
 

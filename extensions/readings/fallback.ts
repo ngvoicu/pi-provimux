@@ -5,7 +5,7 @@
  */
 import { resolveEndpoints } from "../config.ts";
 import { PROVIDERS_DEV_V2_API, READINGS_MAX_BYTES } from "./cache.ts";
-import { RefreshFailure, type RoundAsk, type RoundRouter } from "./client.ts";
+import { RefreshFailure, type RoundAsk, type RoundOutcome, type RoundRouter } from "./client.ts";
 import { isObj } from "./guards.ts";
 import {
 	answerOf,
@@ -17,7 +17,6 @@ import {
 	readingsHeaders,
 	StaleGenerationError,
 } from "./source.ts";
-import type { ReadingsCatalog } from "./types.ts";
 
 /** A gateway's readings: its root with a trailing slash (`https://host/gw/`), that root's origin, and its key. */
 export interface ReadingsMirror {
@@ -34,12 +33,14 @@ export type ReadingsFallbackOptions = {
 };
 type RunRound = Parameters<RoundRouter>[0];
 type Deadlines = { headersMs: number; bodyMs?: number; totalMs?: number };
+/** Shard paths a gateway said it holds none of, and how many times the set has been cleared. */
+type AbsentShards = { readonly paths: Set<string>; epoch: number };
 /** What this process knows of one gateway's readings, for one URL and key. */
 type MirrorRecord = {
 	readonly target: ReadingsMirror;
 	readonly source: ReadingsSource;
-	/** Shard paths the gateway said it holds none of, not asked again until its `/meta` answers 200. */
-	readonly absent: Set<string>;
+	/** Shards not asked for again until the gateway's `/meta` answers 200, a round is forced, or direct succeeds. */
+	readonly absent: AbsentShards;
 	suppressedUntil: number;
 	staleWarned: boolean;
 };
@@ -124,7 +125,7 @@ async function timedGet(
 function outageOf(response: Response, path: string, sentEtag: string | null): string | null {
 	const { status } = response;
 	if (response.redirected) return "redirected";
-	if (status === 304) return sentEtag === null ? "304 without If-None-Match" : null;
+	if (status === 304) return sentEtag ? null : "304 without If-None-Match";
 	if (status === 200 || status === 400 || status === 410) return null;
 	if (status === 404 && path !== "/meta") return null;
 	return `HTTP ${status}`;
@@ -161,31 +162,38 @@ async function refusalOf(response: Response, meta: boolean): Promise<MirrorRefus
 	return new MirrorRefusal(response.status, code, meta);
 }
 
+/** Forgets every absent shard; an answer asked for before this, and still on its way, will not be remembered. */
+function clearAbsent(absent: AbsentShards): void {
+	absent.paths.clear();
+	absent.epoch++;
+}
+
 /** The gateway's held readings on the mirror clock. A shard it holds none of is remembered in `absent`. */
-function mirrorTransport(fetchImpl: typeof fetch, target: ReadingsMirror, absent: Set<string>): ReadingsTransport {
-	const read = async (response: Response, path: string, etag: string | null): Promise<JsonAnswer> => {
+function mirrorTransport(fetchImpl: typeof fetch, target: ReadingsMirror, absent: AbsentShards): ReadingsTransport {
+	const read = async (response: Response, path: string, etag: string | null, epoch: number): Promise<JsonAnswer> => {
 		if (response.redirected) {
 			await response.body?.cancel();
 			throw new Error("Provimux readings redirected");
 		}
 		if (response.status === 200 || response.status === 304) {
 			const answer = await answerOf(response, etag, READINGS_MAX_BYTES);
-			if (path === "/meta" && answer.status === 200) absent.clear();
+			if (path === "/meta" && answer.status === 200) clearAbsent(absent);
 			return answer;
 		}
 		const refusal = await refusalOf(response, path === "/meta");
 		if (refusal.meta || refusal.status !== 404 || refusal.code !== "reading_not_cached") throw refusal;
-		absent.add(path);
+		if (absent.epoch === epoch) absent.paths.add(path);
 		return { status: "absent" };
 	};
 	return async (path, etag) => {
-		if (absent.has(path)) return { status: "absent" };
+		if (absent.paths.has(path)) return { status: "absent" };
 		const url = new URL(`${MIRROR_PATH}${path}`, target.baseUrl);
 		if (url.origin !== target.origin) throw new Error("Provimux readings URL left the gateway's origin");
 		const headers = readingsHeaders(etag);
 		const apiKey = target.apiKey.trim();
 		if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
-		return timedGet(fetchImpl, url, headers, MIRROR, (response) => read(response, path, etag));
+		const epoch = absent.epoch;
+		return timedGet(fetchImpl, url, headers, MIRROR, (response) => read(response, path, etag, epoch));
 	};
 }
 
@@ -204,7 +212,7 @@ export function createReadingsFallback(options: ReadingsFallbackOptions): RoundR
 	/** The one mirror record, built afresh when the gateway's URL or key changes. */
 	const stateFor = (target: ReadingsMirror): MirrorRecord => {
 		if (record?.target.baseUrl === target.baseUrl && record.target.apiKey === target.apiKey) return record;
-		const absent = new Set<string>();
+		const absent: AbsentShards = { paths: new Set(), epoch: 0 };
 		const source = new ReadingsSource(mirrorTransport(options.fetch, target, absent));
 		record = { target, source, absent, suppressedUntil: 0, staleWarned: false };
 		return record;
@@ -231,19 +239,24 @@ export function createReadingsFallback(options: ReadingsFallbackOptions): RoundR
 		mirror.suppressedUntil = now + (disabled ? LONG_SUPPRESSION_MS : SHORT_SUPPRESSION_MS);
 	};
 
-	/** The round, whole, against the gateway. When it fails, the direct failure that led here is what is thrown. */
+	/**
+	 * The round, whole, against the gateway; only a round the gateway supplied counts as its success. When it fails,
+	 * the direct failure that led here is what is thrown.
+	 */
 	const viaMirror = async (
 		run: RunRound,
 		mirror: MirrorRecord,
 		ask: RoundAsk,
 		directFailure?: unknown,
-	): Promise<ReadingsCatalog> => {
+	): Promise<RoundOutcome> => {
 		try {
-			const catalog = await run(mirror.source);
-			mirror.suppressedUntil = 0;
-			mirror.staleWarned = false;
-			options.onEvent({ kind: "committed", baseUrl: mirror.target.baseUrl });
-			return catalog;
+			const outcome = await run(mirror.source);
+			if (outcome.supplied) {
+				mirror.suppressedUntil = 0;
+				mirror.staleWarned = false;
+				options.onEvent({ kind: "committed", baseUrl: mirror.target.baseUrl });
+			}
+			return outcome;
 		} catch (failure) {
 			if (!ask.signal?.aborted) suppress(mirror, failure);
 			throw directFailure ?? failure;
@@ -254,16 +267,16 @@ export function createReadingsFallback(options: ReadingsFallbackOptions): RoundR
 		const target = options.mirror();
 		if (!target) return run(ask.direct);
 		const mirror = stateFor(target);
-		if (ask.force) mirror.absent.clear();
+		if (ask.force) clearAbsent(mirror.absent);
 		const now = options.now();
 		const cooling = !ask.force && now < directCooldownUntil;
 		const suppressed = !ask.force && now < mirror.suppressedUntil;
 		if (suppressed) return cooling ? null : run(ask.direct);
 		if (cooling) return viaMirror(run, mirror, ask);
 		try {
-			const catalog = await run(quickDirect);
-			mirror.absent.clear();
-			return catalog;
+			const outcome = await run(quickDirect);
+			clearAbsent(mirror.absent);
+			return outcome;
 		} catch (failure) {
 			if (ask.signal?.aborted || !isUnreachable(failure)) throw failure;
 			directCooldownUntil = options.now() + DIRECT_COOLDOWN_MS;

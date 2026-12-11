@@ -25,18 +25,20 @@ import {
 	SkewError,
 	StaleGenerationError,
 } from "./source.ts";
-import type { ReadingsCatalog, ReadingsDiskCache } from "./types.ts";
+import type { ReadingsCatalog, ReadingsDiskCache, Snapshot } from "./types.ts";
 
 /** What a router is asked: the client's own direct source, whether the caller forces a round, and its signal. */
 export type RoundAsk = { direct: ReadingsSource; force: boolean; signal?: AbortSignal };
+/** A round that did not fail: the catalog held after it, and whether its source supplied or revalidated any of it. */
+export type RoundOutcome = { catalog: ReadingsCatalog; supplied: boolean };
 /**
  * Picks the one source of a refresh round. `run` is the whole round against that source: it commits on success, and
  * throws a `RefreshFailure` having committed nothing. `null` keeps the held catalog without a request.
  */
 export type RoundRouter = (
-	run: (source: ReadingsSource) => Promise<ReadingsCatalog>,
+	run: (source: ReadingsSource) => Promise<RoundOutcome>,
 	ask: RoundAsk,
-) => Promise<ReadingsCatalog | null>;
+) => Promise<RoundOutcome | null>;
 export type ReadingsClientOptions = {
 	agentDir?: string;
 	cachePath?: string;
@@ -59,17 +61,20 @@ type ClientSettings = Required<Omit<ReadingsClientOptions, "agentDir" | "cachePa
 
 /**
  * A round that committed nothing. `phase` names what failed: `"fill"` loaded the held generation's missing shards,
- * `"round"` asked `/meta` and the shards. `newer` says the round saw a newer generation than the one held.
+ * `"round"` asked `/meta` and the shards. `newer` says the round saw a newer generation than the one held then, and
+ * `observed` is that generation.
  */
 export class RefreshFailure extends Error {
 	readonly phase: "fill" | "round";
 	readonly newer: boolean;
+	readonly observed: Snapshot | null;
 
-	constructor(phase: "fill" | "round", cause: unknown, newer: boolean) {
+	constructor(phase: "fill" | "round", cause: unknown, observed: Snapshot | null) {
 		const what = phase === "fill" ? "providers.dev shard fetch failed" : "providers.dev refresh failed";
 		super(`${what}: ${cause instanceof Error ? cause.message : String(cause)}`, { cause });
 		this.phase = phase;
-		this.newer = newer;
+		this.newer = observed !== null;
+		this.observed = observed;
 	}
 }
 
@@ -212,10 +217,10 @@ export class ReadingsClient {
 		return ageMs >= 0 && ageMs < this.settings.ttlMs ? held : null;
 	}
 
-	/** The catalog with these providers loaded, where providers.dev lists them. */
+	/** The catalog with these providers loaded, where providers.dev lists them. An aborted caller starts no round. */
 	async ensureProviders(providers: readonly string[], options: EnsureProvidersOptions = {}): Promise<ReadingsCatalog> {
 		this.loadOnce();
-		if (this.settings.offline()) return this.catalog;
+		if (this.settings.offline() || options.signal?.aborted) return this.catalog;
 		const requested = [...new Set(providers)].filter(isProviderId).sort();
 		const allowDisk = () => !options.signal?.aborted && (options.shouldCommit?.() ?? true);
 		const force = options.force === true;
@@ -230,18 +235,24 @@ export class ReadingsClient {
 		const run = (source: ReadingsSource) => this.round(source, held, missing, requested, options, allowDisk);
 		try {
 			const routed = await this.route(run, { direct: this.direct, force, signal: options.signal });
-			return routed ?? this.catalog;
+			return routed?.catalog ?? this.catalog;
 		} catch (failure) {
 			return this.keepHeld(failure, options.signal);
 		}
 	}
 
-	/** A failed round keeps the held catalog: warned once unless the caller aborted, not latest if it saw a newer one. */
+	/**
+	 * A failed round keeps the held catalog: warned once unless the caller aborted, and not latest if the round saw a
+	 * generation newer than the one held by now.
+	 */
 	private keepHeld(failure: unknown, signal?: AbortSignal): ReadingsCatalog {
 		if (signal?.aborted) return this.catalog;
-		const refresh = failure instanceof RefreshFailure ? failure : new RefreshFailure("round", failure, false);
+		const refresh = failure instanceof RefreshFailure ? failure : new RefreshFailure("round", failure, null);
 		this.settings.onWarning?.(refresh.message);
-		if (refresh.newer) this.catalog = this.rebuild(this.cache, false);
+		const { observed } = refresh;
+		const held = this.cache?.snapshot;
+		const behind = observed && (!held || (!sameSnapshot(observed, held) && !olderOrConflicting(observed, held)));
+		if (behind) this.catalog = this.rebuild(this.cache, false);
 		return this.catalog;
 	}
 
@@ -256,20 +267,23 @@ export class ReadingsClient {
 		requested: readonly string[],
 		options: EnsureProvidersOptions,
 		allowDisk: () => boolean,
-	): Promise<ReadingsCatalog> {
+	): Promise<RoundOutcome> {
 		if (!freshHeld) return this.refresh(source, requested, false, options, allowDisk);
 		const filled = await this.fill(source, freshHeld, missing, options, allowDisk);
 		return filled ?? this.refresh(source, requested, true, options, allowDisk);
 	}
 
-	/** Loads the held generation's missing shards. `null` when a shard has moved on, so a full round must run. */
+	/**
+	 * Loads the held generation's missing shards, committing nothing when the source holds none of them. `null` when a
+	 * shard has moved on, so a full round must run.
+	 */
 	private async fill(
 		source: ReadingsSource,
 		held: ReadingsDiskCache,
 		missing: readonly string[],
 		options: EnsureProvidersOptions,
 		allowDisk: () => boolean,
-	): Promise<ReadingsCatalog | null> {
+	): Promise<RoundOutcome | null> {
 		const round: MetaRound = {
 			etag: held.meta.etag,
 			meta: held.meta.body,
@@ -279,9 +293,10 @@ export class ReadingsClient {
 		};
 		try {
 			const shards = await source.loadShards(this.view, held.snapshot, missing, () => null, options.signal);
-			return await this.commit(round, shards, allowDisk());
+			if ([...shards.values()].every((shard) => shard === null)) return { catalog: this.catalog, supplied: false };
+			return { catalog: await this.commit(round, shards, allowDisk()), supplied: true };
 		} catch (error) {
-			if (!(error instanceof SkewError)) throw new RefreshFailure("fill", error, false);
+			if (!(error instanceof SkewError)) throw new RefreshFailure("fill", error, null);
 			source.clearGen(held.snapshot);
 			return null;
 		}
@@ -297,35 +312,39 @@ export class ReadingsClient {
 		return needed.filter((provider) => !cache?.providers[provider] || !sameSnapshot(cache.snapshot, round.snapshot));
 	}
 
-	/** Asks `/meta`, then the shards the round needs; starts over once, unconditionally, when a shard has moved on. */
+	/**
+	 * Asks `/meta`, then the shards the round needs; starts over once, unconditionally, when a shard has moved on. A
+	 * caller that has aborted already starts no request.
+	 */
 	private async refresh(
 		source: ReadingsSource,
 		requested: readonly string[],
 		unconditional: boolean,
 		options: EnsureProvidersOptions,
 		allowDisk: () => boolean,
-	): Promise<ReadingsCatalog> {
+	): Promise<RoundOutcome> {
 		const force = options.force === true;
-		let sawNewerGeneration = false;
+		let observed: Snapshot | null = null;
 		for (let attempt = 0; ; attempt++) {
 			let round: MetaRound | undefined;
 			source.enterRound();
 			try {
+				options.signal?.throwIfAborted();
 				const askUnconditionally = attempt > 0 || unconditional;
 				round = await raceAbort(source.fetchMeta(this.view, askUnconditionally, force), options.signal);
 				source.shareRound(round, askUnconditionally || force);
-				if (round.newGen) sawNewerGeneration = true;
+				if (round.newGen) observed = round.snapshot;
 				const toFetch = this.shardsToFetch(round, requested, force);
 				const reuseEtags = attempt === 0 && !round.newGen;
 				const etagFor = (provider: string) => (reuseEtags ? (this.cache?.providers[provider]?.etag ?? null) : null);
 				const shards = await source.loadShards(this.view, round.snapshot, toFetch, etagFor, options.signal);
-				return await this.commit(round, shards, allowDisk());
+				return { catalog: await this.commit(round, shards, allowDisk()), supplied: true };
 			} catch (error) {
 				if (error instanceof SkewError && round && attempt === 0) {
 					source.clearGen(round.snapshot);
 					continue;
 				}
-				throw new RefreshFailure("round", error, sawNewerGeneration);
+				throw new RefreshFailure("round", error, observed);
 			} finally {
 				source.leaveRound();
 			}
