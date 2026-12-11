@@ -271,7 +271,7 @@ export async function readAndSaveList(options: {
 }) {
 	const read = options.listReads.begin();
 	const isCurrent = () => options.listReads.isCurrent(read.generation);
-	const result = await readCatalog(options.agentDir, options.connection, options.startState.readingsClient, {
+	const result = await readCatalog(options.agentDir, options.connection, options.startState, {
 		fastMode: options.fastMode.getPreference(),
 		claudeMessages: resolveClaudeMessagesDefault(options.agentDir),
 		signal: read.signal,

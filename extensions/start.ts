@@ -29,6 +29,7 @@ import {
 import { isUnauthorizedModelsError, type MappedModels, type PiProviderModel } from "./model-map.ts";
 import { OfflineNoCacheError, resolveMappedModels, resolveSavedModels } from "./models-cache.ts";
 import { PauseController } from "./pause.ts";
+import { createReadingsFallback, mirrorOf, type ReadingsEvent, type ReadingsMirror } from "./readings/fallback.ts";
 import { canonicalDir, type ReadingsCatalog, ReadingsClient } from "./readings/index.ts";
 import { getRuntime, scopeKey } from "./runtime.ts";
 import { changeLines, listChanges, logInfo, logWarn, sayLoaded } from "./start-diff.ts";
@@ -76,6 +77,9 @@ export interface ProcessStart {
 	readonly instanceScope?: string;
 	readonly pauseController: PauseController;
 	readonly readingsClient: ReadingsClient;
+	/** The gateway that last answered, as the readings fallback's mirror; `null` without one that speaks Protocol 3. */
+	readingsMirror: ReadingsMirror | null;
+	readonly readingsNotices: ReadingsNotices;
 	record?: StartRecord;
 	renameNoticePending?: boolean;
 	starting?: Promise<StartRecord>;
@@ -88,6 +92,17 @@ export interface ProcessStart {
 	saves: number;
 }
 
+/**
+ * The readings fallback's notices: one kept for the first session while none can show it, where the current session
+ * shows them, and whether it has shown its one "using Provimux readings" notice.
+ */
+export interface ReadingsNotices {
+	committed?: string;
+	stale?: string;
+	committedNotified: boolean;
+	sink?: (message: string) => void;
+}
+
 export interface CatalogRead {
 	loaded: MappedModels;
 	sources?: GatewaySources;
@@ -96,6 +111,75 @@ export interface CatalogRead {
 }
 
 const starts = (): Map<string, ProcessStart> => getRuntime().starts;
+const fetchLate: typeof fetch = (input, init) => globalThis.fetch(input, init);
+
+/** Shows a readings fallback event in the current session, or keeps it for the next: one "using" notice a session. */
+function noticeReadings(state: ProcessStart, event: ReadingsEvent): void {
+	const notices = state.readingsNotices;
+	if (event.kind === "stale_suppressed") {
+		const message = `Provimux readings at ${event.baseUrl} are older than the local cache; keeping local readings for 15 min.`;
+		if (notices.sink) notices.sink(message);
+		else notices.stale = message;
+		return;
+	}
+	if (notices.committedNotified || notices.committed) return;
+	const message = `providers.dev is unreachable; using Provimux readings from ${event.baseUrl}.`;
+	if (!notices.sink) {
+		notices.committed = message;
+		return;
+	}
+	notices.committedNotified = true;
+	notices.sink(message);
+}
+
+/** A session starts showing readings notices: it may show its own "using" notice, and those kept for it now. */
+export function bindReadingsNotices(state: ProcessStart, sink: (message: string) => void): void {
+	const notices = state.readingsNotices;
+	notices.sink = sink;
+	notices.committedNotified = notices.committed !== undefined;
+	for (const message of [notices.committed, notices.stale]) {
+		if (message) sink(message);
+	}
+	notices.committed = undefined;
+	notices.stale = undefined;
+}
+
+/** The session has ended: notices are kept for the next one. */
+export function unbindReadingsNotices(state: ProcessStart): void {
+	state.readingsNotices.sink = undefined;
+	state.readingsNotices.committedNotified = false;
+}
+
+/** Points the readings fallback at the gateway that answered `sources`, or at none when it does not speak Protocol 3. */
+function setReadingsMirror(state: ProcessStart, baseUrlInput: string, apiKey: string, sources: GatewaySources): void {
+	state.readingsMirror = sources.protocol.supported ? mirrorOf(baseUrlInput, apiKey) : null;
+}
+
+function newProcessStart(agentDir: string, offline: boolean, instanceScope: string | undefined): ProcessStart {
+	const state: ProcessStart = {
+		agentDir,
+		...(instanceScope !== undefined ? { instanceScope } : {}),
+		pauseController: new PauseController(),
+		readingsClient: new ReadingsClient({
+			agentDir,
+			fetch: fetchLate,
+			offline: () => offline,
+			onWarning: logWarn,
+			route: createReadingsFallback({
+				mirror: () => state.readingsMirror,
+				fetch: fetchLate,
+				now: Date.now,
+				onEvent: (event) => noticeReadings(state, event),
+			}),
+		}),
+		readingsMirror: null,
+		readingsNotices: { committedNotified: false },
+		requestKeySettled: false,
+		listeners: new Set(),
+		saves: 0,
+	};
+	return state;
+}
 
 /** Return or create this process's `ProcessStart` for `(canonicalDir(agentDir), instanceScope)`. */
 export function processStart(
@@ -107,21 +191,7 @@ export function processStart(
 	const key = scopeKey(dir, options.instanceScope);
 	let start = starts().get(key);
 	if (!start) {
-		const offline = options.offline === true;
-		start = {
-			agentDir: dir,
-			...(options.instanceScope !== undefined ? { instanceScope: options.instanceScope } : {}),
-			pauseController: new PauseController(),
-			readingsClient: new ReadingsClient({
-				agentDir: dir,
-				fetch: (input, init) => globalThis.fetch(input, init),
-				offline: () => offline,
-				onWarning: logWarn,
-			}),
-			requestKeySettled: false,
-			listeners: new Set(),
-			saves: 0,
-		};
+		start = newProcessStart(dir, options.offline === true, options.instanceScope);
 		starts().set(key, start);
 		onFirstStart(start);
 	}
@@ -174,7 +244,7 @@ export async function waitForPendingStartRead(state: ProcessStart): Promise<List
 export async function readCatalog(
 	agentDir: string,
 	connection: StartConnection,
-	readingsClient: ReadingsClient,
+	state: ProcessStart,
 	options: {
 		fastMode: FastPreference;
 		claudeMessages: ClaudeMessagesMode;
@@ -183,6 +253,7 @@ export async function readCatalog(
 	},
 ): Promise<CatalogRead> {
 	let sources: GatewaySources | undefined;
+	const readingsClient = state.readingsClient;
 	const { loaded } = await resolveMappedModels(agentDir, connection.baseUrlInput, connection.apiKey, {
 		...options,
 		forceRefresh: true,
@@ -190,6 +261,7 @@ export async function readCatalog(
 		readingsClient,
 		readSources: async (url, apiKey, timeoutMs, signal) => {
 			sources = await fetchGatewaySources(url, apiKey, timeoutMs, signal);
+			if (options.shouldCommit()) setReadingsMirror(state, connection.baseUrlInput, apiKey, sources);
 			return sources;
 		},
 	});
@@ -296,7 +368,7 @@ export async function loadStart(
 		const controller = new AbortController();
 		const begunAt = state.saves;
 		const shouldCommit = () => state.saves === begunAt && !controller.signal.aborted;
-		const fresh = readCatalog(agentDir, connection, readingsClient, {
+		const fresh = readCatalog(agentDir, connection, state, {
 			fastMode,
 			claudeMessages,
 			signal: controller.signal,
@@ -419,6 +491,7 @@ export async function settleSessionStartKey(
 			runtimeKey,
 			START_LIST_WAIT_MS,
 		);
+		setReadingsMirror(state, connection.baseUrlInput, runtimeKey, rebound);
 		if (rebound.protocol.supported) {
 			const refs = [...new Set([...rebound.accounts.values()].flatMap(namedEntriesOf))];
 			if (refs.length > 0) {

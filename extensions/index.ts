@@ -153,6 +153,14 @@ export function createProvimuxExtension(options?: ProvimuxExtensionOptions): Ext
 
 		const readList = (connection: start.StartConnection, login = false) =>
 			oauth.readAndSaveList({ agentDir, startState, listReads, fastMode, connection, login });
+		const notifyReadings = (ctx: ExtensionContext, message: string) => {
+			if (!ctx.hasUI) return start.logWarn(message);
+			try {
+				ctx.ui.notify(message, "warning");
+			} catch {
+				start.logWarn(message);
+			}
+		};
 		const sayLate = (ctx: ExtensionContext) => {
 			if (!startState.notice) return;
 			try {
@@ -247,6 +255,7 @@ export function createProvimuxExtension(options?: ProvimuxExtensionOptions): Ext
 				startState.renameNoticePending = false;
 			}
 			await start.settleSessionStartKey(startState, ctx, offline);
+			start.bindReadingsNotices(startState, (message) => notifyReadings(ctx, message));
 			activeContext = ctx;
 			const res = cmd.notifyStaleModelIfNeeded(ctx, agentDir, staleIds, notifiedStale);
 			notifiedStale = res.notified;
@@ -254,6 +263,7 @@ export function createProvimuxExtension(options?: ProvimuxExtensionOptions): Ext
 			sayLate(ctx);
 		});
 		pi.on("session_shutdown", (event) => {
+			start.unbindReadingsNotices(startState);
 			activeContext = undefined;
 			notifiedStale = undefined;
 			listReads.stop();

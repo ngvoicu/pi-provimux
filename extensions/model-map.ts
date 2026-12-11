@@ -241,6 +241,7 @@ export async function loadMappedModels(
 		catalog = list.readingsClient?.getCatalog() ?? createReadingsCatalog(null, []);
 		latest = catalog.latest;
 	} else {
+		// Tests only: every production caller passes the process's client (start.ts), which carries the Provimux fallback.
 		const client = list.readingsClient ?? new ReadingsClient({ agentDir });
 		await client.ensureProviders(providersOfRefs(refs), { signal });
 		catalog = client.getCatalog();
