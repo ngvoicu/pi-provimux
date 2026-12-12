@@ -1,6 +1,6 @@
 /** Pi model registration mapping over protocol-3 gateway accounts and providers.dev v2 `ReadingsCatalog`. */
 import * as cfg from "./config.ts";
-import type { FastPreference, FastServiceTier } from "./fast.ts";
+import type { CoreRate, FastPreference, FastServiceTier } from "./fast.ts";
 import {
 	accountEntries,
 	fetchGatewaySources,
@@ -50,6 +50,8 @@ export interface PiProviderModel {
 	staleSince?: number;
 	standardCost?: PiProviderCost;
 	tierCosts?: Partial<Record<FastServiceTier, PiProviderCost | null>>;
+	/** The core prices providers.dev leaves out of a tier it publishes other prices for (counted 0 in `tierCosts`). */
+	tierRatesUnknown?: Partial<Record<FastServiceTier, CoreRate[]>>;
 	serviceTiers?: FastServiceTier[];
 	serviceTiersUnknown?: true;
 	reasoningDefault?: string;
@@ -348,9 +350,9 @@ export async function loadMappedModels(
 					? { serviceTiersUnknown: true as const }
 					: {}),
 			};
-			return serviceTiers.length === 0
-				? kept
-				: { ...kept, standardCost: priced.standardCost, tierCosts: priced.tierCosts, serviceTiers };
+			if (serviceTiers.length === 0) return kept;
+			const partial = priced.tierRatesUnknown ? { tierRatesUnknown: priced.tierRatesUnknown } : {};
+			return { ...kept, standardCost: priced.standardCost, tierCosts: priced.tierCosts, ...partial, serviceTiers };
 		})
 		.filter((model): model is PiProviderModel => model !== null);
 	const snap = catalog.snapshot;

@@ -1,7 +1,7 @@
 import { type ExtensionAPI, type ExtensionContext, FooterComponent } from "@earendil-works/pi-coding-agent";
 import type { ProactiveCompactionSettings } from "./auto-compact.ts";
 import { UNKNOWN_WINDOW } from "./config.ts";
-import type { FastModeController, FastServiceTier } from "./fast.ts";
+import { coreRatesText, type FastModeController, type FastServiceTier } from "./fast.ts";
 import { PauseController } from "./pause.ts";
 import {
 	type FooterControllerLike,
@@ -55,7 +55,7 @@ export function showUnknownWindow(lines: string[]): string[] {
 	});
 }
 
-/** Adds the active speed, price-unknown, and paused labels to Pi's built-in footer via `runtime.footerPatch`. */
+/** Adds the active speed, price-unknown or missing-price, and paused labels to Pi's built-in footer (`runtime.footerPatch`). */
 export class FastFooterController implements FooterControllerLike {
 	private readonly providerId: string;
 	private readonly fastMode: FastModeController;
@@ -132,8 +132,12 @@ export class FastFooterController implements FooterControllerLike {
 		const unpriced =
 			(tier !== undefined && this.fastMode.isTierPriceUnknown(modelName, tier)) ||
 			this.fastMode.isAnswerPriceUnknown(modelName);
+		// A tier priced only in part: the missing core prices, before any answer settles.
+		const missing = tier !== undefined && !unpriced ? this.fastMode.tierRatesUnknown(modelName, tier) : [];
+		const prices = missing.length > 1 ? "prices" : "price";
+		const partial = missing.length > 0 ? ` · ${coreRatesText(missing, "and")} ${prices} missing` : "";
 		const label = tier
-			? `${tier === "ultrafast" ? "Ultra Fast" : "fast"}${unpriced ? " · price unknown" : ""}`
+			? `${tier === "ultrafast" ? "Ultra Fast" : "fast"}${unpriced ? " · price unknown" : partial}`
 			: unpriced
 				? "price unknown"
 				: undefined;

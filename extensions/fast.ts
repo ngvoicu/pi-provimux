@@ -1,5 +1,13 @@
 export type FastPreference = boolean | "ultrafast";
 export type FastServiceTier = "priority" | "ultrafast";
+/** A core price of a tier: one providers.dev may publish beside others, or not. */
+export type CoreRate = "input" | "output";
+
+const CORE_RATES: readonly CoreRate[] = ["input", "output"];
+
+/** The core prices named in a sentence: `input`, `output`, or both joined by `joiner`. */
+export const coreRatesText = (rates: readonly CoreRate[], joiner: "or" | "and" = "or"): string =>
+	rates.join(` ${joiner} `);
 
 const ALL_TIERS: readonly FastServiceTier[] = ["priority", "ultrafast"];
 
@@ -11,6 +19,8 @@ export class FastModeController {
 	private tiersByModel = new Map<string, readonly FastServiceTier[]>();
 	/** The offered tiers providers.dev publishes no price for, by model. */
 	private unpricedByModel = new Map<string, readonly FastServiceTier[]>();
+	/** The core prices providers.dev leaves out of an offered tier it publishes other prices for, by model. */
+	private ratesUnknownByModel = new Map<string, Partial<Record<FastServiceTier, readonly CoreRate[]>>>();
 	/** Models no tier is sent to because an account that may answer them has unknown support for it. */
 	private tierSupportUnknown = new Set<string>();
 	/** Models whose last answer named an entry whose price is unknown: counted 0, and said. */
@@ -36,11 +46,13 @@ export class FastModeController {
 			id: string;
 			serviceTiers?: readonly FastServiceTier[];
 			tierCosts?: Partial<Record<FastServiceTier, unknown>>;
+			tierRatesUnknown?: Partial<Record<FastServiceTier, unknown>>;
 			serviceTiersUnknown?: boolean;
 		}>,
 	): void {
 		this.tiersByModel = new Map();
 		this.unpricedByModel = new Map();
+		this.ratesUnknownByModel = new Map();
 		this.tierSupportUnknown = new Set();
 		for (const model of models) {
 			const id = model.id.trim();
@@ -49,12 +61,29 @@ export class FastModeController {
 			this.tiersByModel.set(id, [...model.serviceTiers]);
 			const unpriced = model.serviceTiers.filter((tier) => model.tierCosts?.[tier] === null);
 			if (unpriced.length > 0) this.unpricedByModel.set(id, unpriced);
+			// Only what the mapping recorded from the readings: Pi's 0 is never read as a missing price.
+			const partial: Partial<Record<FastServiceTier, readonly CoreRate[]>> = {};
+			for (const tier of model.serviceTiers) {
+				const listed = model.tierRatesUnknown?.[tier];
+				if (unpriced.includes(tier) || !Array.isArray(listed)) continue;
+				const missing = CORE_RATES.filter((rate) => listed.includes(rate));
+				if (missing.length > 0) partial[tier] = missing;
+			}
+			if (Object.keys(partial).length > 0) this.ratesUnknownByModel.set(id, partial);
 		}
 	}
 
 	/** The tier is offered for the model and providers.dev publishes no price for it: Pi counts it at 0, unknown. */
 	isTierPriceUnknown(modelId: string, tier: FastServiceTier): boolean {
 		return this.unpricedByModel.get(modelId.trim())?.includes(tier) === true;
+	}
+
+	/**
+	 * The core prices (input, output) providers.dev leaves out of an offered tier it publishes other prices for: Pi
+	 * counts only those as 0. Empty when the tier is priced whole, has no price at all, or is not offered.
+	 */
+	tierRatesUnknown(modelId: string, tier: FastServiceTier): readonly CoreRate[] {
+		return this.ratesUnknownByModel.get(modelId.trim())?.[tier] ?? [];
 	}
 
 	/** No tier is sent to the model: whether every account that may answer it supports one is unknown. */

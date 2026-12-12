@@ -1,6 +1,6 @@
 /** Pi model prices from providers.dev readings: cost per service tier, billing region, and fast-mode cost. */
 import { ANTHROPIC_MESSAGES_API, ZERO_COST } from "./config.ts";
-import type { FastPreference, FastServiceTier } from "./fast.ts";
+import type { CoreRate, FastPreference, FastServiceTier } from "./fast.ts";
 import { type GatewayAccount, namedEntriesOf } from "./gateway.ts";
 import { type CacheCompat, CLIENT_PATH, piApiToReadingsApi } from "./lifetimes.ts";
 import {
@@ -36,6 +36,21 @@ export type TierCosts = Partial<Record<FastServiceTier, PiProviderCost | null>>;
 
 export const tierPricePublished = (model: { tierCosts?: TierCosts }, tier: FastServiceTier): boolean =>
 	model.tierCosts?.[tier] !== null;
+
+/** The core prices providers.dev leaves out of each tier it publishes other prices for; a tier priced whole: absent. */
+export type TierRatesUnknown = Partial<Record<FastServiceTier, CoreRate[]>>;
+
+/**
+ * The core prices (input, output) a providers.dev price tuple leaves `null` beside at least one stated price, read
+ * before Pi turns `null` into 0: a stated 0 is a price, and a tuple with no price at all, or missing only cache
+ * prices, gives none.
+ */
+export function coreRatesUnknown(
+	price: readonly [number | null, number | null, number | null, number | null],
+): CoreRate[] {
+	if (price.every((rate) => rate === null)) return [];
+	return [...(price[0] === null ? (["input"] as const) : []), ...(price[1] === null ? (["output"] as const) : [])];
+}
 
 export function serviceTierOf(preference: FastPreference | undefined): FastServiceTier | undefined {
 	if (!preference) return undefined;
@@ -157,7 +172,7 @@ export function pricesAt(
 	at: string,
 	compat?: CacheCompat,
 	explicitRegion?: string | null,
-): { standardCost: PiProviderCost; tierCosts: TierCosts } {
+): { standardCost: PiProviderCost; tierCosts: TierCosts; tierRatesUnknown?: TierRatesUnknown } {
 	const readingApi = piApiToReadingsApi(api);
 	const cacheHint = requestLifetime(api) ?? "none";
 	const claudeBlock = claudeBlockForRequest(api, compat);
@@ -175,14 +190,17 @@ export function pricesAt(
 		at,
 	});
 	const tierCosts: TierCosts = {};
+	const tierRatesUnknown: TierRatesUnknown = {};
 	for (const tier of serviceTiers) {
 		const facts = factsFor(tier);
 		const tierPrice = combineRoute(catalog, accounts, { facts, client: CLIENT_PATH, claudeBlock }).price;
 		const published = tierPrice.some((rate) => rate !== null);
 		tierCosts[tier] = published ? piCostOf(catalog, accounts, { facts, claudeBlock }) : null;
+		const missing = coreRatesUnknown(tierPrice);
+		if (missing.length > 0) tierRatesUnknown[tier] = missing;
 	}
 	const standardCost = piCostOf(catalog, accounts, { facts: factsFor("standard"), claudeBlock });
-	return { standardCost, tierCosts };
+	return { standardCost, tierCosts, ...(Object.keys(tierRatesUnknown).length > 0 ? { tierRatesUnknown } : {}) };
 }
 
 export function applyFastModeCost<

@@ -78,7 +78,10 @@ export function saveModelsCache(agentDir: string, loaded: MappedModels, fetchedA
 	writePrivateFile(cachePath, `${JSON.stringify({ ...loaded, fetchedAt, ...keyId }, null, 2)}\n`);
 }
 
-/** Reprice a saved list at `at` from the held v2 `ReadingsCatalog`; unheld entries keep saved prices. */
+/**
+ * Reprice a saved list at `at` from the held v2 `ReadingsCatalog`; unheld entries keep saved prices (and any missing
+ * tier prices saved with them, never inferred from a saved 0).
+ */
 export function repriceAt<T extends MappedModels>(loaded: T, catalog: ReadingsCatalog, at: string): T {
 	const models = loaded.models.map((model) => {
 		if (!Array.isArray(model.route) || model.route.length === 0) return model;
@@ -88,10 +91,12 @@ export function repriceAt<T extends MappedModels>(loaded: T, catalog: ReadingsCa
 			named.length > 0 && catalog.snapshot !== null && named.every((ref) => catalog.lookup(ref) !== undefined);
 		if (!held) return model;
 		const priced = pricesAt(catalog, primary, model.api, model.serviceTiers ?? [], at, model.compat);
+		const { tierRatesUnknown: _saved, ...rest } = model;
+		const partial = priced.tierRatesUnknown ? { tierRatesUnknown: priced.tierRatesUnknown } : {};
 		return {
-			...model,
+			...rest,
 			cost: priced.standardCost,
-			...(model.standardCost ? { standardCost: priced.standardCost, tierCosts: priced.tierCosts } : {}),
+			...(model.standardCost ? { standardCost: priced.standardCost, tierCosts: priced.tierCosts, ...partial } : {}),
 		};
 	});
 	const repriced = { ...loaded, models } as T;
