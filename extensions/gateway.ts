@@ -258,6 +258,7 @@ const SERVICES: Record<string, string> = {
 	claude: "Anthropic",
 	codex: "OpenAI",
 	gemini: "Google",
+	"google-ultra": "Google AI Ultra",
 	vertex: "Vertex",
 	aistudio: "AI Studio",
 	antigravity: "Antigravity",
