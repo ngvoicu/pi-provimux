@@ -1,14 +1,21 @@
 // A Fast or Ultra Fast tier whose price providers.dev publishes only in part (an input or output price missing beside
-// a published one): Pi keeps every published price and counts only the missing ones as 0, and the footer, /fast or
-// /ultrafast and /provimux-route say which price is missing before any answer settles. A stated 0 is a price, missing
-// cache prices alone say nothing, and a tier with no price at all keeps its "price unknown". Offline, synthetic readings.
+// a published one): Pi keeps every published price and shows 0 for the missing ones, and the footer, /fast or
+// /ultrafast and /provimux-route say which price is missing, and that an answer using it has an unknown total. A stated
+// 0 is a price, missing cache prices alone say nothing, and a tier with no price at all keeps its "price unknown".
+// /provimux-refresh names a change of the missing prices in plain words. Offline, synthetic readings.
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Api, Model } from "@earendil-works/pi-ai";
 import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { registerFastCommands, routePriceNote } from "../extensions/commands.ts";
+import {
+	RESTART_TO_USE,
+	registerFastCommands,
+	registerRefreshCommand,
+	routePriceNote,
+} from "../extensions/commands.ts";
+import { saveConfigFile } from "../extensions/config.ts";
 import { FastModeController, type FastPreference } from "../extensions/fast.ts";
 import { FastFooterController } from "../extensions/fast-footer.ts";
 import type { GatewayAccount } from "../extensions/gateway.ts";
@@ -17,6 +24,7 @@ import { pricesAt } from "../extensions/model-prices.ts";
 import { repriceAt, resolveSavedModels, saveModelsCache } from "../extensions/models-cache.ts";
 import { PauseController } from "../extensions/pause.ts";
 import type { ReadingsCatalog, Ref } from "../extensions/readings/index.ts";
+import { changeLines, listChanges } from "../extensions/start-diff.ts";
 import { catalogOf, exampleDataset, readingOf, withServiceTiers } from "./providers-dev-fixture.ts";
 import { marker } from "./provimux-fixture.ts";
 import { runRoute } from "./route-harness.ts";
@@ -55,6 +63,19 @@ function tiersCatalog(ultra: Rates | null | "none" = rates(12, 60, 1.2, 15)): Re
 		...(ultra === "none"
 			? []
 			: [{ when: { service_tier: "ultrafast", batch: false }, value: ultra ?? rates(null, null) }]),
+	];
+	return catalogOf(data);
+}
+
+/** Before the day the priority input is a stated 0; from it, not published: Pi's numbers stay the same. */
+function zeroThenMissingCatalog(): ReadingsCatalog {
+	const data = withServiceTiers(exampleDataset(), REF);
+	const reading = readingOf(data, REF) as unknown as { pricing: { rates: { text: unknown[] } } };
+	reading.pricing.rates.text = [
+		{ when: { service_tier: "standard", batch: false }, value: rates(3, 15, 0.15) },
+		{ when: { service_tier: "priority", ...FROM_AT }, value: rates(null, 27) },
+		{ when: { service_tier: "priority", batch: false }, value: rates(0, 27) },
+		{ when: { service_tier: "ultrafast", batch: false }, value: rates(12, 60, 1.2, 15) },
 	];
 	return catalogOf(data);
 }
@@ -144,10 +165,13 @@ afterEach(() => {
 
 const FAST_ON = `Fast mode is on, saved for later starts: requests to ${ID} ask the server for its priority service tier, which can cost more.`;
 const ULTRA_ON = `Ultra Fast mode is on, saved for later starts: requests to ${ID} ask the server for its Ultra Fast service tier, which can cost more.`;
+const SHOWN_ONE = "Pi shows 0 for the missing price, and an answer that uses it has an unknown total.";
+const SHOWN_BOTH = "Pi shows 0 for the missing prices, and an answer that uses one has an unknown total.";
+const shownFor = (missing: string) => (missing.includes(" or ") ? SHOWN_BOTH : SHOWN_ONE);
 const partialSentence = (missing: string) =>
-	` providers.dev publishes no ${missing} price for that tier on ${ID}, only its other prices: Pi counts only the missing prices as 0.`;
+	` providers.dev publishes no ${missing} price for that tier on ${ID}, only its other prices: ${shownFor(missing)}`;
 const partialRouteNote = (tier: string, missing: string) =>
-	`Price partly published: this conversation's requests ask for the ${tier} tier, and providers.dev publishes no ${missing} price for it on ${ID}, only its other prices. Pi counts only the missing prices as 0.`;
+	`Price partly published: this conversation's requests ask for the ${tier} tier, and providers.dev publishes no ${missing} price for it on ${ID}, only its other prices. ${shownFor(missing)}`;
 
 describe("the first mapping of a list, across the day a priority input price is withdrawn", () => {
 	it("before: Fast fully priced, nothing said; from the day: the output still reaches Pi, and the missing input is said", async () => {
@@ -179,14 +203,20 @@ describe("the first mapping of a list, across the day a priority input price is 
 		expect(standard.routeNote()).toBeUndefined();
 	});
 
-	it("/fast says which price is missing and that only it counts as 0; turning it off says nothing of prices", async () => {
+	it("/fast says which price is missing, that Pi shows it as 0 and an answer using it has an unknown total", async () => {
 		const after = only(await mapAt(AT, tiersCatalog(), false));
-		const { type } = surfaces([after], false);
+		const { type, routeNote } = surfaces([after], false);
 		const on = await type("fast");
-		expect(on).toBe(`${FAST_ON}${partialSentence("input")} Type /fast again to turn it off.`);
+		expect(on).toBe(
+			"Fast mode is on, saved for later starts: requests to acme-tiers ask the server for its priority service tier, which can cost more. providers.dev publishes no input price for that tier on acme-tiers, only its other prices: Pi shows 0 for the missing price, and an answer that uses it has an unknown total. Type /fast again to turn it off.",
+		);
+		expect(routeNote()).toBe(
+			"Price partly published: this conversation's requests ask for the Fast tier, and providers.dev publishes no input price for it on acme-tiers, only its other prices. Pi shows 0 for the missing price, and an answer that uses it has an unknown total.",
+		);
 		expect(on).not.toContain("price unknown");
 		expect(on).not.toContain("publishes no price");
 		expect(on).not.toContain("counted as 0");
+		expect(on).not.toContain("counts only");
 		expect(await type("fast")).toBe(
 			"Fast mode is off, saved for later starts: requests no longer ask for a faster service tier.",
 		);
@@ -447,6 +477,26 @@ describe("controls the missing price is not said on", () => {
 		fastMode.setAnswerPriceUnknown(ID, false);
 		expect(footerText()).toBe(`${ID} • fast · input price missing`);
 	});
+
+	it("after an answer with a price unknown, /fast, /ultrafast and /provimux-route still speak of the tier asked for", async () => {
+		const model = only(await mapAt(AT, tiersCatalog(rates(null, null, 1.2)), false));
+		const { fastMode, footerText, type, routeNote } = surfaces([model], false);
+		fastMode.setAnswerPriceUnknown(ID, true);
+		expect(footerText()).toBe(`${ID} • price unknown`);
+		expect(await type("fast")).toBe(`${FAST_ON}${partialSentence("input")} Type /fast again to turn it off.`);
+		expect(footerText()).toBe(`${ID} • fast · price unknown`);
+		expect(routeNote()).toBe(partialRouteNote("Fast", "input"));
+		expect(await type("ultrafast")).toBe(
+			`Ultra Fast mode is on, saved for later starts (in place of Fast mode): requests to ${ID} ask the server for its Ultra Fast service tier, which can cost more. providers.dev publishes no input or output price for that tier on ${ID}, only its other prices: Pi shows 0 for the missing prices, and an answer that uses one has an unknown total. Type /ultrafast again to turn it off.`,
+		);
+		expect(footerText()).toBe(`${ID} • Ultra Fast · price unknown`);
+		expect(routeNote()).toBe(
+			`Price partly published: this conversation's requests ask for the Ultra Fast tier, and providers.dev publishes no input or output price for it on ${ID}, only its other prices. Pi shows 0 for the missing prices, and an answer that uses one has an unknown total.`,
+		);
+		fastMode.setAnswerPriceUnknown(ID, false);
+		expect(footerText()).toBe(`${ID} • Ultra Fast · input and output prices missing`);
+		expect(routeNote()).toBe(partialRouteNote("Ultra Fast", "input or output"));
+	});
 });
 
 describe("/provimux-route", () => {
@@ -455,6 +505,8 @@ describe("/provimux-route", () => {
 		const fastMode = new FastModeController(true);
 		fastMode.setServiceTiers([{ ...model, id: "gpt-main" }]);
 		const answer = { ...C.FellBack, model: "gpt-main" };
+		// A previous answer whose price was unknown changes nothing of what is said of the tier asked for.
+		fastMode.setAnswerPriceUnknown("gpt-main", true);
 		const run = await runRoute("", {
 			format: "codex",
 			show: [{ status: 200, body: answer }],
@@ -470,5 +522,68 @@ describe("/provimux-route", () => {
 		});
 		expect(priced.notes[0]?.[0]).not.toContain("Price partly published");
 		expect(priced.notes[0]?.[0]).toBe(text.slice(0, text.lastIndexOf("\n")));
+	});
+});
+
+describe("/provimux-refresh and the late-read notice", () => {
+	const lines = (before: PiProviderModel, after: PiProviderModel) => changeLines(listChanges([before], [after]));
+
+	it("name a change of the missing prices in plain words, beside the prices that changed", async () => {
+		const catalog = tiersCatalog();
+		const before = only(await mapAt(BEFORE, catalog));
+		const after = only(await mapAt(AT, catalog));
+		const said = lines(before, after);
+		expect(said).toEqual([
+			'Changed: acme-tiers: price $3 in, $15 out, $0.15 cache read, $0 cache write per million → $0 in, $15 out, $0 cache read, $0 cache write per million; price without a service tier $3 in, $15 out, $0.15 cache read, $0 cache write per million → $0 in, $15 out, $0 cache read, $0 cache write per million; service-tier prices {"priority":{"cacheRead":0.27,"cacheWrite":0,"input":5.4,"output":27},"ultrafas… → {"priority":{"cacheRead":0,"cacheWrite":0,"input":0,"output":27},"ultrafast":{"…; service-tier prices missing none → Fast input.',
+		]);
+		expect(lines(after, before)).toEqual([
+			expect.stringMatching(/; service-tier prices missing Fast input → none\.$/),
+		]);
+		expect(said.join("\n")).not.toContain("tierRatesUnknown");
+	});
+
+	it("still say it where a stated 0 becomes a missing price and Pi's numbers stay the same", async () => {
+		const catalog = zeroThenMissingCatalog();
+		const before = only(await mapAt(BEFORE, catalog));
+		const after = only(await mapAt(AT, catalog));
+		expect(after.tierCosts).toEqual(before.tierCosts);
+		expect(after.cost).toEqual(before.cost);
+		expect(before).not.toHaveProperty("tierRatesUnknown");
+		expect(lines(before, after)).toEqual(["Changed: acme-tiers: service-tier prices missing none → Fast input."]);
+		expect(lines(after, before)).toEqual(["Changed: acme-tiers: service-tier prices missing Fast input → none."]);
+		const both = {
+			...after,
+			tierRatesUnknown: { priority: ["input" as const], ultrafast: ["input", "output"] as const },
+		};
+		expect(lines(after, both as unknown as PiProviderModel)).toEqual([
+			"Changed: acme-tiers: service-tier prices missing Fast input → Fast input, Ultra Fast input and output.",
+		]);
+
+		// The command itself, as index.ts wires it: the list read against the models in use.
+		const agentDir = tempDir();
+		saveConfigFile(agentDir, { baseUrl: BASE, apiKey: KEY, apiKeyFor: BASE });
+		const read = await mapAt(AT, catalog);
+		let handler: ((args: string, ctx: ExtensionCommandContext) => Promise<void>) | undefined;
+		const pi = {
+			registerCommand: (_name: string, options: { handler: typeof handler }) => {
+				handler = options.handler;
+			},
+		} as unknown as ExtensionAPI;
+		registerRefreshCommand({
+			pi,
+			agentDir,
+			onRefresh: async () => ({
+				modelCount: read.models.length,
+				modelsUrl: read.modelsUrl,
+				effortGaps: [],
+				changes: listChanges([before], read.models),
+			}),
+		});
+		const notify = vi.fn();
+		await handler!("", { ui: { notify } } as unknown as ExtensionCommandContext);
+		expect(notify).toHaveBeenLastCalledWith(
+			`Read 1 Provimux models from ${read.modelsUrl} and saved them for the next start. Against the models in use here:\nChanged: acme-tiers: service-tier prices missing none → Fast input.\n${RESTART_TO_USE}`,
+			"info",
+		);
 	});
 });

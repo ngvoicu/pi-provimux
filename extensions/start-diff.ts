@@ -97,6 +97,7 @@ const FIELD_NAMES: Record<string, string> = {
 	cost: "price",
 	standardCost: "price without a service tier",
 	tierCosts: "service-tier prices",
+	tierRatesUnknown: "service-tier prices missing",
 	serviceTiers: "service tiers",
 	serviceTiersUnknown: "service-tier support unknown",
 	promptCache: "cache lifetime",
@@ -184,6 +185,16 @@ function shown(field: string, value: unknown): string {
 			["cacheWrite", "cache write"],
 		].flatMap(([k, l]) => (typeof value[k] === "number" ? [`$${value[k]} ${l}`] : []));
 		return parts.length > 0 ? `${parts.join(", ")} per million` : canonical(value);
+	}
+	if (isRec(value) && field === "tierRatesUnknown") {
+		// `{ priority: ["input"] }` → "Fast input": each tier by its command's name, then the prices it lacks.
+		const parts = Object.entries(value).flatMap(([tier, rates]) => {
+			const names = Array.isArray(rates) ? rates.filter((rate) => rate === "input" || rate === "output") : [];
+			if (names.length === 0) return [];
+			const label = tier === "ultrafast" ? "Ultra Fast" : tier === "priority" ? "Fast" : tier;
+			return [`${label} ${names.join(" and ")}`];
+		});
+		return parts.length > 0 ? parts.join(", ") : "none";
 	}
 	if (isRec(value) && field === "promptCache") {
 		const { short, long } = value as { short?: number; long?: number };

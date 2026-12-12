@@ -314,13 +314,22 @@ export function notifyStaleModelIfNeeded(
 	}
 }
 
-/** What Pi does with a tier price providers.dev publishes only in part: its other prices stay as published. */
-const COUNTS_MISSING = "Pi counts only the missing prices as 0.";
-
-/** `input`, `output` or `input or output`: the core prices the tier lacks beside others it states; else none. */
-function partialPrice(fastMode: FastModeController, modelId: string, tier: FastServiceTier): string | undefined {
-	const missing = fastMode.tierRatesUnknown(modelId, tier);
-	return missing.length > 0 ? coreRatesText(missing) : undefined;
+/**
+ * The core prices a tier lacks beside others it states (`input`, `output` or `input or output`), and what Pi does
+ * with them: shows 0, and an answer that uses one has no known total. Undefined when the tier is priced whole.
+ */
+function partialPrice(
+	fastMode: FastModeController,
+	modelId: string,
+	tier: FastServiceTier,
+): { missing: string; shown: string } | undefined {
+	const rates = fastMode.tierRatesUnknown(modelId, tier);
+	if (rates.length === 0) return undefined;
+	const shown =
+		rates.length > 1
+			? "Pi shows 0 for the missing prices, and an answer that uses one has an unknown total."
+			: "Pi shows 0 for the missing price, and an answer that uses it has an unknown total.";
+	return { missing: coreRatesText(rates), shown };
 }
 
 /** What `/fast` or `/ultrafast` adds of the sent tier's price: none published, or only part of it; else nothing. */
@@ -328,15 +337,15 @@ function tierPriceSaid(fastMode: FastModeController, modelId: string, tier: Fast
 	if (fastMode.isTierPriceUnknown(modelId, tier)) {
 		return ` providers.dev publishes no price for that tier on ${modelId}: price unknown, counted as 0.`;
 	}
-	const missing = partialPrice(fastMode, modelId, tier);
-	return missing
-		? ` providers.dev publishes no ${missing} price for that tier on ${modelId}, only its other prices: ${COUNTS_MISSING}`
+	const partial = partialPrice(fastMode, modelId, tier);
+	return partial
+		? ` providers.dev publishes no ${partial.missing} price for that tier on ${modelId}, only its other prices: ${partial.shown}`
 		: "";
 }
 
 /**
- * Format the note on the service tier's price for `/provimux-route`: unpriced, or priced only in part; undefined when
- * priced whole / standard.
+ * Format the note on the requested service tier's price for `/provimux-route`: unpriced, or priced only in part;
+ * undefined when priced whole / standard. A previous answer's price never changes it.
  */
 export function routePriceNote(fastMode: FastModeController, modelId: string): string | undefined {
 	const tier = fastMode.getServiceTierFor(modelId);
@@ -345,7 +354,7 @@ export function routePriceNote(fastMode: FastModeController, modelId: string): s
 	if (fastMode.isTierPriceUnknown(modelId, tier)) {
 		return `Price unknown: this conversation's requests ask for the ${label} tier, and providers.dev publishes no price for it on ${modelId}. Pi counts them at 0.`;
 	}
-	const missing = partialPrice(fastMode, modelId, tier);
-	if (!missing) return undefined;
-	return `Price partly published: this conversation's requests ask for the ${label} tier, and providers.dev publishes no ${missing} price for it on ${modelId}, only its other prices. ${COUNTS_MISSING}`;
+	const partial = partialPrice(fastMode, modelId, tier);
+	if (!partial) return undefined;
+	return `Price partly published: this conversation's requests ask for the ${label} tier, and providers.dev publishes no ${partial.missing} price for it on ${modelId}, only its other prices. ${partial.shown}`;
 }

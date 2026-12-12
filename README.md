@@ -122,7 +122,7 @@ Notes:
 - **Speed & pricing badges:** `fast`, `Ultra Fast`, and `price unknown` (warning color) beside the model name when a
   service tier is active or `providers.dev` publishes no price for the sent tier or answering regime, and
   `input price missing`, `output price missing` or `input and output prices missing` when it publishes only part of
-  the sent tier's price (Pi counts only the missing prices as 0).
+  the sent tier's price (Pi shows 0 for a missing price, and an answer that uses one has an unknown total).
 - **Unknown context window:** replaces Pi's `0.0%/0` with `?/unknown` (`?/?` in tight layouts).
 - **Pause state:** `paused · /continue` (`paused` under 60 columns) in the footer status line, plus orange `paused`
   beside a Provimux model name.
