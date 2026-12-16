@@ -2,6 +2,7 @@
 import { type Api, getPromptCacheTtlMs, type Model } from "@earendil-works/pi-ai";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { type ConfirmedAttempt, confirmedAttemptOf, type SentAttemptHandle, sentAttemptOf } from "./attempt-tracker.ts";
+import { ANTHROPIC_MESSAGES_API } from "./config.ts";
 import { type GatewayAccount, likelyAccounts } from "./gateway.ts";
 import {
 	addedRetention,
@@ -21,34 +22,23 @@ import { type AnsweredAttempt, isObj, type ReadingsCatalog, type Ref } from "./r
 /** What an answer reports of its cache write. */
 export type WriteReport = "hour" | "five" | "not told" | "split" | "nothing";
 
-/** Derive the cache write report from confirmed Protocol-3 receipt (`write_tokens`/`block_ttls`) and usage. */
+/**
+ * Derive the cache write report. The 1-hour cache only from the wire's own split (`cacheWrite1h`): Provimux may fill
+ * a receipt's `write_tokens["1h"]` in from the request's `block_ttls` when upstream gave no split, so the receipt
+ * counts only toward a 5-minute or split write, and `block_ttls` (what was asked) never counts.
+ */
 export function writeReportFromAttempt(
 	receipt: AnsweredAttempt | null | undefined,
 	usage: { cacheWrite: number; cacheWrite1h?: number },
 ): WriteReport {
 	const written = Math.max(usage.cacheWrite || 0, 0);
-	const wt = receipt?.write_tokens;
-	if (wt) {
-		const five = Math.max(wt["5m"] ?? 0, 0);
-		const hour = Math.max(wt["1h"] ?? 0, 0);
-		if (five > 0 && hour > 0) return "split";
-		if (hour > 0) return "hour";
-		if (five > 0) return "five";
-		return written > 0 ? "not told" : "nothing";
-	}
+	const receiptFive = Math.max(receipt?.write_tokens?.["5m"] ?? 0, 0);
+	const receiptHour = Math.max(receipt?.write_tokens?.["1h"] ?? 0, 0);
+	if (receiptFive > 0) return receiptHour > 0 ? "split" : "five";
 	if (written === 0) return "nothing";
-	const ttls = receipt?.block_ttls;
-	if (ttls && ttls.length > 0) {
-		if (ttls.some((t) => t === null)) return "not told";
-		const has5m = ttls.includes("5m");
-		const has1h = ttls.includes("1h");
-		if (has5m && has1h) return "split";
-		if (has1h) return "hour";
-		if (has5m) return "five";
-	}
-	const hour = Math.max(usage.cacheWrite1h ?? 0, 0);
-	if (hour === 0) return "not told";
-	return hour >= written ? "hour" : "split";
+	const wireHour = Math.max(usage.cacheWrite1h ?? 0, 0);
+	if (wireHour === 0) return "not told";
+	return wireHour >= written ? "hour" : "split";
 }
 
 /** Answering account lifetimes on the answering entry: as sent, `"1h"`, and `"5m"`. */
@@ -164,6 +154,8 @@ interface Run {
 	answering: boolean;
 	handle?: SentAttemptHandle;
 	attempt?: ConfirmedAttempt;
+	/** The settled answer's write report, with the wire's split (the attempt's usage carries none). */
+	report?: WriteReport;
 	modelId?: string;
 	spoiled: boolean;
 	inFlight: number;
@@ -184,6 +176,11 @@ export class CacheLifetimes {
 	private recent = new Map<string, Array<string | undefined>>();
 	private against = new Set<string>();
 	private readFor = new Set<string>();
+	/**
+	 * Models whose latest cache write this session was a whole 1-hour write the wire confirmed; a failed answer since
+	 * clears the mark.
+	 */
+	private hourWritten = new Set<string>();
 	private sent = new WeakMap<SentAttemptHandle, { scheduledMs: number | undefined; tier: Tier | undefined }>();
 	private readonly options: CacheLifetimesOptions;
 	private run: Run = { answering: false, spoiled: false, inFlight: 0 };
@@ -238,6 +235,7 @@ export class CacheLifetimes {
 	sessionStarted(): void {
 		this.recent.clear();
 		this.against.clear();
+		this.hourWritten.clear();
 		this.run = { answering: false, spoiled: false, inFlight: 0 };
 	}
 
@@ -299,7 +297,11 @@ export class CacheLifetimes {
 		};
 		if (!ours) return { contradicts: false };
 		const modelId = message.model as string;
-		if (FAILED.has(String(message.stopReason))) return { modelId, contradicts: false };
+		if (FAILED.has(String(message.stopReason))) {
+			// A failed answer's usage may not show what it wrote, so it takes back the confirmed hour.
+			this.hourWritten.delete(modelId);
+			return { modelId, contradicts: false };
+		}
 		const receipt = attempt?.receipt;
 		const account = receipt?.account;
 		const entry = receipt?.entry ?? undefined;
@@ -308,6 +310,9 @@ export class CacheLifetimes {
 			cacheWrite: attempt ? attempt.usage.cacheWrite : counted(usage.cacheWrite),
 			...(typeof usage.cacheWrite1h === "number" ? { cacheWrite1h: usage.cacheWrite1h } : {}),
 		});
+		this.run.report = report;
+		if (report === "hour") this.hourWritten.add(modelId);
+		else if (report !== "nothing") this.hourWritten.delete(modelId);
 		const tier = handle ? this.sent.get(handle)?.tier : undefined;
 		this.answers.set(modelId, {
 			...(account ? { account } : {}),
@@ -346,6 +351,7 @@ export class CacheLifetimes {
 		const run = this.run;
 		const handle = run.modelId === modelId ? run.handle : undefined;
 		const attempt = run.modelId === modelId ? run.attempt : undefined;
+		const report = run.modelId === modelId ? run.report : undefined;
 		const sent = handle ? this.sent.get(handle) : undefined;
 		const settled = !!attempt && !FAILED.has(attempt.stopReason);
 		const receipt = attempt?.receipt;
@@ -356,11 +362,17 @@ export class CacheLifetimes {
 		const at = this.at();
 		const rowSeconds = found && sent?.tier ? tierLifetime(found.catalog, found.accounts, model, sent.tier, at) : null;
 		let reportSeconds: number | null | undefined;
-		if (attempt && found && sent?.tier) {
-			const report = writeReportFromAttempt(receipt, attempt.usage);
+		if (report && found && sent?.tier) {
 			const row = answerRow(found.catalog, found.accounts, model, sent.tier, at);
-			reportSeconds =
-				report === "hour" ? row.hour : report === "five" ? row.five : report === "split" ? null : undefined;
+			// On Messages, only a confirmed 1-hour write proves a lifetime past the 5-minute cache; an unknown 5-minute
+			// lifetime counts as past it where the 1-hour one is known.
+			const pastFive =
+				model.api === ANTHROPIC_MESSAGES_API &&
+				rowSeconds !== null &&
+				(row.five !== null ? rowSeconds > row.five : row.hour !== null);
+			if (report === "hour") reportSeconds = row.hour;
+			else if (report === "five") reportSeconds = row.five;
+			else if (report === "split" || (pastFive && !this.hourWritten.has(modelId))) reportSeconds = null;
 		}
 		const shared = likelyAccounts([...(this.options.rows(modelId) ?? [])]).length > 1;
 		const [before, last] = this.recent.get(modelId) ?? [];

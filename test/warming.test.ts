@@ -31,7 +31,7 @@ import {
 import { type CodexClientModel, loadMappedModels, toPiModel } from "../extensions/model-map.ts";
 import { registerNativeApiWrap } from "../extensions/native-api-wrap.ts";
 import { wrapStreamWithProtocol3 } from "../extensions/protocol3-transport.ts";
-import type { ReadingsCatalog, Ref, Snapshot } from "../extensions/readings/index.ts";
+import type { AnsweredAttempt, ReadingsCatalog, Ref, Snapshot } from "../extensions/readings/index.ts";
 import { attachModelBinding, getRuntime, type ModelBinding } from "../extensions/runtime.ts";
 import {
 	answerLifetime,
@@ -110,6 +110,9 @@ const login = (
 ) => row({ kind: "oauth", priority, seed, entry, adds });
 const key = (priority = 1, seed = "key", entry: Ref | null = KEY_OPUS) =>
 	row({ kind: "apikey", priority, seed, entry, adds: {} });
+const FABLE = "claude-fable-5-2";
+const fableLogin = () =>
+	row({ kind: "oauth", priority: 5, seed: "fable", entry: LOGIN_FABLE, adds: HOUR, model: FABLE });
 
 describe("1. declaredLifetimes: providers.dev's lifetime where the gateway adds one (D2, S1), else nothing", () => {
 	it("on the synthetic acme routes: only the account that adds 1h declares; adds: {} and adds: null declare nothing", () => {
@@ -368,34 +371,26 @@ describe("5. the guard's rule: stop unless the run's own request proves the life
 								seen.add(guard({ ...proven, piAction, settled, named, scheduledMs, rowSeconds, spoiled }));
 		expect([...seen].sort()).toEqual(["stop", undefined].sort());
 	});
-	it("writeReportFromAttempt reads write_tokens, block_ttls, and fallback usage cleanly", () => {
-		expect(writeReportFromAttempt(answeredAttempt({ write_tokens: { "5m": 0, "1h": 10 } }), { cacheWrite: 10 })).toBe(
-			"hour",
-		);
+	it("writeReportFromAttempt: the hour only from the wire's split; write_tokens toward 5 minutes or a split; block_ttls never", () => {
+		const hourTokens = answeredAttempt({ write_tokens: { "5m": 0, "1h": 10 } });
+		expect(writeReportFromAttempt(hourTokens, { cacheWrite: 10, cacheWrite1h: 10 })).toBe("hour");
+		expect(writeReportFromAttempt(hourTokens, { cacheWrite: 10, cacheWrite1h: 0 })).toBe("not told");
+		expect(writeReportFromAttempt(hourTokens, { cacheWrite: 10 })).toBe("not told");
 		expect(writeReportFromAttempt(answeredAttempt({ write_tokens: { "5m": 10, "1h": 0 } }), { cacheWrite: 10 })).toBe(
 			"five",
 		);
 		expect(writeReportFromAttempt(answeredAttempt({ write_tokens: { "5m": 4, "1h": 6 } }), { cacheWrite: 10 })).toBe(
 			"split",
 		);
-		expect(writeReportFromAttempt(answeredAttempt({ block_ttls: ["1h"] }), { cacheWrite: 10 })).toBe("hour");
-		expect(writeReportFromAttempt(answeredAttempt({ block_ttls: ["5m"] }), { cacheWrite: 10 })).toBe("five");
-		expect(writeReportFromAttempt(answeredAttempt({ block_ttls: ["5m", "1h"] }), { cacheWrite: 10 })).toBe("split");
-		expect(
-			writeReportFromAttempt(answeredAttempt({ write_tokens: null, block_ttls: null }), {
-				cacheWrite: 10,
-				cacheWrite1h: 0,
-			}),
-		).toBe("not told");
-		expect(
-			writeReportFromAttempt(answeredAttempt({ write_tokens: null, block_ttls: null }), {
-				cacheWrite: 10,
-				cacheWrite1h: 10,
-			}),
-		).toBe("hour");
-		expect(writeReportFromAttempt(answeredAttempt({ write_tokens: null, block_ttls: null }), { cacheWrite: 0 })).toBe(
-			"nothing",
-		);
+		for (const block_ttls of [["1h"], ["5m"], ["5m", "1h"]] as const) {
+			const asked = answeredAttempt({ block_ttls });
+			expect(writeReportFromAttempt(asked, { cacheWrite: 10, cacheWrite1h: 0 }), block_ttls.join()).toBe("not told");
+		}
+		const unsplit = answeredAttempt({ write_tokens: null, block_ttls: null });
+		expect(writeReportFromAttempt(unsplit, { cacheWrite: 10, cacheWrite1h: 0 })).toBe("not told");
+		expect(writeReportFromAttempt(unsplit, { cacheWrite: 10, cacheWrite1h: 10 })).toBe("hour");
+		expect(writeReportFromAttempt(unsplit, { cacheWrite: 10, cacheWrite1h: 4 })).toBe("split");
+		expect(writeReportFromAttempt(unsplit, { cacheWrite: 0 })).toBe("nothing");
 		const r = { asked: 3600, hour: 3600, five: 300 };
 		expect(answerLifetime("hour", r)).toBe(3600);
 		expect(answerLifetime("five", r)).toBe(300);
@@ -418,8 +413,10 @@ interface Plan {
 	five?: number;
 	hour?: number;
 	read?: number;
-	/** false = omit write_tokens & block_ttls (simulate unsplit usage only). */
+	/** false = the wire gives no split (`cacheWrite1h: 0`) and the receipt no write_tokens. */
 	raw?: boolean;
+	/** The receipt's own write_tokens / block_ttls, where the gateway fills in what the wire does not say. */
+	receipt?: Partial<Pick<AnsweredAttempt, "write_tokens" | "block_ttls">>;
 	fail?: boolean;
 }
 
@@ -545,6 +542,7 @@ function piWith(rowsOf: Record<string, GatewayAccount[]>, options: { catalog?: R
 				api: "messages",
 				block_ttls: null,
 				write_tokens: current.raw === false ? null : { "5m": five, "1h": hour },
+				...current.receipt,
 			});
 			const sseBody = `${sseAnsweredFrame(receipt)}event: message_stop\ndata: {"type":"message_stop"}\n\n`;
 			return new Response(sseBody, {
@@ -592,6 +590,8 @@ function piWith(rowsOf: Record<string, GatewayAccount[]>, options: { catalog?: R
 				{ model: piModel(id) },
 			),
 		shutdown: () => emit("session_shutdown", { type: "session_shutdown" }),
+		newSession: () =>
+			emit("session_start", { type: "session_start" }, { sessionManager: { getSessionId: () => sessionId } }),
 		listRead: (id: string, next: GatewayAccount[]) => {
 			rows.set(id, next);
 			const now = lifetimes.declare(loaded);
@@ -706,10 +706,6 @@ describe("8. what Pi scheduled on is read from the model the request was sent wi
 });
 
 describe("9. only providers.dev's values (section 4.8)", () => {
-	const FABLE = "claude-fable-5-2";
-	const fableLogin = () =>
-		row({ kind: "oauth", priority: 5, seed: "fable", entry: LOGIN_FABLE, adds: HOUR, model: FABLE });
-
 	it("the 1h option through agent+cliproxyapi says 3300: 3300 declared, and an answer that wrote the hour is not stopped", async () => {
 		const cat = catalogOf(withFableThrough(3300));
 		expect(declaredLifetimes(cat, forecastAccounts([fableLogin()]), MESSAGES, AT)).toEqual({
@@ -788,13 +784,13 @@ describe("11. a change of state: the login on usage credits, and back (section 4
 		await pi.answer(LOGIN, { hour: 1000 });
 		expect(pi.decide()).toBeUndefined();
 	});
-	it("with Pi's usage alone (no split), the write is not told and the row decides", async () => {
+	it("with Pi's usage alone (no split), the write is not told: the row stays declared, and Pi is stopped", async () => {
 		const pi = piWith({ [OPUS]: [login(5)] });
 		pi.request();
 		await pi.answer(LOGIN, { five: 1000, raw: false });
 		expect(pi.declared()).toEqual({ short: 3600, long: 3600 });
 		expect(pi.listReads()).toBe(0);
-		expect(pi.decide()).toBeUndefined();
+		expect(pi.decide()).toEqual(STOP);
 	});
 	it("an earlier answer's report counts for nothing once the list changed", async () => {
 		const pi = piWith({ [OPUS]: [login(5)] });
@@ -971,5 +967,143 @@ describe("13. with the Keeper active, Pi's own warming of a proven run", () => {
 		expect(lifetimes.decide("gpt-5", "warm")).toBeUndefined();
 		// Unsettled / unknown model is still stopped by safety guard.
 		expect(lifetimes.decide("other-model", "warm")).toBe("stop");
+	});
+});
+
+describe("14. a Messages route past the 5-minute cache: only a 1-hour write the wire confirms proves it", () => {
+	const FABLE_LOGIN = marker("fable");
+	const through1800 = () => catalogOf(withFableThrough(1800));
+	const onFable = () => piWith({ [FABLE]: [fableLogin()] }, { catalog: through1800() });
+	const PROMPT = 120_000;
+
+	it("the route: Pi schedules on 1800 s, past the 5-minute cache's 300 s", () => {
+		const row = answerRow(through1800(), forecastAccounts([fableLogin()]), MESSAGES, "short", AT);
+		expect(row).toEqual({ asked: 1800, hour: 1800, five: 300 });
+		expect(onFable().declared(FABLE)).toEqual({ short: 1800, long: 1800 });
+	});
+
+	for (const [name, receipt] of [
+		["write_tokens filled in with the hour", { write_tokens: { "5m": 0, "1h": PROMPT } }],
+		["block_ttls asking the hour and no write_tokens", { block_ttls: ["1h"], write_tokens: null }],
+	] as const)
+		it(`${name}, the wire's split saying none: not told, and stop`, async () => {
+			const usage = { cacheWrite: PROMPT, cacheWrite1h: 0 };
+			expect(writeReportFromAttempt(answeredAttempt(receipt), usage)).toBe("not told");
+			const pi = onFable();
+			pi.request(FABLE);
+			await pi.answer(FABLE_LOGIN, { hour: PROMPT, raw: false, receipt });
+			expect(pi.declared(FABLE)).toEqual({ short: 1800, long: 1800 });
+			expect(pi.decide(FABLE)).toEqual(STOP);
+		});
+
+	it("a first answer that only reads: stop; a read after a confirmed 1-hour write: Pi warms; a new session: stop", async () => {
+		const pi = onFable();
+		pi.request(FABLE);
+		await pi.answer(FABLE_LOGIN, { read: PROMPT });
+		expect(pi.decide(FABLE)).toEqual(STOP);
+		pi.request(FABLE);
+		await pi.answer(FABLE_LOGIN, { hour: PROMPT });
+		expect(pi.decide(FABLE)).toBeUndefined();
+		pi.request(FABLE);
+		await pi.answer(FABLE_LOGIN, { read: PROMPT });
+		expect(pi.decide(FABLE)).toBeUndefined();
+		pi.newSession();
+		pi.request(FABLE);
+		await pi.answer(FABLE_LOGIN, { read: PROMPT });
+		expect(pi.decide(FABLE)).toEqual(STOP);
+	});
+
+	for (const [name, write] of [
+		["not told", { hour: PROMPT, raw: false }],
+		["a 5-minute write", { five: PROMPT }],
+		["a split in the receipt", { five: PROMPT / 2, hour: PROMPT / 2 }],
+		["a split on the wire alone", { five: PROMPT / 2, hour: PROMPT / 2, receipt: { write_tokens: null } }],
+	] as const)
+		it(`${name} after a confirmed 1-hour write: stop, and the reads after it stop until the hour is confirmed again`, async () => {
+			const pi = onFable();
+			pi.request(FABLE);
+			await pi.answer(FABLE_LOGIN, { hour: PROMPT });
+			expect(pi.decide(FABLE)).toBeUndefined();
+			pi.request(FABLE);
+			await pi.answer(FABLE_LOGIN, write as Plan);
+			expect(pi.decide(FABLE)).toEqual(STOP);
+			for (let read = 0; read < 2; read++) {
+				// The second read is sent on the declaration a read restores: only the cleared mark stops it.
+				pi.request(FABLE);
+				await pi.answer(FABLE_LOGIN, { read: PROMPT });
+				expect(pi.declared(FABLE)).toEqual({ short: 1800, long: 1800 });
+				expect(pi.decide(FABLE)).toEqual(STOP);
+			}
+			pi.request(FABLE);
+			await pi.answer(FABLE_LOGIN, { hour: PROMPT });
+			pi.request(FABLE);
+			await pi.answer(FABLE_LOGIN, { read: PROMPT });
+			expect(pi.decide(FABLE)).toBeUndefined();
+		});
+
+	for (const [name, failed] of [
+		["an unconfirmed write", { hour: PROMPT, raw: false, fail: true }],
+		["no write in its usage", { fail: true }],
+	] as const)
+		it(`a failed answer with ${name} after a confirmed 1-hour write: the read after it stops until the hour is confirmed again`, async () => {
+			const pi = onFable();
+			pi.request(FABLE);
+			await pi.answer(FABLE_LOGIN, { hour: PROMPT });
+			expect(pi.decide(FABLE)).toBeUndefined();
+			pi.request(FABLE);
+			await pi.answer(FABLE_LOGIN, failed as Plan);
+			expect(pi.decide(FABLE)).toEqual(STOP);
+			pi.request(FABLE);
+			await pi.answer(FABLE_LOGIN, { read: PROMPT });
+			expect(pi.declared(FABLE)).toEqual({ short: 1800, long: 1800 });
+			expect(pi.decide(FABLE)).toEqual(STOP);
+			pi.request(FABLE);
+			await pi.answer(FABLE_LOGIN, { hour: PROMPT });
+			pi.request(FABLE);
+			await pi.answer(FABLE_LOGIN, { read: PROMPT });
+			expect(pi.decide(FABLE)).toBeUndefined();
+		});
+
+	describe("where providers.dev gives no 5-minute lifetime, the route counts as past it", () => {
+		const fiveUnknown = () => {
+			const data = withFableThrough(1800);
+			const reading = readingOf(data, LOGIN_FABLE) as {
+				cache: { profiles: Record<string, Record<string, unknown>> };
+			};
+			delete reading.cache.profiles["5m"]!.rely_on_s;
+			return catalogOf(data);
+		};
+
+		it("the route: Pi schedules on 1800 s, and the 5-minute cache's lifetime is unknown", () => {
+			const row = answerRow(fiveUnknown(), forecastAccounts([fableLogin()]), MESSAGES, "short", AT);
+			expect(row).toEqual({ asked: 1800, hour: 1800, five: null });
+		});
+
+		for (const [name, write, decision] of [
+			["a first answer that only reads: stop", { read: PROMPT }, STOP],
+			["an answer not told: stop", { hour: PROMPT, raw: false }, STOP],
+			["a confirmed 1-hour write: Pi warms", { hour: PROMPT }, undefined],
+		] as const)
+			it(name, async () => {
+				const pi = piWith({ [FABLE]: [fableLogin()] }, { catalog: fiveUnknown() });
+				expect(pi.declared(FABLE)).toEqual({ short: 1800, long: 1800 });
+				pi.request(FABLE);
+				await pi.answer(FABLE_LOGIN, write as Plan);
+				expect(pi.decide(FABLE)).toEqual(decision);
+			});
+	});
+
+	it("a route the gateway adds 5 minutes to: Pi schedules on the 5-minute cache, and a write not told or a read is warmed", async () => {
+		const addsFive = login(5, "login", LOGIN_OPUS, { "cache.retention": "5m" });
+		const pi = piWith({ [OPUS]: [addsFive] });
+		const row = answerRow(publishedCatalog(), forecastAccounts([addsFive]), MESSAGES, "short", AT);
+		expect(row.asked).toBe(row.five);
+		expect(pi.declared()?.short).toBe(row.five);
+		pi.request();
+		await pi.answer(LOGIN, { five: PROMPT, raw: false });
+		expect(pi.decide()).toBeUndefined();
+		pi.request();
+		await pi.answer(LOGIN, { read: PROMPT });
+		expect(pi.decide()).toBeUndefined();
 	});
 });

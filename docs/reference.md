@@ -148,6 +148,10 @@ other routes declare nothing so Pi does not send speculative refreshes.
 
 - **Before a refresh:** requires the run's originating answer to have finished cleanly with a named account and entry
   matching the startup list and the timed lifetime.
+- **On a Messages route past the 5-minute cache** (or whose 5-minute lifetime providers.dev does not give): also
+  requires the model's latest cache write in the session to be a whole 1-hour write that Pi's own usage split
+  (`cacheWrite1h`) confirms, with no failed or aborted answer since. A receipt's `write_tokens["1h"]` or
+  `block_ttls` alone never counts, so an answer with no split, or a pure read before such a write, stops the refresh.
 - **After a refresh:** requires the same account and entry, no error, and at least 90% cache read; otherwise stops
   warming for the run and marks that account against refreshes for the session until a full 1-hour write is confirmed.
 - **Inspecting session logs:** from a checkout of this repo, run:
