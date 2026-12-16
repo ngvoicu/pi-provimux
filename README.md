@@ -10,7 +10,7 @@ your configured virtual models instead of every provider model exposed by your a
 
 With Provimux `>= 8.1.15-pmx.2`, model names show which accounts serve them (`Anthropic api, fallback OpenRouter api`),
 the footer shows which route answered (`answered: OpenRouter api`), model metadata and prices come from
-[providers.dev](https://providers.dev) API v2, and [pi-cache-keeper](https://github.com/ngvoicu/pi-cache-keeper) `>= 0.13.0`
+[providers.dev](https://providers.dev) API v3, and [pi-cache-keeper](https://github.com/ngvoicu/pi-cache-keeper) `>= 0.13.0`
 shares the same live catalog and post-completion turn outcomes over `provimux:bridge:v4`. With plain CLIProxyAPI (or older
 Provimux), the extension falls back to unnegotiated model listing: limits and prices register as `0` (unknown),
 Provimux-only footers stay quiet, and `/provimux-route` is unavailable on plain CLIProxyAPI.
@@ -70,7 +70,7 @@ Versions encode the upstream `pi-cliproxyapi-provider` base plus the fork count:
    startup key's forecasts and rebinds protocol-3 model routes once under the runtime key—staying fail-closed if the
    server returns `406`, is non-protocol-3, is unreachable, or Pi is offline.
 4. **Offline mode (`pi --offline` or `PI_OFFLINE=1`):** sends zero startup or background HTTP requests and registers the
-   matching saved `provimux-models.json` with on-disk `providers.dev` v2 readings. Commands you explicitly invoke
+   matching saved `provimux-models.json` with on-disk `providers.dev` v3 readings. Commands you explicitly invoke
    (`/login`, `/provimux-refresh`, `/provimux-route`) and your prompts still contact the server.
 
 ## Slash commands & UI footers
@@ -78,7 +78,7 @@ Versions encode the upstream `pi-cliproxyapi-provider` base plus the fork count:
 | Command | Description |
 | --- | --- |
 | `/login Provimux` | Prompts for server URL and client key, verifies `/v1/models?client_version=pi`, and saves to `provimux.json` + `provimux-models.json`. Registers immediately only when no Provimux models are loaded yet. |
-| `/provimux-refresh` | Fetches the live model list, protocol-3 accounts, and `providers.dev` v2 readings, saves them for the next start, reports added/removed/changed values, and lists thinking models missing published effort defaults or switches. Does not mutate live models. |
+| `/provimux-refresh` | Fetches the live model list, protocol-3 accounts, and `providers.dev` v3 readings, saves them for the next start, reports added/removed/changed values, and lists thinking models missing published effort defaults or switches. Does not mutate live models. |
 | `/fast` | Toggles Fast mode (`service_tier: "priority"`, persisted as `fast: true`). Applies immediately to Codex-format models whose `providers.dev` entry offers `priority` across every candidate account. |
 | `/ultrafast` | Toggles Ultra Fast mode (`service_tier: "ultrafast"`, persisted as `fast: "ultrafast"`). Mutually exclusive with `/fast`. |
 | `/pause` | Holds every new model request through Pi's request hook (any provider) across all Pi windows sharing `<agentDir>` until `/continue`. Does not cancel an active stream; polls `provimux.json` every 200 ms. |
@@ -227,7 +227,7 @@ multiplied by fallback constants.
 ### Automatic Provimux readings fallback
 
 When `https://providers.dev/api/v3` cannot be reached from your machine, `pi-provimux` automatically falls back to your
-Protocol-3 Provimux gateway's held copy of the v2 readings—with zero extra configuration.
+Protocol-3 Provimux gateway's held copy of the v3 readings—with zero extra configuration.
 
 - **Direct-first, zero-config:** `https://providers.dev/api/v3` stays primary so non-default direct Pi providers keep
   their coverage. There are no new `provimux.json` keys or environment variables. Once a Protocol-3 Provimux gateway has

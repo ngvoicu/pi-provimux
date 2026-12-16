@@ -17,6 +17,13 @@ sums in `test/readings-shared.sha256`), and `test/fixtures/examples.json` is the
 **Provimux bridge v4.** The bridge channel is `provimux:bridge:v4` (`PROVIMUX_BRIDGE_VERSION` 4) and the runtime symbol
 `pi-provimux.runtime.v4`: it pairs only with a `pi-cache-keeper` on the same version.
 
+**Pi warms a Messages route past 5 minutes only after a confirmed 1-hour write.** On `anthropic-messages`, where the
+lifetime Pi warms on outlasts the 5-minute cache, the warm guard stops Pi's refresh unless the model's latest cache
+write in the session was a whole 1-hour write that Pi's own usage split (`cacheWrite1h`) confirms, with no failed or
+aborted answer since. A receipt's `write_tokens["1h"]` or `block_ttls` alone no longer counts, so an answer with no
+split, or a pure read before such a write, stops the refresh. 5-minute routes, confirmed 1-hour writes and other APIs
+behave as before.
+
 ## 105.1.6
 
 Maintenance release registering gateway models under their agreed `providers.dev` display names and mirroring shared `readings/` profile-evidence support. Backward-compatible with Provimux `>= 8.1.15-pmx.2` and `pi-cache-keeper >= 0.13.0`.
