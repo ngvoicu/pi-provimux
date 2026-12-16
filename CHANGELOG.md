@@ -24,6 +24,12 @@ aborted answer since. A receipt's `write_tokens["1h"]` or `block_ttls` alone no 
 split, or a pure read before such a write, stops the refresh. 5-minute routes, confirmed 1-hour writes and other APIs
 behave as before.
 
+**A refused Codex-protocol request names who refused it.** Through the gateway, Pi words every WebSocket error frame as
+`Codex error: …` and every HTTP 429 as `You have hit your ChatGPT usage limit.`, whichever provider refused. Those two
+messages now carry the provider and cause the gateway sent, as `Upstream RESOURCE_EXHAUSTED: …` or
+`antigravity model_cooldown: … (resets in 30s)`; a real ChatGPT limit keeps Pi's words, and Pi retries, compacts or
+stops as it did before.
+
 ## 105.1.6
 
 Maintenance release registering gateway models under their agreed `providers.dev` display names and mirroring shared `readings/` profile-evidence support. Backward-compatible with Provimux `>= 8.1.15-pmx.2` and `pi-cache-keeper >= 0.13.0`.
