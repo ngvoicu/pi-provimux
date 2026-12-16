@@ -4,7 +4,7 @@
  * the gateway's held copy. Each round has one source, so direct and mirror answers never mix in one generation.
  */
 import { resolveEndpoints } from "../config.ts";
-import { PROVIDERS_DEV_V2_API, READINGS_MAX_BYTES } from "./cache.ts";
+import { PROVIDERS_DEV_V3_API, READINGS_MAX_BYTES } from "./cache.ts";
 import { RefreshFailure, type RoundAsk, type RoundOutcome, type RoundRouter } from "./client.ts";
 import { isObj } from "./guards.ts";
 import {
@@ -54,7 +54,7 @@ const MIRROR: Deadlines = { headersMs: FALLBACK_TTFB_MS, totalMs: FALLBACK_TOTAL
 const DIRECT_COOLDOWN_MS = 15 * 60 * 1000;
 const SHORT_SUPPRESSION_MS = 30_000;
 const LONG_SUPPRESSION_MS = 15 * 60 * 1000;
-const MIRROR_PATH = "v1/provimux/readings/v2";
+const MIRROR_PATH = "v1/provimux/readings/v3";
 const ERROR_BODY_MAX_BYTES = 64 * 1024;
 
 /** providers.dev cannot be reached from here: the only direct failure that moves a round to the gateway. */
@@ -147,7 +147,7 @@ function quickDirectTransport(fetchImpl: typeof fetch): ReadingsTransport {
 		}
 	};
 	return (path, etag) => {
-		const url = new URL(`${PROVIDERS_DEV_V2_API}${path}`);
+		const url = new URL(`${PROVIDERS_DEV_V3_API}${path}`);
 		return timedGet(fetchImpl, url, readingsHeaders(etag), QUICK_DIRECT, (response) => read(response, path, etag));
 	};
 }

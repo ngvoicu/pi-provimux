@@ -536,9 +536,9 @@ describe("10. prices at their published instant (R4), and providers.dev's copy o
 	function dated() {
 		const data = withServiceTiers(exampleDataset(), "openai-codex/gpt-6.2-sol");
 		const rd = readingOf(data, "openai-codex/gpt-6.2-sol") as unknown as {
-			pricing: { rates: { text: Array<{ when: Record<string, unknown>; value: Record<string, unknown> }> } };
+			price: { text: Array<{ when: Record<string, unknown>; value: Record<string, unknown> }> };
 		};
-		rd.pricing.rates.text = [
+		rd.price.text = [
 			{
 				when: { service_tier: "standard" },
 				value: { input: 2, output: 10, cache_read: 0.2, cache_write: { "*": 2.5 } },

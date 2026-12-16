@@ -1,4 +1,4 @@
-// Each answer's cost, settled from the confirmed Protocol-3 attempt and the v2 readings catalog.
+// Each answer's cost, settled from the confirmed Protocol-3 attempt and the readings catalog.
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -202,7 +202,7 @@ describe("an introductory date_range price: Gemini 3.8 Flash, $0.75/$3.75 before
 
 	const answer = { input: 1000, output: 1000, cacheRead: 1000, cacheWrite: 0 };
 
-	it("settles on 2026-12-10 at $0.75/$3.75 (cache read unknown) and on 2027-01-01 at $1.50/$7.50/$0.15", async () => {
+	it("settles on 2026-12-10 at $0.75/$3.75/$0.075 and on 2027-01-01 at $1.50/$7.50/$0.15", async () => {
 		const catalog = await heldCatalog();
 		const december = settleConfirmedAttempt(
 			catalog,
@@ -210,10 +210,9 @@ describe("an introductory date_range price: Gemini 3.8 Flash, $0.75/$3.75 before
 		)!;
 		expect(december.cost.input).toBeCloseTo((1000 * 0.75) / 1e6, 12);
 		expect(december.cost.output).toBeCloseTo((1000 * 3.75) / 1e6, 12);
-		expect(december.cost.cacheRead).toBe(0);
-		expect(december.cost.total).toBe(0);
-		expect(december.totalUsd).toBe(0);
-		expect(december.priceUnknown).toBe(true); // cacheRead > 0 had null rate
+		expect(december.cost.cacheRead).toBeCloseTo((1000 * 0.075) / 1e6, 12);
+		expect(december.totalUsd).toBeCloseTo((1000 * (0.75 + 3.75 + 0.075)) / 1e6, 12);
+		expect(december.priceUnknown).toBe(false);
 
 		const january = settleConfirmedAttempt(
 			catalog,
@@ -250,7 +249,7 @@ describe("scoped billing region resolution", () => {
 		for (const ref of [
 			vertexRef,
 			"google/gemini-3.1-pro-preview" as Ref,
-			"xai/grok-4.6" as Ref,
+			"amazon-bedrock/xai.grok-4.6" as Ref,
 			"vercel/google/gemini-embedding-2" as Ref,
 		]) {
 			expect(resolveBillingRegion(catalog, [catalog.lookup(ref)!])).toBeUndefined();
@@ -456,20 +455,13 @@ describe("an entry whose price card is all null", () => {
 	it("detects an empty cache_write at cacheWrite 0 and settles the price unknown at 0", () => {
 		const ref = "meta/muse-null" as Ref;
 		const reading = makeReading(ref, {
-			pricing: {
+			price: {
 				billing: [{ when: {}, value: "per_use" }],
-				reference: null,
-				stamp: { source: null, date: null },
-				conditions: [],
-				rates: {
-					text: [{ when: {}, value: { input: null, output: null, cache_read: null, cache_write: {} } }],
-					other: [],
-					withheld: [],
-				},
+				text: [{ when: {}, value: { input: null, output: null, cache_read: null, cache_write: {} } }],
 			},
-		} as unknown as Partial<Reading>);
+		});
 		const catalog = {
-			snapshot: { contract_version: 2, dataset_version: "2026-12-01", generated_at: "2026-12-01T00:00:00Z" },
+			snapshot: { contract_version: 3, dataset_version: "2026-12-01", generated_at: "2026-12-01T00:00:00Z" },
 			latest: true,
 			lookup: (r: string) => (r === ref ? reading : undefined),
 		};

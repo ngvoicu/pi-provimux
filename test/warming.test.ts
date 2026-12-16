@@ -1,6 +1,6 @@
 /**
  * The cache lifetime Pi schedules its refreshes on (lifetimes.ts) and the guard on its warmer (warm-guard.ts):
- * driven by providers.dev v2 readings (`examples.json`), Protocol 3 receipts (`write_tokens` / `block_ttls`),
+ * driven by providers.dev readings (`examples.json`), Protocol 3 receipts (`write_tokens` / `block_ttls`),
  * and Pi's own exported arithmetic.
  */
 import { readFileSync } from "node:fs";
@@ -22,6 +22,7 @@ import { ANTHROPIC_MESSAGES_API, OPENAI_RESPONSES_API, PROVIDER_ID } from "../ex
 import { type GatewayAccount, parseGatewayAccounts } from "../extensions/gateway.ts";
 import {
 	answeringAccounts,
+	CLIENT_PATH,
 	type DeclaredLifetimes,
 	declaredLifetimes,
 	forecastAccounts,
@@ -47,6 +48,14 @@ import { answeredAttempt, marker, servedRow, sseAnsweredFrame } from "./provimux
 
 const published = () => exampleDataset();
 const publishedCatalog = () => catalogOf(published());
+const LOGIN_FABLE = "claude-subscription/claude-fable-5-2" as Ref;
+/** The examples, with the Fable login's 1h profile measured at `seconds` through this extension's gateway client. */
+function withFableThrough(seconds: number) {
+	const data = published();
+	const rd = readingOf(data, LOGIN_FABLE) as { cache: { profiles: Record<string, Record<string, unknown>> } };
+	rd.cache.profiles["1h"]!.through = { [CLIENT_PATH]: { rely_on_s: seconds } };
+	return data;
+}
 const AT = "2026-12-06T06:00:00.000Z";
 
 /** Pi's own adapters, as this extension registers a model on them (the compat Pi's catalog gives). */
@@ -291,14 +300,14 @@ describe("4. Pi's own arithmetic on the declared value", () => {
 		}
 	});
 
-	it("one refresh per run for every Claude subscription lifetime the gateway adds in providers.dev v2 (3300, 3600)", () => {
-		const data = published();
+	it("one refresh per run for every Claude subscription lifetime the gateway adds (3300 measured through it, 3600)", () => {
+		const data = withFableThrough(3300);
 		const cat = catalogOf(data);
 		const seen = new Set<number>();
 		for (const rd of data.providers.get("claude-subscription")!.readings) {
-			const opts = rd.controls["cache.retention"].options ?? [];
-			if (!opts.some((o) => o.value === "1h")) continue;
-			const ref = `${rd.provider}/${rd.model}` as Ref;
+			const options = rd.cache?.retention?.options ?? [];
+			if (!options.some((option) => option.profile === "1h")) continue;
+			const ref = `claude-subscription/${rd.model}` as Ref;
 			const declared = declaredLifetimes(
 				cat,
 				forecastAccounts([row({ kind: "oauth", priority: 5, seed: ref, entry: ref, adds: HOUR, model: rd.model })]),
@@ -698,12 +707,11 @@ describe("8. what Pi scheduled on is read from the model the request was sent wi
 
 describe("9. only providers.dev's values (section 4.8)", () => {
 	const FABLE = "claude-fable-5-2";
-	const LOGIN_FABLE = "claude-subscription/claude-fable-5-2" as Ref;
 	const fableLogin = () =>
 		row({ kind: "oauth", priority: 5, seed: "fable", entry: LOGIN_FABLE, adds: HOUR, model: FABLE });
 
 	it("the 1h option through agent+cliproxyapi says 3300: 3300 declared, and an answer that wrote the hour is not stopped", async () => {
-		const cat = publishedCatalog();
+		const cat = catalogOf(withFableThrough(3300));
 		expect(declaredLifetimes(cat, forecastAccounts([fableLogin()]), MESSAGES, AT)).toEqual({
 			short: 3300,
 			long: 3300,
@@ -717,10 +725,7 @@ describe("9. only providers.dev's values (section 4.8)", () => {
 
 	it("without through['agent+cliproxyapi']: falls back to rely_on_s (3600); without 1h profile: nothing", () => {
 		const data = published();
-		const rd = readingOf(data, LOGIN_FABLE) as unknown as {
-			cache: { profiles: Record<string, { through: Record<string, number>; rely_on_s: number | null }> };
-		};
-		delete rd.cache.profiles["1h"]!.through["agent+cliproxyapi"];
+		const rd = readingOf(data, LOGIN_FABLE) as { cache: { profiles: Record<string, unknown> } };
 		expect(declaredLifetimes(catalogOf(data), forecastAccounts([fableLogin()]), MESSAGES, AT)).toEqual({
 			short: 3600,
 			long: 3600,
@@ -884,7 +889,7 @@ describe("13. with the Keeper active, Pi's own warming of a proven run", () => {
 		const ref = "openai/gpt-5" as Ref;
 		const reading = makeReading(ref);
 		const snap: Snapshot = {
-			contract_version: 2,
+			contract_version: 3,
 			dataset_version: "2026-12-01",
 			generated_at: "2026-12-01T00:00:00Z",
 		};

@@ -5,11 +5,11 @@
  * Verifies:
  * - `X-Provimux-Protocol: 3` is sent ONLY when protocol 3 is negotiated.
  * - Correlated `event: provimux.answered_attempt` (SSE) and `{"type":"provimux.answered_attempt","data":...}` (WS)
- *   are stripped cleanly before Pi's parser sees native frames, and emit post-completion `provimux:bridge:v3`
+ *   are stripped cleanly before Pi's parser sees native frames, and emit post-completion `provimux:bridge:v4`
  *   outcomes ONLY AFTER the turn cleanly completes (`answerEnded === true`).
  * - Unattributed turns emit `unattributed_ordinary` (`reason: "no_receipt"` on p3, `"protocol_unnegotiated"` on plain).
  * - Plain non-protocol-3 gateways never send `X-Provimux-Protocol: 3`.
- * - External router-model extensions consume the exact same typed `provimux:bridge:v3` contract.
+ * - External router-model extensions consume the exact same typed `provimux:bridge:v4` contract.
  */
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo, Socket } from "node:net";

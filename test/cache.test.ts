@@ -26,7 +26,14 @@ import {
 	resolveMappedModels,
 	saveModelsCache,
 } from "../extensions/models-cache.ts";
-import { exampleDataset, providersDevAnswer, readingOf, withEntry, withServiceTiers } from "./providers-dev-fixture.ts";
+import {
+	exampleDataset,
+	providersDevAnswer,
+	readingOf,
+	setEffort,
+	withEntry,
+	withServiceTiers,
+} from "./providers-dev-fixture.ts";
 import { hasProtocol3Header, served } from "./provimux-fixture.ts";
 
 const PROVIMUX_ENV_NAMES = [
@@ -588,9 +595,7 @@ describe("provider startup cache behavior", () => {
 			];
 			const entry = "acme/acme-small";
 			const dataset = withServiceTiers(exampleDataset(), entry);
-			(
-				readingOf(dataset, entry) as unknown as { limits: { input_window: number | null; context: number | null } }
-			).limits.input_window = null;
+			delete (readingOf(dataset, entry) as { limits: { input_window?: unknown } }).limits.input_window;
 			const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
 				const url = String(input);
 				const answer = providersDevAnswer(dataset, url, undefined, 200, init);
@@ -740,9 +745,8 @@ describe("provider startup cache behavior", () => {
 			// claude-haiku-4-5's entry gives 64,000 (acme/acme-large's values); claude-opus-4-5's none, whatever the
 			// gateway reports.
 			const data = withEntry(withEntry(exampleDataset(), "anthropic/claude-haiku-4-5"), "anthropic/claude-opus-4-5");
-			(
-				readingOf(data, "anthropic/claude-opus-4-5") as unknown as { limits: { max_output: number | null } }
-			).limits.max_output = null;
+			delete (readingOf(data, "anthropic/claude-opus-4-5") as { limits: { max_output?: unknown } }).limits
+				.max_output;
 			const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
 				const url = String(input);
 				const answer = providersDevAnswer(data, url, undefined, 200, init);
@@ -1377,13 +1381,7 @@ describe("what providers.dev does not publish of the effort: in /provimux-refres
 		await withTempAgentDir(async (agentDir) => {
 			writeConfig(agentDir, { baseUrl: "http://127.0.0.1:8317", apiKey: "key" });
 			const data = withEntry(exampleDataset(), "openai/gpt-reasoner");
-			const rd = readingOf(data, "openai/gpt-reasoner") as unknown as {
-				apis: Record<string, { effort_updates: boolean | null; effort_default: string | null }>;
-			};
-			for (const spec of Object.values(rd.apis)) {
-				spec.effort_updates = true;
-				spec.effort_default = "medium";
-			}
+			setEffort(readingOf(data, "openai/gpt-reasoner")!, { updates: true, default: "medium" });
 			const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
 				const url = String(input);
 				const answer = providersDevAnswer(data, url, undefined, 200, init);

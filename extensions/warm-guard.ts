@@ -172,7 +172,7 @@ interface Run {
 export interface CacheLifetimesOptions {
 	/** The gateway's protocol-3 rows for a model, as currently held. */
 	rows: (modelId: string) => readonly GatewayAccount[] | undefined;
-	/** Held providers.dev v2 catalog (never fetches on the answer path). */
+	/** Held providers.dev catalog (never fetches on the answer path). */
 	catalog: () => ReadingsCatalog;
 	/** The instant of a reading. */
 	now?: () => number;
@@ -192,7 +192,7 @@ export class CacheLifetimes {
 		this.options = options;
 	}
 
-	/** Retained on `provimux:bridge:v3` for backward compatibility; `pi-cache-keeper` stops Pi directly on owned idle periods. */
+	/** Retained on `provimux:bridge:v4` for backward compatibility; `pi-cache-keeper` stops Pi directly on owned idle periods. */
 	setKeeperActive(_active: boolean): void {}
 
 	private at(): string {

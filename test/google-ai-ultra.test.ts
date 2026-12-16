@@ -1,8 +1,7 @@
 // Google AI Ultra, the gateway's `google-ultra` login: named as its service wherever a route is named, and valued from
 // its providers.dev entries (`google-ai-ultra/<model>`) once the gateway names one. Offline: the gateway and
-// providers.dev are answered from fixtures. `fixtures/google-ai-ultra.json` is providers.dev's published
-// `readings/google-ai-ultra` shard, copied byte for byte (dataset 8637e273401e0f4a, generated 2026-12-12T10:05:25.221Z).
-import { mkdtempSync, readFileSync } from "node:fs";
+// providers.dev are answered from fixtures: the pinned examples hold providers.dev's `readings/google-ai-ultra` shard.
+import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -11,10 +10,10 @@ import type { ConfirmedAttempt } from "../extensions/attempt-tracker.ts";
 import { answerLabel, type GatewayAccount, sourceLabel } from "../extensions/gateway.ts";
 import { CLIENT_PATH } from "../extensions/lifetimes.ts";
 import { loadMappedModels, type MappedModels, type PiProviderModel } from "../extensions/model-map.ts";
-import { combineRoute, parseProviderReadings, type Ref } from "../extensions/readings/index.ts";
+import { combineRoute, type Ref } from "../extensions/readings/index.ts";
 import { routeLabel } from "../extensions/route-format.ts";
 import { settleConfirmedAttempt } from "../extensions/settle.ts";
-import { catalogOf, exampleDataset, providersDevAnswer, type V2Dataset } from "./providers-dev-fixture.ts";
+import { catalogOf, exampleDataset, providersDevAnswer } from "./providers-dev-fixture.ts";
 import { answeredAttempt, hasProtocol3Header, marker, served } from "./provimux-fixture.ts";
 
 // After the examples' generated_at, and before 2027-01-12, from which providers.dev publishes no Gemini 4 input rate.
@@ -30,19 +29,6 @@ afterEach(() => {
 	vi.unstubAllGlobals();
 	vi.restoreAllMocks();
 });
-
-const SHARD: { data: unknown } = JSON.parse(
-	readFileSync(new URL("./fixtures/google-ai-ultra.json", import.meta.url), "utf8"),
-);
-
-/** The examples, with providers.dev's published `google-ai-ultra` shard read by the real reader. */
-function ultraDataset(): V2Dataset {
-	const data = exampleDataset();
-	data.providers.set("google-ai-ultra", parseProviderReadings(structuredClone(SHARD.data), "google-ai-ultra"));
-	const providers = [...new Set([...data.meta.directory.providers, "google-ai-ultra"])].sort();
-	data.meta = { ...data.meta, directory: { ...data.meta.directory, providers } };
-	return data;
-}
 
 /** What the published shard says of each model (standard rates, per million tokens). */
 const PUBLISHED: Record<string, { name: string; levels: string[]; input: number; output: number; cacheRead: number }> =
@@ -131,7 +117,7 @@ const CODEX_LIST = {
 async function load(
 	named: boolean,
 ): Promise<{ loaded: MappedModels; models: Record<string, PiProviderModel>; asked: string[] }> {
-	const data = ultraDataset();
+	const data = exampleDataset();
 	const asked: string[] = [];
 	vi.stubGlobal("fetch", async (input: unknown, init?: { headers?: unknown }) => {
 		const url = String(input);
@@ -205,7 +191,7 @@ describe("once the gateway names the login's entry: google-ai-ultra/<model>", ()
 		const { loaded, models, asked } = await load(true);
 		expect(loaded.namesEntries).toBe(true);
 		// The reference's rates come with the entry: providers.dev is asked for google-ai-ultra alone.
-		expect(asked.filter((path) => path.includes("/readings/"))).toEqual(["/api/v2/readings/google-ai-ultra"]);
+		expect(asked.filter((path) => path.includes("/readings/"))).toEqual(["/api/v3/readings/google-ai-ultra"]);
 		expect(Object.keys(models).sort()).toEqual([...IDS].sort());
 		for (const id of IDS) {
 			const model = models[id]!;
@@ -253,7 +239,7 @@ describe("the route's values: included in the subscription, by reference to goog
 	});
 
 	it.each(IDS)("%s", (id) => {
-		const route = combineRoute(catalogOf(ultraDataset()), [ultraAccount(id)], {
+		const route = combineRoute(catalogOf(exampleDataset()), [ultraAccount(id)], {
 			facts: facts("responses"),
 			client: CLIENT_PATH,
 		});
@@ -261,7 +247,7 @@ describe("the route's values: included in the subscription, by reference to goog
 		expect(route.access).toBe("subscription");
 		expect(route.billing).toBe("included");
 		expect(route.reference?.status).toBe("known");
-		expect(route.reference?.ref).toBe(`google/${id}`);
+		expect(route.reference).toMatchObject({ status: "known", ref: `google/${id}` });
 		// Cache support is unknown on providers.dev: no lifetime is given, and none is relied on.
 		expect(route.retention_s).toBeNull();
 		expect(route.rely_on_s).toBeNull();
@@ -272,7 +258,7 @@ describe("the route's values: included in the subscription, by reference to goog
 	});
 
 	it("the same levels whichever API is asked: the Interactions API's published levels, else the model's offer", () => {
-		const catalog = catalogOf(ultraDataset());
+		const catalog = catalogOf(exampleDataset());
 		for (const id of IDS) {
 			for (const api of ["interactions", "responses", "messages"]) {
 				const route = combineRoute(catalog, [ultraAccount(id)], { facts: facts(api), client: CLIENT_PATH });
@@ -310,12 +296,12 @@ describe("an answer from the login, settled", () => {
 	const apis = [null, "interactions", "responses"];
 
 	it.each(apis)("included, with its reference, at the published rates (api %s)", (api) => {
-		const catalog = catalogOf(ultraDataset());
+		const catalog = catalogOf(exampleDataset());
 		for (const id of IDS) {
 			const { input, output, cacheRead } = PUBLISHED[id]!;
 			const settled = settleConfirmedAttempt(catalog, attempt(id, NOW, api))!;
 			expect(settled.billing).toBe("included");
-			expect(settled.reference?.ref).toBe(`google/${id}`);
+			expect(settled.reference).toMatchObject({ status: "known", ref: `google/${id}` });
 			expect(settled.priceUnknown).toBe(false);
 			const expected = (input * usage.input + output * usage.output + cacheRead * usage.cacheRead) / 1_000_000;
 			expect(settled.totalUsd).toBeCloseTo(expected, 12);
@@ -323,14 +309,14 @@ describe("an answer from the login, settled", () => {
 	});
 
 	it("from 2027-01-12 no Gemini 4 input or cache-read rate is published: the price is unknown, never guessed", () => {
-		const catalog = catalogOf(ultraDataset());
+		const catalog = catalogOf(exampleDataset());
 		const later = "2027-01-13T12:00:00.000Z";
 		for (const id of ["gemini-4-carbon", "gemini-4-hydrogen", "gemini-4-neon"]) {
 			const settled = settleConfirmedAttempt(catalog, attempt(id, later, null))!;
 			expect(settled.priceUnknown).toBe(true);
 			expect(settled.totalUsd).toBe(0);
 			expect(settled.billing).toBe("included");
-			expect(settled.reference?.ref).toBe(`google/${id}`);
+			expect(settled.reference).toMatchObject({ status: "known", ref: `google/${id}` });
 		}
 		const lite = settleConfirmedAttempt(catalog, attempt("gemini-3.5-flash-lite", later, null))!;
 		expect(lite.priceUnknown).toBe(false);

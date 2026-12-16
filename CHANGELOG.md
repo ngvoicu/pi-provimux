@@ -4,6 +4,19 @@ To update an installed pi-provimux to any version below: `pi update --extension 
 `pi update --extension git:github.com/ngvoicu/pi-provimux` for a Git install), then restart each Pi that is open (quit
 it and start it again; `/reload` is not enough). A bare `pi update` updates Pi itself, not this extension.
 
+## Unreleased
+
+**`providers.dev` API v3 only.** Readings come from `https://providers.dev/api/v3` (`/meta` and
+`/readings/{provider}`, contract version 3) and, when providers.dev cannot be reached, from the gateway's mirror at
+`<baseUrl>/v1/provimux/readings/v3`. No older version is read. The readings are kept in
+`<agentDir>/tmp/providers-dev-readings.json` (format 2); a left-over `providers-dev-readings-v2.json` is removed at the
+first read, and a model list saved from v2 readings is not reused (`VALUES_SOURCE` is now
+`providers.dev readings v3, 1`). The shared `extensions/readings/` files mirror `pi-cache-keeper`'s byte for byte (new
+sums in `test/readings-shared.sha256`), and `test/fixtures/examples.json` is the v3 contract's pinned set.
+
+**Provimux bridge v4.** The bridge channel is `provimux:bridge:v4` (`PROVIMUX_BRIDGE_VERSION` 4) and the runtime symbol
+`pi-provimux.runtime.v4`: it pairs only with a `pi-cache-keeper` on the same version.
+
 ## 105.1.6
 
 Maintenance release registering gateway models under their agreed `providers.dev` display names and mirroring shared `readings/` profile-evidence support. Backward-compatible with Provimux `>= 8.1.15-pmx.2` and `pi-cache-keeper >= 0.13.0`.

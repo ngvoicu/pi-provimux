@@ -1,7 +1,7 @@
 /**
  * The cache lifetime Pi schedules its refreshes on, as each model this extension registers declares it.
  *
- * Evaluates providers.dev v2 `cache.regimes` + `through["agent+cliproxyapi"] ?? rely_on_s` via `combineRoute` and
+ * Evaluates providers.dev `cache.regimes` + `through["agent+cliproxyapi"].rely_on_s ?? rely_on_s` via `combineRoute` and
  * `forecastClaudeBlock` (preserving explicit `5m`/`1h` TTLs before unknown `adds: null`), never hardcoding numbers.
  * Pure: no side effect, no file, no request.
  */
@@ -30,7 +30,7 @@ export const TIERS: readonly Tier[] = ["short", "long"];
 const MESSAGES = "anthropic-messages";
 const RESPONSES = "openai-responses";
 
-/** Map a Pi adapter API id to its providers.dev v2 reading API name. */
+/** Map a Pi adapter API id to its providers.dev reading API name. */
 export function piApiToReadingsApi(api: string | undefined): string | undefined {
 	if (api === MESSAGES) return "messages";
 	if (api === RESPONSES || api === "provimux-codex-responses" || api === "openai-codex-responses") return "responses";

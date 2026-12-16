@@ -43,7 +43,7 @@ const named = (account: string, ...answered: Ref[]): RouteAccount => ({ forecast
 describe("the pinned examples whose input price is unknown", () => {
 	type Case = { id: string; route: { provider: string; model: string }; facts: Record<string, unknown> };
 	const raw = JSON.parse(readFileSync(new URL("./fixtures/examples.json", import.meta.url), "utf8")) as {
-		contract_version: 2;
+		contract_version: 3;
 		dataset_version: string;
 		generated_at: string;
 		directory: { providers: string[]; pi_routes: never[] };
@@ -138,12 +138,11 @@ const dated = (tier: string, before: [number, number, number], output: number) =
 function datedCatalog(): ReadingsCatalog {
 	const data = withEntry(withEntry(exampleDataset(), KEY, "acme/acme-fast"), PLAN, "acme-plan/acme-large");
 	const key = readingOf(data, KEY) as unknown as Record<string, any>;
-	key.pricing.rates.text = [...dated("standard", [3, 15, 0.15], 15), ...dated("priority", [5.4, 27, 0.27], 27)];
+	key.price.text = [...dated("standard", [3, 15, 0.15], 15), ...dated("priority", [5.4, 27, 0.27], 27)];
 	const plan = readingOf(data, PLAN) as unknown as Record<string, any>;
-	plan.pricing.rates.text = dated("standard", [3, 15, 0.15], 15);
-	plan.pricing.reference = { status: "known", ref: KEY, rates: structuredClone(key.pricing.rates) };
-	const keyTiers = key.controls.service_tier.options.map((option: { value: string }) => option.value);
-	if (!keyTiers.includes("priority") || plan.controls.service_tier.options !== null) {
+	plan.price.text = dated("standard", [3, 15, 0.15], 15);
+	plan.price.reference = { status: "known", ref: KEY, text: structuredClone(key.price.text) };
+	if (!key.service_tiers?.includes("priority") || plan.service_tiers !== undefined) {
 		throw new Error("the key must offer a priority tier and the login name none");
 	}
 	return catalogOf(data);

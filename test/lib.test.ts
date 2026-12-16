@@ -47,7 +47,7 @@ function tempAgentDir(): string {
 	return dir;
 }
 
-/** providers.dev v2 route estimate; unknown where not given. */
+/** providers.dev route estimate; unknown where not given. */
 const values = (given: Partial<RouteEstimate>): RouteEstimate => ({ ...UNKNOWN_VALUES, ...given });
 
 describe("firstNonEmpty", () => {

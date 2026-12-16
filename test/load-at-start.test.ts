@@ -11,7 +11,8 @@ import { type ConfirmedAttempt, confirmedAttemptOf } from "../extensions/attempt
 import {
 	type ConfirmedTurnOutcomeEvent,
 	PROVIMUX_BRIDGE_CHANNEL,
-	type ProvimuxBridgeV3,
+	PROVIMUX_BRIDGE_VERSION,
+	type ProvimuxBridgeV4,
 } from "../extensions/bridge-contract.ts";
 import { CONFIG_FILE_NAME, MODEL_FORMATS, resolveEndpoints, VALUES_SOURCE } from "../extensions/config.ts";
 import { FastModeController } from "../extensions/fast.ts";
@@ -183,7 +184,7 @@ describe("one Pi process: the extension called again (a new session, /reload) re
 		const listeners = new Map<string, Array<(data: unknown) => void>>();
 		const handlers = new Map<string, Array<(...args: any[]) => unknown>>();
 		const told: Array<Record<string, unknown>> = [];
-		let bridge: ProvimuxBridgeV3 | undefined;
+		let bridge: ProvimuxBridgeV4 | undefined;
 		const snapshotRoutes = () => {
 			if (!bridge) return;
 			told.push({
@@ -225,9 +226,9 @@ describe("one Pi process: the extension called again (a new session, /reload) re
 			if (!bridge) {
 				pi.events.emit(PROVIMUX_BRIDGE_CHANNEL, {
 					kind: "discover",
-					version: 3,
+					version: PROVIMUX_BRIDGE_VERSION,
 					agentDir,
-					reply: (b: ProvimuxBridgeV3) => {
+					reply: (b: ProvimuxBridgeV4) => {
 						bridge = b;
 						b.onStartupUpdate(snapshotRoutes);
 					},
@@ -430,16 +431,16 @@ describe("one Pi process: the extension called again (a new session, /reload) re
 		const entry = "acme/acme-small" as Ref;
 		const nextEntry = "late/entry" as Ref;
 		const v1 = exampleDataset();
-		const v2 = withEntry(withServiceTiers(exampleDataset(), entry), nextEntry);
+		const next = withEntry(withServiceTiers(exampleDataset(), entry), nextEntry);
 		v1.meta = { ...v1.meta, dataset_version: "v1", generated_at: "2026-12-01T00:00:00Z" };
-		v2.meta = { ...v2.meta, dataset_version: "v2", generated_at: "2026-12-02T00:00:00Z" };
+		next.meta = { ...next.meta, dataset_version: "next", generated_at: "2026-12-02T00:00:00Z" };
 		const late = deferred<void>();
 		let published = v1;
 		vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
 			const url = String(input);
 			if (published === v1) return providersDevAnswer(v1, url, undefined, 200, init)!;
 			await late.promise;
-			const answer = providersDevAnswer(v2, url, undefined, 200, init);
+			const answer = providersDevAnswer(next, url, undefined, 200, init);
 			if (answer) return answer;
 			if (url.includes("client_version")) return Response.json({ models: [{ slug: "c", display_name: "c" }] });
 			return Response.json(
@@ -454,7 +455,7 @@ describe("one Pi process: the extension called again (a new session, /reload) re
 		});
 		const preSeed = new ReadingsClient({ agentDir, now: () => Date.now() - 172_800_000 });
 		await preSeed.ensureProviders(["acme"]);
-		published = v2;
+		published = next;
 		const endpoints = resolveEndpoints(BASE);
 		saveModelsCache(
 			agentDir,
@@ -505,7 +506,7 @@ describe("one Pi process: the extension called again (a new session, /reload) re
 
 		expect(loadModelsCache(agentDir, BASE, "sk")?.models.map((m) => m.id)).toEqual(["c"]);
 		const diskCatalog = new ReadingsClient({ agentDir, offline: () => true }).getCatalog();
-		expect(diskCatalog.snapshot?.dataset_version).toBe("v2");
+		expect(diskCatalog.snapshot?.dataset_version).toBe("next");
 		expect(reloaded.registered()).toEqual(first.registered());
 		expect(reloaded.told).toEqual([
 			{ provider: "provimux", models: {} },
@@ -589,16 +590,16 @@ describe("one Pi process: the extension called again (a new session, /reload) re
 		const start = piMock();
 		const notify = vi.fn();
 		const outcomes: ConfirmedTurnOutcomeEvent[] = [];
-		let bridge: ProvimuxBridgeV3 | undefined;
+		let bridge: ProvimuxBridgeV4 | undefined;
 		let updates = 0;
 		try {
 			await providerExtension(start.pi);
 			await start.emit("session_start", { reason: "startup" }, { ui: { notify } });
 			start.pi.events.emit(PROVIMUX_BRIDGE_CHANNEL, {
 				kind: "discover",
-				version: 3,
+				version: PROVIMUX_BRIDGE_VERSION,
 				agentDir,
-				reply: (b: ProvimuxBridgeV3) => {
+				reply: (b: ProvimuxBridgeV4) => {
 					bridge = b;
 					b.onStartupUpdate(() => updates++);
 					b.onConfirmedTurnOutcome((ev) => outcomes.push(ev));
@@ -749,10 +750,10 @@ describe("one Pi process: the extension called again (a new session, /reload) re
 					}
 					return providersDevAnswer(data, url, undefined, 200, init)!;
 				}
-				const mirrored = url.match(/\/v1\/provimux\/readings\/v2(\/.+)$/);
+				const mirrored = url.match(/\/v1\/provimux\/readings\/v3(\/.+)$/);
 				if (mirrored) {
 					seen.mirror.push(`${keyOf(init)} ${mirrored[1]}`);
-					return providersDevAnswer(data, `https://providers.dev/api/v2${mirrored[1]}`, undefined, 200, init)!;
+					return providersDevAnswer(data, `https://providers.dev/api/v3${mirrored[1]}`, undefined, 200, init)!;
 				}
 				if (url.includes("client_version")) return Response.json({ models: [{ slug: "m", display_name: "m" }] });
 				seen.lists.push(`${new URL(url).origin} ${keyOf(init)}`);

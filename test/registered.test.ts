@@ -1,4 +1,4 @@
-// What pi-provimux registers in Pi for each of the gateway's models: every value from providers.dev v2, read by its
+// What pi-provimux registers in Pi for each of the gateway's models: every value from providers.dev, read by its
 // rules, for the entries the gateway names in Protocol 3, and nothing else.
 import { mkdtempSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -16,7 +16,13 @@ import {
 	ReadingsClient,
 	type Ref,
 } from "../extensions/readings/index.ts";
-import { catalogOf, exampleDataset, providersDevAnswer, readingOf, type V2Dataset } from "./providers-dev-fixture.ts";
+import {
+	catalogOf,
+	exampleDataset,
+	providersDevAnswer,
+	type ReadingsDataset,
+	readingOf,
+} from "./providers-dev-fixture.ts";
 import { hasProtocol3Header, marker, served } from "./provimux-fixture.ts";
 
 beforeEach(() => {
@@ -94,7 +100,7 @@ async function load(
 	options: {
 		fast?: false | true | "ultrafast";
 		accounts?: Record<string, unknown[]> | null;
-		data?: V2Dataset;
+		data?: ReadingsDataset;
 		/** providers.dev cannot be reached. */
 		unreachable?: boolean;
 		claude?: "off" | "on";
@@ -215,9 +221,7 @@ describe("every value from providers.dev, for the entry the gateway names", () =
 		expect(old.contextWindow).toBe(100_000);
 		expect(old.maxTokens).toBe(16_000);
 		const data = exampleDataset();
-		(
-			readingOf(data, "acme-plan/acme-old") as unknown as { limits: { max_output: number | null } }
-		).limits.max_output = null;
+		delete (readingOf(data, "acme-plan/acme-old") as { limits: { max_output?: unknown } }).limits.max_output;
 		expect((await load({ data })).models["acme-old"]).toMatchObject({
 			maxTokens: 0,
 			compat: { supportsMaxOutputTokens: false },
@@ -324,17 +328,8 @@ describe("Fast and Ultra Fast: each tier's own published price", () => {
 
 	it("a tier the entry offers and publishes no price for: offered, counted 0, and marked price unknown", async () => {
 		const data = exampleDataset();
-		const rd = readingOf(data, "acme/acme-fast") as unknown as {
-			controls: {
-				service_tier: { options: Array<{ value: string; when: object; profile: null; settings: unknown[] }> };
-			};
-		};
-		rd.controls.service_tier.options.push({
-			value: "ultrafast",
-			when: {},
-			profile: null,
-			settings: [{ location: "body", scope: "request", path: "/service_tier", value: "ultrafast" }],
-		});
+		const rd = readingOf(data, "acme/acme-fast") as { service_tiers?: readonly string[] };
+		rd.service_tiers = [...(rd.service_tiers ?? []), "ultrafast"];
 		const ultra = (await load({ fast: "ultrafast", data })).models["acme-fast"]!;
 		expect(ultra.serviceTiers).toEqual(["priority", "ultrafast"]);
 		expect(ultra.tierCosts?.ultrafast).toBeNull();
@@ -387,9 +382,7 @@ describe("the Claude Messages format", () => {
 		}));
 		try {
 			const data = exampleDataset();
-			(
-				readingOf(data, "acme-plan/acme-old") as unknown as { limits: { max_output: number | null } }
-			).limits.max_output = null;
+			delete (readingOf(data, "acme-plan/acme-old") as { limits: { max_output?: unknown } }).limits.max_output;
 			const { models } = await load({ claude: "on", owners, data });
 			const large = models["acme-large"]!;
 			expect(large.api).toBe("anthropic-messages");
@@ -437,16 +430,13 @@ describe("the Claude Messages format", () => {
 	});
 });
 
-describe("v2 combineRoute & priceSizeThresholds", () => {
-	it("preserves effort per API (responses vs messages)", () => {
+describe("combineRoute & priceSizeThresholds", () => {
+	it("reads the effort switch per API (responses vs messages), and the reading's one default effort", () => {
 		const data = exampleDataset();
-		const rd = readingOf(data, "acme/acme-large") as unknown as {
-			apis: Record<string, { effort_updates: boolean | null; effort_default: string | null }>;
-		};
-		rd.apis.responses!.effort_updates = null;
-		rd.apis.responses!.effort_default = "high";
-		rd.apis.messages!.effort_updates = false;
-		rd.apis.messages!.effort_default = "medium";
+		const rd = readingOf(data, "acme/acme-large") as { effort_updates?: object; effort_default?: string };
+		// Unknown on responses; messages left out: it takes no effort change.
+		rd.effort_updates = { responses: null };
+		rd.effort_default = "high";
 		const catalog = catalogOf(data);
 		const route = [gatewayAccount("apikey", ["acme/acme-large"])];
 		const of = (api: "responses" | "messages") => {
@@ -457,7 +447,7 @@ describe("v2 combineRoute & priceSizeThresholds", () => {
 			return [est.effort_updates, est.effort_default];
 		};
 		expect(of("responses")).toEqual([null, "high"]);
-		expect(of("messages")).toEqual([false, "medium"]);
+		expect(of("messages")).toEqual([false, "high"]);
 	});
 
 	it("returns the size thresholds at which prices change", () => {
@@ -470,15 +460,15 @@ describe("v2 combineRoute & priceSizeThresholds", () => {
 	});
 });
 
-describe("providers.dev v2 answers, kept a day, asked again with If-None-Match", () => {
-	const path = (url: string) => url.replace("https://providers.dev/api/v2", "");
+describe("providers.dev answers, kept a day, asked again with If-None-Match", () => {
+	const path = (url: string) => url.replace("https://providers.dev/api/v3", "");
 	it("asks /meta and /readings/{provider} only (never by model); from disk within a day; owner-only 0600", async () => {
 		const agentDir = mkdtempSync(join(tmpdir(), "pi-provimux-data-"));
 		const first = await load({ agentDir });
 		expect(first.asked.map(path).sort()).toEqual(["/meta", "/readings/acme", "/readings/acme-plan"].sort());
-		expect(readdirSync(join(agentDir, "tmp"))).toEqual(["providers-dev-readings-v2.json"]);
-		expect(statSync(join(agentDir, "tmp", "providers-dev-readings-v2.json")).mode & 0o777).toBe(0o600);
-		const held = JSON.parse(readFileSync(join(agentDir, "tmp", "providers-dev-readings-v2.json"), "utf8"));
+		expect(readdirSync(join(agentDir, "tmp"))).toEqual(["providers-dev-readings.json"]);
+		expect(statSync(join(agentDir, "tmp", "providers-dev-readings.json")).mode & 0o777).toBe(0o600);
+		const held = JSON.parse(readFileSync(join(agentDir, "tmp", "providers-dev-readings.json"), "utf8"));
 		expect(held.snapshot.dataset_version).toBe(exampleDataset().meta.dataset_version);
 		expect(held.meta.etag).toMatch(/^".+"$/);
 		const second = await load({ agentDir });
@@ -503,11 +493,12 @@ describe("providers.dev v2 answers, kept a day, asked again with If-None-Match",
 		vi.setSystemTime(new Date("2027-01-11T06:00:01.000Z"));
 		const data = exampleDataset();
 		data.meta = { ...data.meta, dataset_version: "example000000002", generated_at: "2027-01-11T00:00:00.000Z" };
-		(readingOf(data, "acme/acme-large") as unknown as { limits: { input_window: number } }).limits.input_window =
-			500_000;
+		(
+			readingOf(data, "acme/acme-large") as { limits: { input_window: { value: number } } }
+		).limits.input_window.value = 500_000;
 		const changed = await load({ agentDir, data });
 		expect(changed.models["acme-large"]!.contextWindow).toBe(500_000);
-		const held = JSON.parse(readFileSync(join(agentDir, "tmp", "providers-dev-readings-v2.json"), "utf8"));
+		const held = JSON.parse(readFileSync(join(agentDir, "tmp", "providers-dev-readings.json"), "utf8"));
 		expect(held.snapshot.dataset_version).toBe("example000000002");
 	});
 
@@ -515,7 +506,7 @@ describe("providers.dev v2 answers, kept a day, asked again with If-None-Match",
 		const agentDir = mkdtempSync(join(tmpdir(), "pi-provimux-outage-"));
 		const a = exampleDataset();
 		a.meta = { ...a.meta, dataset_version: "A", generated_at: "2027-03-01T00:00:00.000Z" };
-		const serve = (data: V2Dataset, failing: RegExp | null) =>
+		const serve = (data: ReadingsDataset, failing: RegExp | null) =>
 			vi.stubGlobal("fetch", async (input: unknown, init?: { headers?: unknown }) => {
 				const url = String(input);
 				if (failing?.test(url)) throw new TypeError("fetch failed");
@@ -526,7 +517,7 @@ describe("providers.dev v2 answers, kept a day, asked again with If-None-Match",
 		const client1 = new ReadingsClient({ agentDir });
 		await client1.ensureProviders(["acme"]);
 		expect(client1.getCatalog().snapshot).toEqual({
-			contract_version: 2,
+			contract_version: 3,
 			dataset_version: "A",
 			generated_at: "2027-03-01T00:00:00.000Z",
 		});
@@ -535,14 +526,14 @@ describe("providers.dev v2 answers, kept a day, asked again with If-None-Match",
 		vi.setSystemTime(new Date("2027-03-04T00:00:00.000Z"));
 		const b = exampleDataset();
 		b.meta = { ...b.meta, dataset_version: "B", generated_at: "2027-03-04T00:00:00.000Z" };
-		(readingOf(b, "acme/acme-large") as unknown as { limits: { input_window: number } }).limits.input_window =
+		(readingOf(b, "acme/acme-large") as { limits: { input_window: { value: number } } }).limits.input_window.value =
 			500_000;
 		serve(b, /\/readings\//);
 		const client2 = new ReadingsClient({ agentDir });
 		await client2.ensureProviders(["acme"]);
 		expect(client2.getCatalog().snapshot?.dataset_version).toBe("A");
 		expect(client2.getCatalog().latest).toBe(false);
-		expect(client2.getCatalog().lookup("acme/acme-large")?.limits.input_window).toBe(400_000);
+		expect(client2.getCatalog().lookup("acme/acme-large")?.limits.input_window?.value).toBe(400_000);
 
 		serve(b, null);
 		vi.setSystemTime(new Date("2027-03-05T00:00:00.000Z"));
@@ -550,7 +541,7 @@ describe("providers.dev v2 answers, kept a day, asked again with If-None-Match",
 		await client3.ensureProviders(["acme"]);
 		expect(client3.getCatalog().snapshot?.dataset_version).toBe("B");
 		expect(client3.getCatalog().latest).toBe(true);
-		expect(client3.getCatalog().lookup("acme/acme-large")?.limits.input_window).toBe(500_000);
+		expect(client3.getCatalog().lookup("acme/acme-large")?.limits.input_window?.value).toBe(500_000);
 	});
 
 	it("providers.dev not answering: the copy on disk, however old; none held: unknown", async () => {
@@ -564,23 +555,26 @@ describe("providers.dev v2 answers, kept a day, asked again with If-None-Match",
 	});
 });
 
-describe("the effort switch and the default effort, as providers.dev v2 publishes them", () => {
+describe("the effort switch and the default effort, as providers.dev publishes them", () => {
+	type Updates = boolean | null;
+	/** The effort switch on every API unless `apis` names one's own, and the reading's default effort. */
 	type Effort = {
-		updates: boolean | null;
+		updates: Updates;
 		default: string | null;
-		apis?: Partial<Record<"responses" | "messages", { updates: boolean | null; default: string | null }>>;
+		apis?: Partial<Record<"responses" | "messages", Updates>>;
 	};
 	const withEffort = (efforts: Record<string, Effort>) => {
 		const data = exampleDataset();
 		for (const [ref, effort] of Object.entries(efforts)) {
-			const rd = readingOf(data, ref) as unknown as {
-				apis: Record<string, { effort_updates: boolean | null; effort_default: string | null }>;
-			};
+			const rd = readingOf(data, ref) as { effort_updates?: Record<string, true | null>; effort_default?: string };
+			const updates: Record<string, true | null> = {};
 			for (const api of ["responses", "messages"] as const) {
-				const spec = effort.apis?.[api];
-				rd.apis[api]!.effort_updates = spec ? spec.updates : effort.updates;
-				rd.apis[api]!.effort_default = spec ? spec.default : effort.default;
+				const value = effort.apis && api in effort.apis ? effort.apis[api] : effort.updates;
+				if (value !== false && value !== undefined) updates[api] = value;
 			}
+			rd.effort_updates = updates;
+			if (effort.default === null) delete rd.effort_default;
+			else rd.effort_default = effort.default;
 		}
 		return data;
 	};
@@ -598,19 +592,11 @@ describe("the effort switch and the default effort, as providers.dev v2 publishe
 		expect(loaded.effortGaps?.map((gap) => gap.id)).not.toContain("acme-large");
 	});
 
-	it("uses the API-specific effort spec for responses vs messages", async () => {
-		const own = await load({
-			data: withEffort({
-				"acme/acme-large": effort(true, "high", { responses: { updates: false, default: "low" } }),
-			}),
-		});
+	it("uses the API's own effort switch for responses vs messages", async () => {
+		const own = await load({ data: withEffort({ "acme/acme-large": effort(true, "low", { responses: false }) }) });
 		expect(own.models["acme-large"]!.compat).toEqual({ supportsMidConvoEffort: false });
 		expect(own.models["acme-large"]!.reasoningDefault).toBe("low");
-		const other = await load({
-			data: withEffort({
-				"acme/acme-large": effort(true, "high", { messages: { updates: false, default: "low" } }),
-			}),
-		});
+		const other = await load({ data: withEffort({ "acme/acme-large": effort(true, "high", { messages: false }) }) });
 		expect(other.models["acme-large"]!.compat).toEqual({ supportsMidConvoEffort: true });
 		expect(other.models["acme-large"]!.reasoningDefault).toBe("high");
 	});
@@ -690,10 +676,8 @@ describe("Claude's off, only where providers.dev lists none", () => {
 			expect(unlisted.api).toBe("anthropic-messages");
 			expect(unlisted.thinkingLevelMap?.off).toBeNull();
 			const data = exampleDataset();
-			const rd = readingOf(data, "acme/acme-large") as unknown as {
-				apis: Record<string, { effort_levels: string[] | null }>;
-			};
-			for (const spec of Object.values(rd.apis)) spec.effort_levels = ["none", ...(spec.effort_levels ?? [])];
+			const rd = readingOf(data, "acme/acme-large") as { effort_levels?: string[] };
+			rd.effort_levels = ["none", ...(rd.effort_levels ?? [])];
 			const listed = (await load({ claude: "on", owners, data })).models["acme-large"]!;
 			expect(listed.thinkingLevelMap?.off).toBe("o");
 		} finally {

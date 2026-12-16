@@ -1,9 +1,9 @@
 /**
- * Host of the single versioned typed extension bridge (`provimux:bridge:v3`) over `pi.events` (zero `globalThis` state).
+ * Host of the single versioned typed extension bridge (`provimux:bridge:v4`) over `pi.events` (zero `globalThis` state).
  *
  * Order-independent handshake filtered by `(canonicalAgentDir, instanceScope)` for `pi-cache-keeper` and
  * external router-model extensions. Holds `rebindPending` / `rebind_pending` until the first `session_start`
- * `--api-key` check settles, shares coalesced v2 readings shards, emits strictly post-completion turn outcomes,
+ * `--api-key` check settles, shares coalesced readings shards, emits strictly post-completion turn outcomes,
  * and registers instance-scoped Keeper final-fetch gates via `WeakMap`.
  */
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
@@ -26,7 +26,7 @@ import {
 	PROVIMUX_BRIDGE_CHANNEL,
 	PROVIMUX_BRIDGE_VERSION,
 	type ProvimuxBridgeMessage,
-	type ProvimuxBridgeV3,
+	type ProvimuxBridgeV4,
 	type TurnSettlement,
 	type WarmGuardView,
 } from "./bridge-contract.ts";
@@ -130,9 +130,9 @@ const safeCall = (fn: () => void): void => {
 	} catch {}
 };
 
-/** Instance-scoped host implementing `provimux:bridge:v3` for `pi-cache-keeper` and router-model extensions. */
+/** Instance-scoped host implementing `provimux:bridge:v4` for `pi-cache-keeper` and router-model extensions. */
 export class ProvimuxBridgeHost {
-	readonly bridge: ProvimuxBridgeV3;
+	readonly bridge: ProvimuxBridgeV4;
 	private readonly options: BridgeHostOptions;
 	private readonly agentDir: string;
 	/** `{ instanceScope }` when the host has one, otherwise empty: spread into every record the host sends. */
@@ -246,13 +246,13 @@ export class ProvimuxBridgeHost {
 
 	namesAnswers = (): boolean => this.namedBefore || this.options.gateway.isProtocol3();
 
-	/** Subscribe on `provimux:bridge:v3` and announce `ready` immediately (before cold HTTP completes). */
+	/** Subscribe on `provimux:bridge:v4` and announce `ready` immediately (before cold HTTP completes). */
 	register(): void {
 		if (this.disposed) return;
 		this.unsubscribeEvents = this.options.pi.events?.on(PROVIMUX_BRIDGE_CHANNEL, (raw: unknown) => {
 			if (this.disposed || !isObj(raw) || raw.kind !== "discover" || raw.version !== PROVIMUX_BRIDGE_VERSION) return;
 			if (!this.matchesScope(raw.agentDir, raw.instanceScope) || typeof raw.reply !== "function") return;
-			safeCall(() => (raw.reply as (bridge: ProvimuxBridgeV3) => void)(this.bridge));
+			safeCall(() => (raw.reply as (bridge: ProvimuxBridgeV4) => void)(this.bridge));
 		});
 		this.unsubscribeGateway = this.options.gateway.onChange((sources) => {
 			if (sources.protocol.supported) this.namedBefore = true;

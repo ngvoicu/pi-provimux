@@ -1,6 +1,6 @@
 /**
  * Atomic 0600 disk cache for mapped gateway models (`provimux-models.json`), stale-model retention,
- * instant repricing against the held v2 `ReadingsCatalog`, and offline warm-start tolerance.
+ * instant repricing against the held `ReadingsCatalog`, and offline warm-start tolerance.
  */
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -79,7 +79,7 @@ export function saveModelsCache(agentDir: string, loaded: MappedModels, fetchedA
 }
 
 /**
- * Reprice a saved list at `at` from the held v2 `ReadingsCatalog`; unheld entries keep saved prices (and any missing
+ * Reprice a saved list at `at` from the held `ReadingsCatalog`; unheld entries keep saved prices (and any missing
  * tier prices saved with them, never inferred from a saved 0).
  */
 export function repriceAt<T extends MappedModels>(loaded: T, catalog: ReadingsCatalog, at: string): T {

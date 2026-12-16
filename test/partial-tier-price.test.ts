@@ -54,8 +54,8 @@ const FROM_AT = { batch: false, date_range: { from: "2027-01-12", until: null } 
  */
 function tiersCatalog(ultra: Rates | null | "none" = rates(12, 60, 1.2, 15)): ReadingsCatalog {
 	const data = withServiceTiers(exampleDataset(), REF);
-	const reading = readingOf(data, REF) as unknown as { pricing: { rates: { text: unknown[] } } };
-	reading.pricing.rates.text = [
+	const reading = readingOf(data, REF) as unknown as { price: { text: unknown[] } };
+	reading.price.text = [
 		{ when: { service_tier: "standard", ...FROM_AT }, value: rates(null, 15) },
 		{ when: { service_tier: "standard", batch: false }, value: rates(3, 15, 0.15) },
 		{ when: { service_tier: "priority", ...FROM_AT }, value: rates(null, 27) },
@@ -70,8 +70,8 @@ function tiersCatalog(ultra: Rates | null | "none" = rates(12, 60, 1.2, 15)): Re
 /** Before the day the priority input is a stated 0; from it, not published: Pi's numbers stay the same. */
 function zeroThenMissingCatalog(): ReadingsCatalog {
 	const data = withServiceTiers(exampleDataset(), REF);
-	const reading = readingOf(data, REF) as unknown as { pricing: { rates: { text: unknown[] } } };
-	reading.pricing.rates.text = [
+	const reading = readingOf(data, REF) as unknown as { price: { text: unknown[] } };
+	reading.price.text = [
 		{ when: { service_tier: "standard", batch: false }, value: rates(3, 15, 0.15) },
 		{ when: { service_tier: "priority", ...FROM_AT }, value: rates(null, 27) },
 		{ when: { service_tier: "priority", batch: false }, value: rates(0, 27) },

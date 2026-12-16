@@ -16,9 +16,11 @@ const QWEN = "openrouter/qwen/qwen4-35b-a3b" as Ref;
 
 afterEach(() => vi.restoreAllMocks());
 
+/** The examples, with OpenRouter's Qwen4 and Opus 5.5 entries, which the pinned set does not hold. */
 function officialCatalog(): ReadingsCatalog {
-	const data = withEntry(exampleDataset(), QWEN);
+	const data = withEntry(withEntry(exampleDataset(), QWEN), OPUS_OPENROUTER, OPUS_API);
 	(readingOf(data, QWEN) as { name: string }).name = "Qwen4 35B-A3B";
+	(readingOf(data, OPUS_OPENROUTER) as { name: string }).name = "Claude Opus 5.5";
 	return catalogOf(data);
 }
 

@@ -66,7 +66,7 @@ Live gateway ingress enforces the installation account marker format `/^[as]\.[a
 Pi applies CLI `--api-key` after extension factories load and before `session_start`. On the first `session_start` of a
 process, `settleSessionStartKey` checks `ctx.modelRegistry.getProviderAuthStatus("provimux")`:
 
-- While pending (before `session_start` settles), `provimux:bridge:v3` exposes `rebindPending: true` (`protocol.reason:
+- While pending (before `session_start` settles), `provimux:bridge:v4` exposes `rebindPending: true` (`protocol.reason:
   "rebind_pending"`, `keeperPinSupported: false`, `getAuthHeaders() => null`) so the startup key's `answered[]` history
   never leaks to another caller key.
 - If a different runtime key is supplied, `connection.apiKey` switches to it for chat adapters, `oauth.getApiKey()`,
@@ -107,14 +107,14 @@ Outcomes:
   eligibility without advancing its cache clock.
 - **Any of gates 2–5 fails:** drops the provisional receipt and emits nothing.
 
-## `providers.dev` `/api/v2/` readings & regime settlement
+## `providers.dev` `/api/v3/` readings & regime settlement
 
-`extensions/readings/` consumes only two endpoints under `https://providers.dev/api/v2`:
+`extensions/readings/` consumes only two endpoints under `https://providers.dev/api/v3`:
 
-- `GET /api/v2/meta` (`contract_version: 2`, `dataset_version`, `generated_at`, `directory: { providers, pi_routes }`)
-- `GET /api/v2/readings/{provider}` (per-provider shard; no request names a model)
+- `GET /api/v3/meta` (`contract_version: 3`, `dataset_version`, `generated_at`, `directory: { providers, pi_routes }`)
+- `GET /api/v3/readings/{provider}` (per-provider shard; no request names a model)
 
-Shards are cached atomically (`0600`) for 24 hours in `<agentDir>/tmp/providers-dev-readings-v2.json` with per-URL ETags
+Shards are cached atomically (`0600`) for 24 hours in `<agentDir>/tmp/providers-dev-readings.json` with per-URL ETags
 (`If-None-Match` / `304`), 30 s timeout, and 16 MiB cap. Legacy `providers-dev-data.json` is never read or modified.
 If a shard returns a different `(dataset_version, generated_at)` than `/meta`, the round retries once from `/meta`; if
 skew or an error persists, the previous complete snapshot stays untouched (`latest: false`).
@@ -155,17 +155,17 @@ other routes declare nothing so Pi does not send speculative refreshes.
   python3 scripts/warm-records.py --provider provimux --since 2026-12-03
   ```
 
-## Extension bridge (`provimux:bridge:v3`)
+## Extension bridge (`provimux:bridge:v4`)
 
 Other extensions (such as `pi-cache-keeper` and external router-model extensions) connect over the single versioned
-`pi.events` channel `"provimux:bridge:v3"` (zero `globalThis` bridge registry). Every `discover` and `ready` message
+`pi.events` channel `"provimux:bridge:v4"` (zero `globalThis` bridge registry). Every `discover` and `ready` message
 includes canonicalized `agentDir` and optional `instanceScope`; `pi-provimux` replies only when both match, so shared
 `EventBus` hosts stay isolated.
 
-- **Order-independent handshake:** `pi-provimux` emits `{ kind: "ready", version: 3, agentDir, instanceScope, bridge }`
-  during factory registration before cold HTTP finishes, and replies synchronously to `{ kind: "discover", version: 3,
+- **Order-independent handshake:** `pi-provimux` emits `{ kind: "ready", version: 4, agentDir, instanceScope, bridge }`
+  during factory registration before cold HTTP finishes, and replies synchronously to `{ kind: "discover", version: 4,
   agentDir, instanceScope, reply }`.
-- **Key `ProvimuxBridgeV3` members:**
+- **Key `ProvimuxBridgeV4` members:**
   - `getReadingsCatalog()` / `ensureReadingsProviders(providers, { force, signal, shouldCommit })` — shared-first, in-flight coalesced shard
     loading per `(canonicalAgentDir, generation)` covering both gateway and direct Pi providers (at most 1 `/meta` and 1
     `/readings/{provider}` per generation across paired extensions).
@@ -194,10 +194,10 @@ rather than `<agentDir>`):
 |---|---|
 | `provimux.json` | Saved `baseUrl`, `apiKey`, `apiKeyFor`, and user preferences (`fast`, `pause`, `tps`, `answered`, `claudeMessages`). |
 | `provimux-models.json` | Cached mapped models, tier costs, derived endpoint URLs, `fetchedAt`, one-way `keyId` SHA-256 prefix (never stores raw API keys), and `values` / `formats` markers. Live reads replace the saved list (`replaceCache: true`); `mergeModelsWithExistingCache` supports up to 7-day stale retention when `replaceCache` is false. |
-| `tmp/providers-dev-readings-v2.json` | Single-generation `providers.dev` v2 snapshot (`format: 1`, `checked_at`, ETags, `meta`, and per-provider shards). |
+| `tmp/providers-dev-readings.json` | Single-generation `providers.dev` snapshot (`format: 2`, `checked_at`, ETags, `meta`, and per-provider shards). |
 
 `pi-provimux` never reads or writes `auth.json` directly (Pi writes the OAuth credential returned by `/login`). In-process
-shared state uses a single global symbol: `Symbol.for("pi-provimux.runtime.v3")` in `extensions/runtime.ts`.
+shared state uses a single global symbol: `Symbol.for("pi-provimux.runtime.v4")` in `extensions/runtime.ts`.
 
 ## Upstream tracking
 

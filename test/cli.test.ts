@@ -60,10 +60,10 @@ export default function observe(pi: any) {
 		while (!existsSync(process.env.RELEASED!) && Date.now() < deadline) await new Promise((r) => setTimeout(r, 10));
 		note("held", existsSync(process.env.RELEASED!));
 	} });
-	let bridgeV3: any;
-	pi.events.on("provimux:bridge:v3", (msg: any) => {
-		if (msg?.kind === "ready" && msg?.version === 3 && !bridgeV3) {
-			bridgeV3 = msg.bridge;
+	let bridge: any;
+	pi.events.on("provimux:bridge:v4", (msg: any) => {
+		if (msg?.kind === "ready" && msg?.version === 4 && !bridge) {
+			bridge = msg.bridge;
 		}
 	});
 	// What /model's picker shows: every catalog refreshed, then the available models.
@@ -111,15 +111,15 @@ export default function observe(pi: any) {
 	pi.on("session_start", (event: any, ctx: any) => {
 		note("start", { reason: event.reason, model: ctx.model?.id, level: pi.getThinkingLevel() });
 		if (process.env.ASK_ROUTES) {
-			if (!bridgeV3) {
-				pi.events.emit("provimux:bridge:v3", {
+			if (!bridge) {
+				pi.events.emit("provimux:bridge:v4", {
 					kind: "discover",
-					version: 3,
+					version: 4,
 					agentDir: process.env.PI_CODING_AGENT_DIR!,
-					reply: (b: any) => { bridgeV3 = b; },
+					reply: (b: any) => { bridge = b; },
 				});
 			}
-			if (bridgeV3) note("routes", bridgeV3.getAllModelRoutes().size);
+			if (bridge) note("routes", bridge.getAllModelRoutes().size);
 		}
 	});
 	pi.on("session_shutdown", (event: any) => note("shutdown", event.reason));
@@ -579,59 +579,20 @@ interface Run {
  * 1.28.0), with no default effort published.
  */
 function writeProvidersDev(dir = agentDir): void {
-	const emptyCache = { supported: null, min_tokens: null, max_breakpoints: null, targets: null };
-	const readings = models.map((m, position) => {
-		const apiSpec = {
-			effort_levels: m.levels,
-			effort_default: null,
-			effort_updates: m.effortUpdates ? true : null,
-			cache: { implicit: emptyCache, explicit: emptyCache },
-		};
-		return {
-			provider: "fixture",
-			model: m.slug,
-			name: m.slug,
-			canonical_id: null,
-			entry: true,
-			access: "api",
-			recommended_api: "responses",
-			apis: { responses: apiSpec, messages: apiSpec },
-			modalities: { input: ["text"], output: ["text"] },
-			limits: { context: 160_000, input_cap: null, input_window: 160_000, max_output: 2000 },
-			limit_notes: {
-				input_window: { source: "providers.dev", date: "2026-12-01", at_least: false, reason: null },
-				max_output: { source: "providers.dev", date: "2026-12-01", at_least: false, reason: null },
-			},
-			pricing: {
-				stamp: { source: "providers.dev", date: "2026-12-01" },
-				billing: [{ when: {}, value: "per_use" }],
-				reference: null,
-				rates: { text: [], other: [], withheld: [] },
-				conditions: [],
-			},
-			cache: { support: "unknown", short_profile: null, long_profile: null, profiles: {}, regimes: [] },
-			controls: {
-				"cache.retention": { support: "unknown", default: [], options: null },
-				service_tier: { support: "unknown", default: [], options: null },
-			},
-			offers: [
-				{
-					id: m.slug,
-					position,
-					name: m.slug,
-					aliases: [],
-					variants: [],
-					entry: { provider: "fixture", model: m.slug },
-					input_modalities: ["text"],
-					output_modalities: ["text"],
-					reasoning: { supported: m.levels.length > 0, levels: m.levels },
-				},
-			],
-			pi: [],
-		};
-	});
+	const providersDev = { source: "providers.dev" as const, date: "2026-12-01" };
+	const readings = models.map((m) => ({
+		model: m.slug,
+		name: m.slug,
+		access: "api",
+		modalities: { input: ["text"], output: ["text"] },
+		limits: { input_window: { value: 160_000, ...providersDev }, max_output: { value: 2000, ...providersDev } },
+		effort_levels: m.levels,
+		apis: ["responses", "messages"],
+		...(m.effortUpdates ? { effort_updates: { responses: true, messages: true } } : {}),
+		price: { ...providersDev, billing: [{ when: {}, value: "per_use" }] },
+	}));
 	mkdirSync(join(dir, "tmp"), { recursive: true });
-	const snapshot = { contract_version: 2, dataset_version: "fixture", generated_at: "2026-12-01T00:00:00.000Z" };
+	const snapshot = { contract_version: 3, dataset_version: "fixture", generated_at: "2026-12-01T00:00:00.000Z" };
 	writeFileSync(
 		readingsCachePath(dir),
 		JSON.stringify({
@@ -644,11 +605,7 @@ function writeProvidersDev(dir = agentDir): void {
 					etag: null,
 					body: {
 						meta: snapshot,
-						data: {
-							provider: "fixture",
-							listing: { basis: "live_api", listed_at: "2026-12-01" },
-							readings,
-						},
+						data: { provider: "fixture", readings },
 					},
 				},
 			},

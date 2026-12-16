@@ -30,7 +30,11 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { ANSWERED_STATUS_KEY } from "../extensions/answered-footer.ts";
-import { PROVIMUX_BRIDGE_CHANNEL, type ProvimuxBridgeV3 } from "../extensions/bridge-contract.ts";
+import {
+	PROVIMUX_BRIDGE_CHANNEL,
+	PROVIMUX_BRIDGE_VERSION,
+	type ProvimuxBridgeV4,
+} from "../extensions/bridge-contract.ts";
 import { MODELS_CACHE_FILE_NAME } from "../extensions/config.ts";
 import providerExtension from "../extensions/index.ts";
 import { resolveMappedModels } from "../extensions/models-cache.ts";
@@ -650,9 +654,9 @@ async function startPi(options: StartOptions = {}): Promise<Harness> {
 				...(event.payload as Record<string, unknown>),
 				service_tier: options.sentTier,
 			}));
-		// pi-cache-keeper's part: connects via provimux:bridge:v3 and hears post-completion turn outcomes.
-		let attachedBridge: ProvimuxBridgeV3 | undefined;
-		const attach = (bridge: ProvimuxBridgeV3) => {
+		// pi-cache-keeper's part: connects via provimux:bridge:v4 and hears post-completion turn outcomes.
+		let attachedBridge: ProvimuxBridgeV4 | undefined;
+		const attach = (bridge: ProvimuxBridgeV4) => {
 			if (attachedBridge === bridge) return;
 			attachedBridge = bridge;
 			routesTold = true;
@@ -674,15 +678,15 @@ async function startPi(options: StartOptions = {}): Promise<Harness> {
 		};
 		if (ask) {
 			pi.events.on(PROVIMUX_BRIDGE_CHANNEL, (msg: unknown) => {
-				const rec = msg as { kind?: string; version?: number; bridge?: ProvimuxBridgeV3 } | undefined;
-				if (rec?.kind === "ready" && rec.version === 3 && rec.bridge) attach(rec.bridge);
+				const rec = msg as { kind?: string; version?: number; bridge?: ProvimuxBridgeV4 } | undefined;
+				if (rec?.kind === "ready" && rec.version === PROVIMUX_BRIDGE_VERSION && rec.bridge) attach(rec.bridge);
 			});
 		}
 		pi.on("session_start", () => {
 			if (!ask || attachedBridge) return;
 			pi.events.emit(PROVIMUX_BRIDGE_CHANNEL, {
 				kind: "discover",
-				version: 3,
+				version: PROVIMUX_BRIDGE_VERSION,
 				agentDir,
 				reply: attach,
 			});
@@ -1596,10 +1600,10 @@ describe("the footer only ever shows the route that produced the answer the user
 	// and 1 output tokens cost $0.000006, not the $0.000016 Pi counted before the answer.
 	it("an answer is counted at the price of the entry that answered, not the dearest candidate's", async () => {
 		const cheaper = readingOf(PROVIDERS_DEV, "openai/gpt-6.1-sol") as unknown as {
-			pricing: { rates: { text: Reading["pricing"]["rates"]["text"] } };
+			price: { text: Reading["price"]["text"] };
 		};
-		const saved = structuredClone(cheaper.pricing.rates.text);
-		cheaper.pricing.rates.text = [
+		const saved = structuredClone(cheaper.price.text);
+		cheaper.price.text = [
 			{
 				when: { service_tier: "standard" },
 				value: { input: 1, output: 3, cache_read: 0.2, cache_write: { "*": 2.5 } },
@@ -1632,7 +1636,7 @@ describe("the footer only ever shows the route that produced the answer the user
 				await pi.dispose();
 			}
 		} finally {
-			cheaper.pricing.rates.text = saved;
+			cheaper.price.text = saved;
 		}
 	});
 
@@ -1786,33 +1790,33 @@ describe("the Claude Messages wrap, as sessions load, reload and quit", { timeou
 describe("each answer settled from what its request sent and the data held", { timeout: 20_000 }, () => {
 	const reading = (ref: string) =>
 		readingOf(PROVIDERS_DEV, ref) as unknown as {
-			pricing: { rates: { text: Reading["pricing"]["rates"]["text"] } };
-			controls: { service_tier: Reading["controls"]["service_tier"] };
+			price: { text: Reading["price"]["text"] };
+			service_tiers?: Reading["service_tiers"];
 		};
 
 	it("the tier the request sent (priority, set by another extension, Fast off) is the tier it is settled at: $0.000032", async () => {
 		const entry = reading("openai-codex/gpt-6.1-sol");
-		const savedRates = structuredClone(entry.pricing.rates.text);
-		const savedCtrl = structuredClone(entry.controls.service_tier);
+		const savedRates = structuredClone(entry.price.text);
+		const savedTiers = structuredClone(entry.service_tiers);
 		const fast = reading("acme/acme-fast");
-		entry.pricing.rates.text = structuredClone(fast.pricing.rates.text);
-		entry.controls.service_tier = structuredClone(fast.controls.service_tier);
+		entry.price.text = structuredClone(fast.price.text);
+		entry.service_tiers = structuredClone(fast.service_tiers);
 		const pi = await startPi({ ask: false, transport: "sse", sentTier: "priority" });
 		try {
 			await turn(pi, GPT, "sentpriority", { headers: login("codex") });
 			const usage = (pi.session.messages.at(-1) as any).usage;
 			expect(usage.cost.total).toBeCloseTo((3 * 4 + 1 * 20) / 1e6, 12);
 		} finally {
-			entry.pricing.rates.text = savedRates;
-			entry.controls.service_tier = savedCtrl;
+			entry.price.text = savedRates;
+			entry.service_tiers = savedTiers;
 			await pi.dispose();
 		}
 	});
 
 	it("Claude cache writes settled from Protocol-3 block_ttls (1h -> $0.016, mixed/null -> 0)", async () => {
 		const entry = reading("claude-subscription/claude-opus-5-5");
-		const saved = structuredClone(entry.pricing.rates.text);
-		entry.pricing.rates.text = [
+		const saved = structuredClone(entry.price.text);
+		entry.price.text = [
 			{
 				when: { service_tier: "standard" },
 				value: { input: 8, output: 40, cache_read: 0.8, cache_write: { "5m": 10, "1h": 16 } },
@@ -1845,7 +1849,7 @@ describe("each answer settled from what its request sent and the data held", { t
 			});
 			expect((pi.session.messages.at(-1) as any).usage.cost.cacheWrite).toBe(0);
 		} finally {
-			entry.pricing.rates.text = saved;
+			entry.price.text = saved;
 			setEnv("PI_CACHE_RETENTION", retention);
 			await pi.dispose();
 		}

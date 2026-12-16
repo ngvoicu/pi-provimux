@@ -11,6 +11,7 @@ import {
 	priceSizeThresholds,
 	type Reading,
 	type ReadingsCatalog,
+	referenceText,
 	splitRef,
 	type Table,
 } from "./readings/index.ts";
@@ -115,11 +116,10 @@ const hasRegionGuard = (rows: Table<Card | null> | undefined): boolean =>
 function regionGuardedProviders(catalog: ReadingsCatalog, readings: readonly Reading[]): Set<string> {
 	const guarded = new Set<string>();
 	for (const reading of readings) {
-		if (hasRegionGuard(reading.pricing.rates.text)) guarded.add(reading.provider);
-		const reference = reading.pricing.reference;
-		if (reference?.status === "known") {
-			const referenceRates = reference.rates?.text ?? catalog.lookup(reference.ref)?.pricing.rates.text;
-			if (hasRegionGuard(referenceRates)) guarded.add(splitRef(reference.ref)?.provider ?? reading.provider);
+		if (hasRegionGuard(reading.price.text)) guarded.add(reading.provider);
+		const reference = reading.price.reference;
+		if (reference?.status === "known" && hasRegionGuard(referenceText(catalog, reference))) {
+			guarded.add(splitRef(reference.ref)?.provider ?? reading.provider);
 		}
 	}
 	return guarded;
@@ -136,7 +136,7 @@ function regionName(value: string): string | undefined {
  * Order: explicit `region` (trimmed lowercase; `null`/blank/non-string fails closed to `undefined`) ->
  * `sentBody.inference_geo` only when region-guarded providers are strictly `{"anthropic"}`
  * (absent/`undefined`/`null` defers; blank/non-string fails closed) -> `"global"` only when at least one
- * reading (or known `pricing.reference`) guards text rates on `when.region` and every provider is
+ * reading (or known `price.reference`) guards text rates on `when.region` and every provider is
  * `"anthropic"` or `"openai"`.
  */
 export function resolveBillingRegion(

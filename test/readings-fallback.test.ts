@@ -35,7 +35,7 @@ const MINUTE = 60_000;
 
 function makeMeta(version: string, generatedAt: string): Meta {
 	return parseMeta({
-		contract_version: 2,
+		contract_version: 3,
 		dataset_version: version,
 		generated_at: generatedAt,
 		directory: { providers: ["openai", "anthropic"], pi_routes: [] },
@@ -94,11 +94,11 @@ function setup(options: { target?: ReadingsMirror | null; ttlMs?: number } = {})
 		const url = new URL(String(input));
 		const headers = new Headers(init.headers);
 		if (url.hostname === "providers.dev") {
-			const path = url.pathname.slice("/api/v2".length);
+			const path = url.pathname.slice("/api/v3".length);
 			seen.push({ leg: init.redirect === "error" ? "quick" : "patient", path, url: url.href, init, headers });
 			return answers.direct(path, init);
 		}
-		const path = url.pathname.replace(/^.*\/v1\/provimux\/readings\/v2/, "");
+		const path = url.pathname.replace(/^.*\/v1\/provimux\/readings\/v3/, "");
 		seen.push({ leg: "mirror", path, url: url.href, init, headers });
 		return answers.mirror(path, init);
 	}) as typeof fetch;
@@ -266,7 +266,7 @@ describe("Direct Failure Classification: six failures move the round to the gate
 			"HTTP 404",
 		],
 		["a response over 16 MiB", tooLarge, "Response too large"],
-		["valid JSON that is no v2 meta", () => json({ hello: "world" }), "Invalid"],
+		["valid JSON that is no v3 meta", () => json({ hello: "world" }), "Invalid"],
 		[
 			"a generation from the future",
 			() => json(makeMeta("gen-f", "2026-12-07T00:00:00.000Z")),
@@ -508,7 +508,7 @@ describe("Suppression: how long a failing gateway is left alone", () => {
 			30_000,
 		],
 		["JSON that does not parse", () => new Response("{nope", { status: 200 }), 30_000],
-		["a v2 schema failure", () => json({ hello: "world" }), 30_000],
+		["a v3 schema failure", () => json({ hello: "world" }), 30_000],
 		["a generation from the future", () => json(makeMeta("gen-f", "2026-12-07T00:00:00.000Z")), 30_000],
 		[
 			"a shard 404 other than reading_not_cached",
@@ -610,8 +610,8 @@ describe("one record per gateway URL and key", () => {
 		expect((await t.client.ensureProviders(["openai"])).snapshot?.dataset_version).toBe("gen-1");
 		const mirrored = t.seen.filter((request) => request.leg === "mirror");
 		expect(mirrored.map((request) => request.url)).toEqual([
-			`${mirrorOf(url, key)!.baseUrl}v1/provimux/readings/v2/meta`,
-			`${mirrorOf(url, key)!.baseUrl}v1/provimux/readings/v2/readings/openai`,
+			`${mirrorOf(url, key)!.baseUrl}v1/provimux/readings/v3/meta`,
+			`${mirrorOf(url, key)!.baseUrl}v1/provimux/readings/v3/readings/openai`,
 		]);
 		expect(mirrored.map((request) => request.headers.get("authorization"))).toEqual([
 			`Bearer ${key}`,
@@ -718,8 +718,8 @@ describe("what a mirror request carries", () => {
 		expect(mirrored.map((request) => request.headers.get("authorization"))).toEqual(["Bearer sk-gw", "Bearer sk-gw"]);
 		expect(t.seen.map((request) => request.init.redirect)).toEqual(["error", "error", "error", "error"]);
 		expect(mirrored.map((request) => request.url)).toEqual([
-			"https://gw.example/gw/v1/provimux/readings/v2/meta",
-			"https://gw.example/gw/v1/provimux/readings/v2/readings/openai",
+			"https://gw.example/gw/v1/provimux/readings/v3/meta",
+			"https://gw.example/gw/v1/provimux/readings/v3/readings/openai",
 		]);
 	});
 
@@ -732,8 +732,8 @@ describe("what a mirror request carries", () => {
 		await t.client.ensureProviders(["openai"]);
 		const mirrored = t.seen.filter((request) => request.leg === "mirror");
 		expect(mirrored.map((request) => request.url)).toEqual([
-			"http://127.0.0.1:8317/v1/provimux/readings/v2/meta",
-			"http://127.0.0.1:8317/v1/provimux/readings/v2/readings/openai",
+			"http://127.0.0.1:8317/v1/provimux/readings/v3/meta",
+			"http://127.0.0.1:8317/v1/provimux/readings/v3/readings/openai",
 		]);
 		expect(mirrored.map((request) => request.headers.has("authorization"))).toEqual([false, false]);
 	});

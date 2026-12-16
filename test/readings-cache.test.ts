@@ -1,6 +1,6 @@
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { createReadingsFallback, mirrorOf } from "../extensions/readings/fallback.ts";
 import {
@@ -22,7 +22,7 @@ import {
 
 const FIXTURE_PATH = join(import.meta.dirname, "fixtures", "examples.json");
 const fixture = JSON.parse(readFileSync(FIXTURE_PATH, "utf8")) as {
-	contract_version: 2;
+	contract_version: 3;
 	dataset_version: string;
 	generated_at: string;
 	directory: Meta["directory"];
@@ -34,7 +34,7 @@ const anthropicShard = parseProviderReadings(fixture.providers.find((p) => p.pro
 
 function makeMeta(version: string, generatedAt: string, providers = ["openai", "anthropic"]): Meta {
 	return parseMeta({
-		contract_version: 2,
+		contract_version: 3,
 		dataset_version: version,
 		generated_at: generatedAt,
 		directory: { providers, pi_routes: [] },
@@ -43,7 +43,7 @@ function makeMeta(version: string, generatedAt: string, providers = ["openai", "
 
 function makeEnvelope(meta: Meta, shard: ProviderReadings): One<ProviderReadings> {
 	return {
-		meta: { contract_version: 2, dataset_version: meta.dataset_version, generated_at: meta.generated_at },
+		meta: { contract_version: 3, dataset_version: meta.dataset_version, generated_at: meta.generated_at },
 		data: shard,
 	};
 }
@@ -102,11 +102,15 @@ describe("ReadingsClient HTTP/ETag/skew/coalescing/disk-cache lifecycle", () => 
 			throw new Error(`Unexpected URL ${url}`);
 		};
 
+		// The previous format's cache file is removed on the first load, whatever it holds.
+		const staleFile = join(dirname(readingsCachePath(agentDir)), "providers-dev-readings-v2.json");
+		mkdirSync(dirname(staleFile), { recursive: true });
+		writeFileSync(staleFile, "{}");
 		const client = new ReadingsClient({ agentDir, fetch: mockFetch, now: () => clock, offline: () => false });
 		// Unlisted provider "not-listed" must not trigger any 404 fetch
 		const cat1 = await client.ensureProviders(["openai", "not-listed"]);
 		expect(cat1.snapshot).toEqual({
-			contract_version: 2,
+			contract_version: 3,
 			dataset_version: "gen-1",
 			generated_at: "2026-12-05T00:00:00.000Z",
 		});
@@ -115,14 +119,17 @@ describe("ReadingsClient HTTP/ETag/skew/coalescing/disk-cache lifecycle", () => 
 		expect(cat1.isListedProvider("not-listed")).toBe(false);
 		expect(cat1.lookup("openai/gpt-6.2-astra")?.model).toBe("gpt-6.2-astra");
 		expect(calls.map((c) => c.url)).toEqual([
-			"https://providers.dev/api/v2/meta",
-			"https://providers.dev/api/v2/readings/openai",
+			"https://providers.dev/api/v3/meta",
+			"https://providers.dev/api/v3/readings/openai",
 		]);
 
-		// Disk file exists at <agentDir>/tmp/providers-dev-readings-v2.json with 0600 permissions
+		// Disk file exists at <agentDir>/tmp/providers-dev-readings.json with 0600 permissions, in format 2
 		const path = readingsCachePath(agentDir);
+		expect(basename(path)).toBe("providers-dev-readings.json");
 		expect(statSync(path).mode & 0o777).toBe(0o600);
+		expect(JSON.parse(readFileSync(path, "utf8")).format).toBe(2);
 		expect(parseDiskCache(JSON.parse(readFileSync(path, "utf8")))).not.toBeNull();
+		expect(existsSync(staleFile)).toBe(false);
 
 		// Fresh cache within 24h -> 0 HTTP requests
 		calls.length = 0;
@@ -132,7 +139,7 @@ describe("ReadingsClient HTTP/ETag/skew/coalescing/disk-cache lifecycle", () => 
 
 		// Incremental shard addition while meta is fresh -> fetches ONLY anthropic (0 /meta requests!)
 		const cat3 = await client.ensureProviders(["openai", "anthropic"]);
-		expect(calls.map((c) => c.url)).toEqual(["https://providers.dev/api/v2/readings/anthropic"]);
+		expect(calls.map((c) => c.url)).toEqual(["https://providers.dev/api/v3/readings/anthropic"]);
 		expect(cat3.hasProvider("openai")).toBe(true);
 		expect(cat3.hasProvider("anthropic")).toBe(true);
 
@@ -165,7 +172,7 @@ describe("ReadingsClient HTTP/ETag/skew/coalescing/disk-cache lifecycle", () => 
 		calls.length = 0;
 		clock += 25 * 60 * 60 * 1000;
 		const cat4 = await client.ensureProviders(["openai"]);
-		expect(calls).toEqual([{ url: "https://providers.dev/api/v2/meta", inm: '"meta-1"' }]);
+		expect(calls).toEqual([{ url: "https://providers.dev/api/v3/meta", inm: '"meta-1"' }]);
 		expect(cat4.hasProvider("openai")).toBe(true);
 		expect(cat4.hasProvider("anthropic")).toBe(true);
 	});
@@ -250,7 +257,7 @@ describe("ReadingsClient HTTP/ETag/skew/coalescing/disk-cache lifecycle", () => 
 		expect(recovered.latest).toBe(true);
 		expect(phase1MetaHits).toBe(2);
 		// Retry must be unconditional (no If-None-Match)
-		expect(phase1Calls[2]).toEqual({ url: "https://providers.dev/api/v2/meta", inm: null });
+		expect(phase1Calls[2]).toEqual({ url: "https://providers.dev/api/v3/meta", inm: null });
 
 		// Phase 2: Newer generation advertised (gen-3), but shard fails with 503 -> keeps complete gen-2, marks latest: false
 		const warnings: string[] = [];
@@ -303,7 +310,7 @@ describe("ReadingsClient HTTP/ETag/skew/coalescing/disk-cache lifecycle", () => 
 			writeDiskCacheAtomic(path, {
 				format: READINGS_CACHE_FORMAT,
 				checked_at: "2026-12-04T00:00:00.000Z", // >24h old so client revalidates
-				snapshot: { contract_version: 2, dataset_version: "gen-cur", generated_at: "2026-12-05T06:00:00.000Z" },
+				snapshot: { contract_version: 3, dataset_version: "gen-cur", generated_at: "2026-12-05T06:00:00.000Z" },
 				meta: { etag: '"mcur"', body: metaCur },
 				providers: { openai: { etag: '"ocur"', body: makeEnvelope(metaCur, openaiShard) } },
 			}),
@@ -352,9 +359,9 @@ describe("ReadingsClient HTTP/ETag/skew/coalescing/disk-cache lifecycle", () => 
 		writeFileSync(
 			corruptPath,
 			JSON.stringify({
-				format: 1,
+				format: READINGS_CACHE_FORMAT,
 				checked_at: "2026-12-05T12:00:00.000Z",
-				snapshot: { contract_version: 2, dataset_version: "gen-cur", generated_at: "2026-12-05T06:00:00.000Z" },
+				snapshot: { contract_version: 3, dataset_version: "gen-cur", generated_at: "2026-12-05T06:00:00.000Z" },
 				meta: { etag: null, body: metaCur },
 				// Mismatched provider snapshot!
 				providers: { openai: { etag: null, body: makeEnvelope(metaOlder, openaiShard) } },
@@ -369,7 +376,7 @@ describe("ReadingsClient HTTP/ETag/skew/coalescing/disk-cache lifecycle", () => 
 			format: READINGS_CACHE_FORMAT,
 			checked_at: "2026-12-05T12:00:00.000Z",
 			snapshot: {
-				contract_version: 2 as const,
+				contract_version: 3 as const,
 				dataset_version: "gen-cur",
 				generated_at: "2026-12-05T06:00:00.000Z",
 			},
@@ -492,7 +499,7 @@ describe("ReadingsClient HTTP/ETag/skew/coalescing/disk-cache lifecycle", () => 
 			"openai-codex",
 		);
 		const piMeta = parseMeta({
-			contract_version: 2,
+			contract_version: 3,
 			dataset_version: fixture.dataset_version,
 			generated_at: fixture.generated_at,
 			directory: fixture.directory,
@@ -567,14 +574,14 @@ describe("ReadingsClient HTTP/ETag/skew/coalescing/disk-cache lifecycle", () => 
 		let gen = "2026-12-01";
 		let abortNextShard = false;
 		const makeMeta = (dv: string) => ({
-			contract_version: 2,
+			contract_version: 3,
 			dataset_version: dv,
 			generated_at: `${dv}T00:00:00Z`,
 			directory: { providers: ["openai"], pi_routes: [] },
 		});
 		const makeShard = (dv: string) => ({
-			meta: { contract_version: 2, dataset_version: dv, generated_at: `${dv}T00:00:00Z` },
-			data: { provider: "openai", listing: null, readings: [] },
+			meta: { contract_version: 3, dataset_version: dv, generated_at: `${dv}T00:00:00Z` },
+			data: { provider: "openai", readings: [] },
 		});
 		let metaCalls = 0;
 		const client = new ReadingsClient({
@@ -746,7 +753,7 @@ describe("one source a round: the RoundRouter seam", () => {
 		});
 		expect((await direct.ensureProviders(["openai"], { force: true })).snapshot?.dataset_version).toBe("gen-1");
 		expect(routes).toEqual(["force=true"]);
-		expect(asked).toEqual(["https://providers.dev/api/v2/meta", "https://providers.dev/api/v2/readings/openai"]);
+		expect(asked).toEqual(["https://providers.dev/api/v3/meta", "https://providers.dev/api/v3/readings/openai"]);
 	});
 
 	it("a failed round throws RefreshFailure { cause, phase, newer }; the client warns today's texts once", async () => {
@@ -995,8 +1002,8 @@ describe("one source a round: the RoundRouter seam", () => {
 		const catalog = await client.ensureProviders(["openai", "anthropic"]);
 		expect(catalog.hasProvider("anthropic")).toBe(true);
 		expect(asked).toEqual([
-			"providers.dev/api/v2/readings/anthropic",
-			"127.0.0.1:8317/gw/v1/provimux/readings/v2/readings/anthropic",
+			"providers.dev/api/v3/readings/anthropic",
+			"127.0.0.1:8317/gw/v1/provimux/readings/v3/readings/anthropic",
 		]);
 		expect(events).toEqual(["committed"]);
 	});

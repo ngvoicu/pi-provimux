@@ -22,9 +22,9 @@ import {
 	uniqueExpectedModel,
 } from "../extensions/model-map.ts";
 import { repriceAt } from "../extensions/models-cache.ts";
-import type { ReadingsCatalog, Ref } from "../extensions/readings/index.ts";
+import type { Profile, ReadingsCatalog, Ref } from "../extensions/readings/index.ts";
 import { registerAnswerSettlement, settleConfirmedAttempt, UNKNOWN_COST } from "../extensions/settle.ts";
-import { catalogOf, exampleDataset, readingOf } from "./providers-dev-fixture.ts";
+import { catalogOf, exampleDataset, readingOf, setEffort } from "./providers-dev-fixture.ts";
 import { answeredAttempt, marker, servedRow } from "./provimux-fixture.ts";
 
 const LEVELS = ["low", "medium", "high", "xhigh", "max"];
@@ -44,26 +44,16 @@ afterEach(() => {
 function liveCatalog(): ReadingsCatalog {
 	const data = exampleDataset();
 	for (const ref of [FABLE_SUB, FABLE_API, OPUS_SUB, SONNET_SUB]) {
-		const rd = readingOf(data, ref) as unknown as {
-			apis: Record<
-				string,
-				{ effort_levels: string[] | null; effort_default: string | null; effort_updates: boolean | null }
-			>;
-			cache: {
-				profiles: Record<string, { retention_s: number; rely_on_s: number; through: Record<string, number> }>;
-			};
-		};
-		for (const api of Object.keys(rd.apis)) {
-			rd.apis[api] = { ...rd.apis[api]!, effort_levels: [...LEVELS], effort_default: "high", effort_updates: true };
-		}
-		if (rd.cache.profiles["1h"]) {
-			rd.cache.profiles["1h"] = { ...rd.cache.profiles["1h"], retention_s: 3600, rely_on_s: 3600, through: {} };
+		const rd = readingOf(data, ref)!;
+		setEffort(rd, { levels: [...LEVELS], default: "high", updates: true });
+		const profiles = rd.cache?.profiles as Record<string, Profile> | undefined;
+		if (profiles?.["1h"]) {
+			const { through: _through, ...measured } = profiles["1h"];
+			profiles["1h"] = { ...measured, retention_s: 3600, rely_on_s: 3600 };
 		}
 	}
-	const sol = readingOf(data, SOL_API) as unknown as {
-		limits: { input_window: number | null; max_output: number | null };
-	};
-	sol.limits.input_window = 921_511;
+	const sol = readingOf(data, SOL_API) as { limits: Record<string, unknown> };
+	sol.limits.input_window = { value: 921_511, source: "providers.dev" };
 	return catalogOf(data);
 }
 

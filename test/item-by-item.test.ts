@@ -1,5 +1,5 @@
 /**
- * Kinds of input and thinking levels item by item, as providers.dev's v2 readings reader reads them: where the
+ * Kinds of input and thinking levels item by item, as providers.dev's readings reader reads them: where the
  * entries behind a gateway's model state different lists, a kind every entry states and a level every entry lists;
  * everything else stays conservatively compatible with 105.0.14.
  */
@@ -346,9 +346,9 @@ describe("tied top-priority routes stay conservative while lower-priority fallba
 		expect(models["opus-shape"]!.route).toHaveLength(4);
 	});
 
-	it("uses the v2 VALUES_SOURCE tag so legacy v1 model caches are cleanly bypassed", async () => {
+	it("uses the readings v3 VALUES_SOURCE tag so lists saved from earlier readings are cleanly bypassed", async () => {
 		const { list } = await load("off");
-		expect(VALUES_SOURCE).toBe("providers.dev readings v2, 1");
+		expect(VALUES_SOURCE).toBe("providers.dev readings v3, 1");
 		expect(list.values).toBe(VALUES_SOURCE);
 		expect(list.formats).toBe(MODEL_FORMATS);
 	});

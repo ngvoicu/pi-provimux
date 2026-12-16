@@ -1,5 +1,5 @@
 /**
- * Comprehensive verification of `provimux:bridge:v3`, per-SDK-instance folder isolation,
+ * Comprehensive verification of `provimux:bridge:v4`, per-SDK-instance folder isolation,
  * shared `EventBus` scoping, cold-read shard coalescing in both extension load orders,
  * `rebindPending` pre-`session_start` gating, `unattributed_ordinary` invalidation,
  * `builtin_warm` isolation, `registerKeeperFetch` guarded bypass, and `runtime.compat` isolation.
@@ -51,7 +51,7 @@ import {
 	type KeeperTurnOutcome,
 	PROVIMUX_BRIDGE_CHANNEL,
 	PROVIMUX_BRIDGE_VERSION,
-	type ProvimuxBridgeV3,
+	type ProvimuxBridgeV4,
 } from "../extensions/bridge-contract.ts";
 import { CONFIG_FILE_NAME, PROVIDER_ID } from "../extensions/config.ts";
 import { GatewayState } from "../extensions/gateway.ts";
@@ -109,21 +109,21 @@ function writeConfig(agentDir: string, baseUrl: string, apiKey: string, extra: R
 	);
 }
 
-/** Build a lightweight fake `pi-cache-keeper` extension speaking `provimux:bridge:v3`. */
+/** Build a lightweight fake `pi-cache-keeper` extension speaking `provimux:bridge:v4`. */
 function createKeeperMock(options: {
 	agentDir: string;
 	instanceScope?: string;
-	onReady?: (bridge: ProvimuxBridgeV3) => void;
-	onSessionStart?: (bridge: ProvimuxBridgeV3 | undefined) => Promise<void> | void;
-	onUpdate?: (bridge: ProvimuxBridgeV3) => void;
+	onReady?: (bridge: ProvimuxBridgeV4) => void;
+	onSessionStart?: (bridge: ProvimuxBridgeV4 | undefined) => Promise<void> | void;
+	onUpdate?: (bridge: ProvimuxBridgeV4) => void;
 	onOutcome?: (event: ConfirmedTurnOutcomeEvent) => void;
 }) {
-	let bridge: ProvimuxBridgeV3 | undefined;
-	const receivedBridges: ProvimuxBridgeV3[] = [];
+	let bridge: ProvimuxBridgeV4 | undefined;
+	const receivedBridges: ProvimuxBridgeV4[] = [];
 	const outcomes: ConfirmedTurnOutcomeEvent[] = [];
 	let updates = 0;
 
-	const attach = (incoming: ProvimuxBridgeV3) => {
+	const attach = (incoming: ProvimuxBridgeV4) => {
 		if (bridge === incoming) return;
 		bridge = incoming;
 		receivedBridges.push(incoming);
@@ -148,7 +148,7 @@ function createKeeperMock(options: {
 		});
 		pi.events.on(PROVIMUX_BRIDGE_CHANNEL, (raw: unknown) => {
 			const msg = raw as
-				| { kind?: string; version?: number; agentDir?: string; instanceScope?: string; bridge?: ProvimuxBridgeV3 }
+				| { kind?: string; version?: number; agentDir?: string; instanceScope?: string; bridge?: ProvimuxBridgeV4 }
 				| undefined;
 			if (msg?.kind !== "ready" || msg.version !== PROVIMUX_BRIDGE_VERSION || !msg.bridge) return;
 			if (!msg.agentDir || canonicalDir(msg.agentDir) !== canonicalDir(options.agentDir)) return;
@@ -489,7 +489,7 @@ describe("Per-SDK-instance multi-folder isolation & fixed PI_CODING_AGENT_DIR", 
 	});
 });
 
-describe("provimux:bridge:v3 shard coalescing in both load orders", () => {
+describe("provimux:bridge:v4 shard coalescing in both load orders", () => {
 	it.each([
 		"provimux-first",
 		"keeper-first",
@@ -509,18 +509,18 @@ describe("provimux:bridge:v3 shard coalescing in both load orders", () => {
 
 		vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
 			const url = String(input);
-			if (url.endsWith("/api/v2/meta")) {
+			if (url.endsWith("/api/v3/meta")) {
 				sourceOf(init).meta++;
 				metaStarted = true;
 				await gateMeta.promise;
 				return providersDevAnswer(data, url, undefined, 200, init)!;
 			}
-			if (url.endsWith("/api/v2/readings/openai")) {
+			if (url.endsWith("/api/v3/readings/openai")) {
 				sourceOf(init).openai++;
 				await gateOpenai.promise;
 				return providersDevAnswer(data, url, undefined, 200, init)!;
 			}
-			if (url.endsWith("/api/v2/readings/google")) {
+			if (url.endsWith("/api/v3/readings/google")) {
 				counts.google++;
 				return providersDevAnswer(data, url, undefined, 200, init)!;
 			}
@@ -573,7 +573,7 @@ describe("provimux:bridge:v3 shard coalescing in both load orders", () => {
 		expect(firstStat.mode & 0o777).toBe(0o600);
 		const coalesced = { patient: { meta: 1, openai: 1 }, quick: { meta: 1, openai: 1 } };
 		expect(counts).toEqual({ ...coalesced, google: 0 });
-		expect(existsSync(join(canonicalDir(agentDir), "tmp", "cache-keeper-readings-v2.json"))).toBe(false);
+		expect(existsSync(join(canonicalDir(agentDir), "tmp", "cache-keeper-readings.json"))).toBe(false);
 
 		// Calling again on warm catalog writes nothing (inode unchanged) and fetches nothing.
 		await keeper.getBridge()!.ensureReadingsProviders(["openai"]);
@@ -589,7 +589,7 @@ describe("provimux:bridge:v3 shard coalescing in both load orders", () => {
 		await mock.emit("session_shutdown", { reason: "quit" });
 	});
 
-	it("writes the v2 readings cache atomically once when overlapping cold callers finish concurrently", async () => {
+	it("writes the readings cache atomically once when overlapping cold callers finish concurrently", async () => {
 		const agentDir = makeTempDir("pi-provimux-writes-");
 		const data = exampleDataset();
 		let metaCount = 0;
@@ -637,9 +637,9 @@ describe("provimux:bridge:v3 shard coalescing in both load orders", () => {
 	it("forwards force and shouldCommit on bridge.ensureReadingsProviders and preserves loaded shards across generations", async () => {
 		const agentDir = makeTempDir("pi-provimux-bridge-opts-");
 		const v1 = exampleDataset();
-		const v2 = exampleDataset();
+		const next = exampleDataset();
 		v1.meta = { ...v1.meta, dataset_version: "gen-1", generated_at: "2026-12-05T00:00:00.000Z" };
-		v2.meta = { ...v2.meta, dataset_version: "gen-2", generated_at: "2026-12-05T06:00:00.000Z" };
+		next.meta = { ...next.meta, dataset_version: "gen-2", generated_at: "2026-12-05T06:00:00.000Z" };
 		let current = v1;
 		let clock = Date.parse("2026-12-05T12:00:00.000Z");
 		const calls: string[] = [];
@@ -685,20 +685,20 @@ describe("provimux:bridge:v3 shard coalescing in both load orders", () => {
 		clock += 60_000;
 		const shouldCommitFalse = vi.fn(() => false);
 		await host.bridge.ensureReadingsProviders(["openai"], { force: true, shouldCommit: shouldCommitFalse });
-		expect(calls).toEqual(["/api/v2/meta", "/api/v2/readings/openai"]);
+		expect(calls).toEqual(["/api/v3/meta", "/api/v3/readings/openai"]);
 		expect(shouldCommitFalse).toHaveBeenCalled();
 		expect(JSON.parse(readFileSync(readingsClient.cachePath, "utf8")).checked_at).toBe(initialCheckedAt);
 		expect(onCatalogUpdated).toHaveBeenCalledTimes(1);
 
 		// Rolling to gen-2 with `force: true` for only `anthropic` preserves previously loaded `openai` shard.
 		calls.length = 0;
-		current = v2;
+		current = next;
 		clock += 60_000;
 		const cat2 = await host.bridge.ensureReadingsProviders(["anthropic"], {
 			force: true,
 			shouldCommit: () => true,
 		});
-		expect(calls).toEqual(["/api/v2/meta", "/api/v2/readings/anthropic", "/api/v2/readings/openai"]);
+		expect(calls).toEqual(["/api/v3/meta", "/api/v3/readings/anthropic", "/api/v3/readings/openai"]);
 		expect(cat2.snapshot?.dataset_version).toBe("gen-2");
 		expect(cat2.hasProvider("anthropic")).toBe(true);
 		expect(cat2.hasProvider("openai")).toBe(true);
@@ -757,7 +757,7 @@ describe("rebindPending gating, unattributed_ordinary invalidation, and Keeper f
 			route: unknown;
 			allSize: number;
 		}> = [];
-		const recordSnap = (phase: string, b: ProvimuxBridgeV3) => {
+		const recordSnap = (phase: string, b: ProvimuxBridgeV4) => {
 			const caps = b.getCapabilities();
 			snapshots.push({
 				phase,
@@ -974,7 +974,7 @@ describe("rebindPending gating, unattributed_ordinary invalidation, and Keeper f
 		let replied = false;
 		mock.pi.events.emit(PROVIMUX_BRIDGE_CHANNEL, {
 			kind: "discover",
-			version: 3,
+			version: PROVIMUX_BRIDGE_VERSION,
 			agentDir,
 			reply: () => {
 				replied = true;

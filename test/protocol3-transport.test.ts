@@ -1200,7 +1200,7 @@ describe("6. Codex WebSocket receipt stripping & per-instance socket isolation",
 // 7. Regime-aware settlement (`extensions/settle.ts`)
 // =================================================================================================
 
-describe("7. Regime-aware settlement from ConfirmedAttempt + v2 ReadingsCatalog", () => {
+describe("7. Regime-aware settlement from ConfirmedAttempt + ReadingsCatalog", () => {
 	const catalog = catalogOf(exampleDataset());
 
 	function attempt(opts: {

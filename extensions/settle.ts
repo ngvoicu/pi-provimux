@@ -1,5 +1,5 @@
 /**
- * Regime-aware answer settlement from confirmed Protocol-3 `ConfirmedAttempt` receipts and the v2 `ReadingsCatalog`.
+ * Regime-aware answer settlement from confirmed Protocol-3 `ConfirmedAttempt` receipts and the `ReadingsCatalog`.
  *
  * Settles each confirmed turn at `message_end` from the catalog already held (never making a network call):
  * - Uses `attempt.dispatchAt` for instant pricing (`date_range` / `utc_window`) and snapshot floor checks.
@@ -7,7 +7,7 @@
  * - Uses `receipt.billing_mode ?? undefined` (never backfilling null `receipt.billing_mode` from `AccountForecast`).
  * - Resolves billing `region` via `resolveBillingRegion`: explicit `extra.region` wins (trimmed lowercase; `null`,
  *   blank, or non-string fails closed to `undefined`); else `attempt.sentBody.inference_geo` is read only when the
- *   non-empty set of `when.region`-guarded providers (reading text rates or known `pricing.reference` text rates) is
+ *   non-empty set of `when.region`-guarded providers (reading text rates or known `price.reference` text rates) is
  *   strictly `{"anthropic"}` (absent/`undefined`/`null` defers; blank/non-string fails closed); else defaults to
  *   `"global"` only when every region-guarded provider is in `{"anthropic", "openai"}` (all other and mixed providers
  *   stay `undefined`).
@@ -199,11 +199,9 @@ export function settleConfirmedAttempt(
 		writeUsd = usage.cacheWrite === 0 ? 0 : pWrite !== null ? (pWrite / 1_000_000) * usage.cacheWrite : null;
 	}
 
-	const matchedCard = price(reading.pricing.rates.text, evalFacts, genAt, (c) => c);
+	const matchedCard = price(reading.price.text, evalFacts, genAt, (c) => c);
 	const noCacheWriteRates =
-		matchedCard === null ||
-		Object.keys(matchedCard.cache_write).length === 0 ||
-		Object.values(matchedCard.cache_write).every((v) => v === null);
+		matchedCard === null || Object.values(matchedCard.cache_write ?? {}).every((v) => v === null);
 	const allNullCard =
 		pIn === null &&
 		pOut === null &&
@@ -242,7 +240,7 @@ export function settleConfirmedAttempt(
 
 export interface SettlementOptions {
 	providerId: string;
-	/** Held v2 `ReadingsCatalog` (never fetches on the answer path). */
+	/** Held `ReadingsCatalog` (never fetches on the answer path). */
 	catalog: () => ReadingsCatalog;
 	/** What the gateway adds on the answering account for non-Claude routes; `null` when unknown. */
 	adds: (modelId: string, account: string | undefined) => Record<string, string> | null;

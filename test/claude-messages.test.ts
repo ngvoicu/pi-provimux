@@ -176,12 +176,8 @@ describe("loadMappedModels with claudeMessages", () => {
 			"acme/acme-fast",
 		);
 		if (!withOutputLimit) {
-			const rd = readingOf(data, "anthropic/claude-opus-5-5") as unknown as {
-				limits: { max_output: number | null };
-				limit_notes: { max_output: { source: string | null } };
-			};
-			rd.limits.max_output = null;
-			rd.limit_notes.max_output.source = null;
+			delete (readingOf(data, "anthropic/claude-opus-5-5") as { limits: { max_output?: unknown } }).limits
+				.max_output;
 		}
 		return data;
 	};

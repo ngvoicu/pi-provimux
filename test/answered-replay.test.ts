@@ -28,7 +28,11 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { ANSWERED_STATUS_KEY } from "../extensions/answered-footer.ts";
-import { PROVIMUX_BRIDGE_CHANNEL, type ProvimuxBridgeV3 } from "../extensions/bridge-contract.ts";
+import {
+	PROVIMUX_BRIDGE_CHANNEL,
+	PROVIMUX_BRIDGE_VERSION,
+	type ProvimuxBridgeV4,
+} from "../extensions/bridge-contract.ts";
 import { MODELS_CACHE_FILE_NAME } from "../extensions/config.ts";
 import providerExtension from "../extensions/index.ts";
 import { resolveMappedModels } from "../extensions/models-cache.ts";
@@ -409,7 +413,7 @@ interface Harness {
 	session: AgentSession;
 	/** The reports, as other extensions hear them. */
 	reports: unknown[];
-	/** The entries of the confirmed answers (`provimux:bridge:v3`), as other extensions hear them. */
+	/** The entries of the confirmed answers (`provimux:bridge:v4`), as other extensions hear them. */
 	entries: unknown[];
 	/** Every value the footer's "answered" status was set to, in order (undefined: cleared). */
 	statuses: Array<string | undefined>;
@@ -545,9 +549,9 @@ async function startPi(options: StartOptions = {}): Promise<Harness> {
 	settingsManager.setCacheWarmingMode(options.warm ? "streaming" : "off");
 	if (options.transport) settingsManager.setTransport(options.transport);
 	const testExtension = (pi: ExtensionAPI) => {
-		// pi-cache-keeper's part: connects via provimux:bridge:v3 and hears post-completion turn outcomes.
-		let attachedBridge: ProvimuxBridgeV3 | undefined;
-		const attach = (bridge: ProvimuxBridgeV3) => {
+		// pi-cache-keeper's part: connects via provimux:bridge:v4 and hears post-completion turn outcomes.
+		let attachedBridge: ProvimuxBridgeV4 | undefined;
+		const attach = (bridge: ProvimuxBridgeV4) => {
 			if (attachedBridge === bridge) return;
 			attachedBridge = bridge;
 			routesTold = true;
@@ -577,15 +581,15 @@ async function startPi(options: StartOptions = {}): Promise<Harness> {
 		};
 		if (ask) {
 			pi.events.on(PROVIMUX_BRIDGE_CHANNEL, (msg: unknown) => {
-				const rec = msg as { kind?: string; version?: number; bridge?: ProvimuxBridgeV3 } | undefined;
-				if (rec?.kind === "ready" && rec.version === 3 && rec.bridge) attach(rec.bridge);
+				const rec = msg as { kind?: string; version?: number; bridge?: ProvimuxBridgeV4 } | undefined;
+				if (rec?.kind === "ready" && rec.version === PROVIMUX_BRIDGE_VERSION && rec.bridge) attach(rec.bridge);
 			});
 		}
 		pi.on("session_start", () => {
 			if (!ask || attachedBridge) return;
 			pi.events.emit(PROVIMUX_BRIDGE_CHANNEL, {
 				kind: "discover",
-				version: 3,
+				version: PROVIMUX_BRIDGE_VERSION,
 				agentDir,
 				reply: attach,
 			});

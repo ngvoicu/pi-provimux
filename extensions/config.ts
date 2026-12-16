@@ -17,7 +17,7 @@ export const OPENAI_RESPONSES_API = "openai-responses";
 /** Saved model-list format marker; a list saved without it is re-read when online. */
 export const MODEL_FORMATS = "openai-responses for API-key OpenAI models";
 /** Saved model-list values-source marker (`MappedModels.values`). */
-export const VALUES_SOURCE = "providers.dev readings v2, 1";
+export const VALUES_SOURCE = "providers.dev readings v3, 1";
 
 export const PROVIDER_ID = "provimux";
 export const PROVIDER_NAME = "Provimux";
@@ -148,7 +148,7 @@ export function tightenFileMode(path: string): void {
 	}
 }
 
-/** Tighten provimux.json, the saved model list, and the v2 readings cache to 0600 at start. */
+/** Tighten provimux.json, the saved model list, and the readings cache to 0600 at start. */
 export function tightenSavedFiles(agentDir: string): void {
 	tightenFileMode(join(agentDir, CONFIG_FILE_NAME));
 	tightenFileMode(join(agentDir, MODELS_CACHE_FILE_NAME));

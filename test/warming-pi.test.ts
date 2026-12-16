@@ -31,9 +31,9 @@ const PUBLISHED = (() => {
 	const data = exampleDataset();
 	// Give anthropic/claude-opus-5-5 region-independent standard rates so Pi's cache warmer has known economics on [l, k].
 	const keyRd = readingOf(data, KEY_ENTRY) as unknown as {
-		pricing: { rates: { text: Array<{ when: Record<string, unknown>; value: Record<string, unknown> }> } };
+		price: { text: Array<{ when: Record<string, unknown>; value: Record<string, unknown> }> };
 	};
-	keyRd.pricing.rates.text = [
+	keyRd.price.text = [
 		{
 			when: { service_tier: "standard", batch: false },
 			value: { input: 4, output: 20, cache_read: 0.2, cache_write: { "5m": 5, "1h": 8 } },

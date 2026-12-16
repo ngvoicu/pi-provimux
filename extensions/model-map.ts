@@ -1,4 +1,4 @@
-/** Pi model registration mapping over protocol-3 gateway accounts and providers.dev v2 `ReadingsCatalog`. */
+/** Pi model registration mapping over protocol-3 gateway accounts and providers.dev `ReadingsCatalog`. */
 import * as cfg from "./config.ts";
 import type { CoreRate, FastPreference, FastServiceTier } from "./fast.ts";
 import {
@@ -159,7 +159,7 @@ export function resolvedModelName(catalog: ReadingsCatalog, accounts: readonly G
 }
 
 /**
- * Map a gateway model descriptor + combined v2 `RouteEstimate` to a Pi registered model.
+ * Map a gateway model descriptor + combined `RouteEstimate` to a Pi registered model.
  * `resolvedName` (the agreed providers.dev name) replaces the gateway's name, except on decisions models.
  */
 export function toPiModel(
@@ -238,7 +238,7 @@ export function toPiModel(
 	};
 }
 
-/** Fetch gateway models + protocol-3 accounts and map them using providers.dev v2 readings. */
+/** Fetch gateway models + protocol-3 accounts and map them using providers.dev readings. */
 export async function loadMappedModels(
 	baseUrlInput: string,
 	apiKey: string,

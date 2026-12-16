@@ -23,6 +23,9 @@ const FORBIDDEN_ALL: ReadonlyArray<{ readonly label: string; readonly pattern: R
 	{ label: "retired model-upstreams event", pattern: /model-upstreams:/i },
 	{ label: "retired include=accounts|entries query", pattern: /include=(?:accounts|entries)\b/i },
 	{ label: "retired providers.dev /api/v1/ path", pattern: /\/api\/v1\//i },
+	{ label: "retired providers.dev /api/v2 path", pattern: /\/api\/v2\b/i },
+	{ label: "retired Provimux readings v2 mirror", pattern: /provimux\/readings\/v2\b/i },
+	{ label: "retired bridge v3 channel", pattern: /provimux:bridge:v3\b/i },
 ];
 
 const FORBIDDEN_DOCS: ReadonlyArray<{ readonly label: string; readonly pattern: RegExp }> = [

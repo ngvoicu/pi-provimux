@@ -1,110 +1,55 @@
 /**
- * The shapes of a gateway model's accounts whose v2 readings state different kinds of input or thinking levels:
+ * The shapes of a gateway model's accounts whose readings state different kinds of input or thinking levels:
  * a login first and a key as fallback; two logins and two keys; an entry with no kinds; entries with no level in common;
  * an account naming no entry, first or as fallback; one account. Fixtures only.
  */
-import type { Reading } from "../extensions/readings/index.ts";
-import { exampleDataset, readingOf, type V2Dataset, withEntry, withServiceTiers } from "./providers-dev-fixture.ts";
+import type { Card, Limit, ReadingJSON, Table } from "../extensions/readings/index.ts";
+import {
+	exampleDataset,
+	type ReadingsDataset,
+	readingOf,
+	withEntry,
+	withServiceTiers,
+} from "./providers-dev-fixture.ts";
 import type { RowSpec } from "./provimux-fixture.ts";
 
 const LEVELS = ["low", "medium", "high", "xhigh", "max"];
 
-interface MutableReading {
-	limits: { context: number | null; input_cap: number | null; input_window: number | null; max_output: number | null };
-	limit_notes: {
-		input_window: {
-			source: "providers.dev" | "listing" | "provider-docs" | null;
-			date: string | null;
-			at_least: boolean | null;
-			reason: string | null;
-		};
-		max_output: {
-			source: "providers.dev" | "listing" | "provider-docs" | null;
-			date: string | null;
-			at_least: boolean | null;
-			reason: string | null;
-		};
-	};
-	modalities: { input: string[] | null; output: string[] | null };
-	apis: Record<
-		string,
-		{ effort_levels: string[] | null; effort_default: string | null; effort_updates: boolean | null }
-	>;
-	offers: Array<{
-		id: string;
-		position: number;
-		name: string | null;
-		aliases: string[];
-		variants: string[];
-		entry: { provider: string; model: string } | null;
-		input_modalities: string[] | null;
-		output_modalities: string[] | null;
-		reasoning: { supported: boolean; levels: string[] | null } | null;
-	}>;
-	pricing: { rates: { text: Reading["pricing"]["rates"]["text"] } };
-	controls: { service_tier: Reading["controls"]["service_tier"] };
-}
+type Mutable<T> = { -readonly [K in keyof T]: T[K] };
+/** A served reading a fixture changes in place. */
+type MutableReading = Mutable<ReadingJSON> & { price: Mutable<NonNullable<ReadingJSON["price"]>> };
+
+const mutable = (data: ReadingsDataset, ref: string) => readingOf(data, ref) as MutableReading;
+const limit = (value: number): Limit => ({ value, source: "providers.dev", date: "2026-12-04" });
 
 function listed(
-	data: V2Dataset,
+	data: ReadingsDataset,
 	ref: string,
 	row: { levels: string[] | null; kinds: string[] | null; window: number | null; output: number | null },
 ): void {
-	const slash = ref.indexOf("/");
-	const provider = ref.slice(0, slash);
-	const model = ref.slice(slash + 1);
-	const rd = readingOf(data, ref) as unknown as MutableReading;
-	rd.limits = { context: row.window, input_cap: null, input_window: row.window, max_output: row.output };
-	rd.limit_notes = {
-		input_window: {
-			source: row.window !== null ? "providers.dev" : null,
-			date: "2026-12-04",
-			at_least: false,
-			reason: null,
-		},
-		max_output: {
-			source: row.output !== null ? "providers.dev" : null,
-			date: "2026-12-04",
-			at_least: false,
-			reason: null,
-		},
+	const rd = mutable(data, ref);
+	rd.limits = {
+		...(row.window !== null ? { input_window: limit(row.window) } : {}),
+		...(row.output !== null ? { max_output: limit(row.output) } : {}),
 	};
-	rd.modalities = { input: row.kinds, output: ["text"] };
-	for (const api of Object.keys(rd.apis)) {
-		rd.apis[api] = { ...rd.apis[api]!, effort_levels: row.levels };
-	}
-	rd.offers = [
-		{
-			id: model,
-			position: 0,
-			name: model,
-			aliases: [],
-			variants: [],
-			entry: { provider, model },
-			input_modalities: row.kinds,
-			output_modalities: ["text"],
-			reasoning: row.levels === null ? null : { supported: true, levels: row.levels },
-		},
-	];
+	rd.modalities = { ...(row.kinds !== null ? { input: row.kinds } : {}), output: ["text"] };
+	if (row.levels === null) delete rd.effort_levels;
+	else rd.effort_levels = row.levels;
 }
 
-function dearer(data: V2Dataset, ref: string, factor: number, tier?: string): void {
-	const rd = readingOf(data, ref) as unknown as MutableReading;
-	rd.pricing.rates.text = rd.pricing.rates.text.map((row) => {
+function dearer(data: ReadingsDataset, ref: string, factor: number, tier?: string): void {
+	const rd = mutable(data, ref);
+	const times = (value: number | null) => (value === null ? null : value * factor);
+	const text: Table<Card | null> = rd.price.text ?? [];
+	rd.price.text = text.map((row) => {
 		if (tier !== undefined && row.when.service_tier !== tier) return row;
 		if (tier === undefined && row.when.service_tier !== undefined && row.when.service_tier !== "standard") return row;
 		const v = row.value;
 		if (v === null) return row;
-		const cw: Record<string, number | null> = {};
-		for (const [k, val] of Object.entries(v.cache_write)) cw[k] = val === null ? null : val * factor;
+		const cw = Object.fromEntries(Object.entries(v.cache_write ?? {}).map(([k, val]) => [k, times(val)]));
 		return {
 			...row,
-			value: {
-				input: v.input === null ? null : v.input * factor,
-				output: v.output === null ? null : v.output * factor,
-				cache_read: v.cache_read === null ? null : v.cache_read * factor,
-				cache_write: cw,
-			},
+			value: { input: times(v.input), output: times(v.output), cache_read: times(v.cache_read), cache_write: cw },
 		};
 	});
 }
@@ -123,7 +68,7 @@ export const SMALL_LOGIN = "claude-login/opus-32k";
 export const NO_WINDOW_KEY = "anthropic-key/opus-nowindow";
 export const NO_CAP_KEY = "anthropic-key/opus-nocap";
 
-export function itemByItemDataset(): V2Dataset {
+export function itemByItemDataset(): ReadingsDataset {
 	const data = exampleDataset();
 	withServiceTiers(data, TERRA_LOGIN);
 	withServiceTiers(data, TERRA_KEY);
@@ -140,8 +85,6 @@ export function itemByItemDataset(): V2Dataset {
 	dearer(data, OPUS_KEY, 1.5);
 	listed(data, OPUS_LOGIN, { levels: LEVELS, kinds: ["text", "image"], window: 1_000_000, output: 128_000 });
 	listed(data, OPUS_KEY, { levels: LEVELS, kinds: ["text", "image", "pdf"], window: 1_000_000, output: 128_000 });
-	const loginRd = readingOf(data, OPUS_LOGIN) as unknown as MutableReading;
-	loginRd.controls.service_tier = { support: "unsupported", default: [], options: [] };
 	withEntry(data, NO_KINDS_KEY, "acme/acme-large");
 	listed(data, NO_KINDS_KEY, { levels: ["none", ...LEVELS], kinds: null, window: 922_000, output: 128_000 });
 	for (const [ref, levels] of [
@@ -162,10 +105,9 @@ export function itemByItemDataset(): V2Dataset {
 	withServiceTiers(data, NO_CAP_KEY);
 	listed(data, NO_CAP_KEY, { levels: LEVELS, kinds: ["text", "image", "pdf"], window: 1_000_000, output: null });
 	for (const ref of [TERRA_LOGIN, TERRA_KEY]) {
-		const rd = readingOf(data, ref) as unknown as MutableReading;
-		for (const api of Object.keys(rd.apis)) {
-			rd.apis[api] = { ...rd.apis[api]!, effort_updates: true, effort_default: "medium" };
-		}
+		const rd = mutable(data, ref);
+		rd.effort_default = "medium";
+		rd.effort_updates = Object.fromEntries((rd.apis ?? []).map((api) => [api, true]));
 	}
 	return data;
 }
