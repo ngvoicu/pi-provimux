@@ -13,6 +13,7 @@ import {
 	reshapeConfigurationUpdates,
 	wrapStreamForServiceTier,
 } from "./codex-effort.ts";
+import { attributeCodexError, GATEWAY_BODY_FIELD } from "./codex-error.ts";
 import {
 	computePatchedModuleCachePath,
 	defaultCodexCacheDir,
@@ -184,6 +185,7 @@ export function getScopedCodexWebSocketDebugStats(instanceId, sessionId) {
         reasoningEffort,
         ...(options?.__pmxPartitionKey !== undefined ? { __pmxPartitionKey: options.__pmxPartitionKey } : {}),
         ...(options?.__pmxWsHooks !== undefined ? { __pmxWsHooks: options.__pmxWsHooks } : {}),
+        ...(options?.__pmxAttributeError !== undefined ? { __pmxAttributeError: options.__pmxAttributeError } : {}),
     });`,
 	);
 
@@ -296,6 +298,26 @@ export function getScopedCodexWebSocketDebugStats(instanceId, sessionId) {
 		.replace(parseWsIdleTimeout, `wsHooks?.onAttemptReset?.();\n                        ${parseWsIdleTimeout}`);
 }
 
+/**
+ * Let `__pmxAttributeError` reword the final error message. The HTTP error keeps the text Pi throws, since Pi's own
+ * retry loop reads it, and carries the gateway's body beside it. Only wording changes, so a Pi without these lines
+ * keeps its own messages instead of losing the Codex transport.
+ */
+function patchErrorAttribution(source: string): string {
+	return source
+		.replace(
+			"throw new Error(info.friendlyMessage || info.message);",
+			`throw Object.assign(new Error(info.friendlyMessage || info.message), { ${GATEWAY_BODY_FIELD}: errorText });`,
+		)
+		.replace(
+			"output.errorMessage = formatProviderError(normalizeProviderError(error));",
+			`output.errorMessage = formatProviderError(normalizeProviderError(error));
+            if (typeof options?.__pmxAttributeError === "function") {
+                output.errorMessage = options.__pmxAttributeError(error, output.errorMessage);
+            }`,
+		);
+}
+
 export function patchCodexSource(source: string, providerIds: string[]): string {
 	let src = source;
 	if (!/function extractAccountId\(token\) \{/.test(src)) {
@@ -336,6 +358,7 @@ export function patchCodexSource(source: string, providerIds: string[]): string 
 	src = src.replaceAll(`api: "openai-codex-responses"`, `api: ${JSON.stringify(PROVIMUX_CODEX_API)}`);
 	src = patchWebSocketTransport(src);
 	src = patchProtocol3AndSocketIsolation(src);
+	src = patchErrorAttribution(src);
 	return src.replace(/^\/\/# sourceMappingURL=.*$/gm, "");
 }
 
@@ -387,6 +410,7 @@ export async function loadProvimuxCodexStreams(
 		return {
 			...raw,
 			__pmxPartitionKey: partitionKey,
+			__pmxAttributeError: attributeCodexError,
 			onPayload: async (payload, payloadModel) => {
 				const nextPayload = await streamOptions?.onPayload?.(payload, payloadModel);
 				const effective = nextPayload === undefined ? payload : nextPayload;
