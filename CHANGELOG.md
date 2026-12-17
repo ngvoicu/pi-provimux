@@ -4,7 +4,7 @@ To update an installed pi-provimux to any version below: `pi update --extension 
 `pi update --extension git:github.com/ngvoicu/pi-provimux` for a Git install), then restart each Pi that is open (quit
 it and start it again; `/reload` is not enough). A bare `pi update` updates Pi itself, not this extension.
 
-## Unreleased
+## 105.1.7
 
 **`providers.dev` API v3 only.** Readings come from `https://providers.dev/api/v3` (`/meta` and
 `/readings/{provider}`, contract version 3) and, when providers.dev cannot be reached, from the gateway's mirror at
@@ -29,6 +29,9 @@ behave as before.
 messages now carry the provider and cause the gateway sent, as `Upstream RESOURCE_EXHAUSTED: …` or
 `antigravity model_cooldown: … (resets in 30s)`; a real ChatGPT limit keeps Pi's words, and Pi retries, compacts or
 stops as it did before.
+
+**Update** with `pi update --extension npm:pi-provimux` (and `pi update --extension npm:pi-cache-keeper` to a version on
+bridge v4 if installed), then restart Pi.
 
 ## 105.1.6
 
