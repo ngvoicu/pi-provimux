@@ -14,17 +14,18 @@ import {
 	PROVIDER_ID,
 } from "../extensions/config.ts";
 import { type GatewayAccount, parseGatewayAccounts } from "../extensions/gateway.ts";
-import {
-	buildClaudeFormatCatalog,
-	claudeFormatFor,
-	loadMappedModels,
-	openaiFormatFor,
-	uniqueExpectedModel,
-} from "../extensions/model-map.ts";
+import { loadMappedModels } from "../extensions/model-map.ts";
 import { repriceAt } from "../extensions/models-cache.ts";
 import type { Profile, ReadingsCatalog, Ref } from "../extensions/readings/index.ts";
 import { registerAnswerSettlement, settleConfirmedAttempt, UNKNOWN_COST } from "../extensions/settle.ts";
-import { catalogOf, exampleDataset, readingOf, setEffort } from "./providers-dev-fixture.ts";
+import {
+	catalogOf,
+	exampleDataset,
+	type ReadingsDataset,
+	readingOf,
+	setEffort,
+	setRequest,
+} from "./providers-dev-fixture.ts";
 import { answeredAttempt, marker, servedRow } from "./provimux-fixture.ts";
 
 const LEVELS = ["low", "medium", "high", "xhigh", "max"];
@@ -41,7 +42,7 @@ afterEach(() => {
 	vi.restoreAllMocks();
 });
 
-function liveCatalog(): ReadingsCatalog {
+function liveCatalog(edit?: (data: ReadingsDataset) => void): ReadingsCatalog {
 	const data = exampleDataset();
 	for (const ref of [FABLE_SUB, FABLE_API, OPUS_SUB, SONNET_SUB]) {
 		const rd = readingOf(data, ref)!;
@@ -54,6 +55,7 @@ function liveCatalog(): ReadingsCatalog {
 	}
 	const sol = readingOf(data, SOL_API) as { limits: Record<string, unknown> };
 	sol.limits.input_window = { value: 921_511, source: "providers.dev" };
+	edit?.(data);
 	return catalogOf(data);
 }
 
@@ -286,60 +288,53 @@ describe("renamed virtual model wire-format detection", () => {
 		expect(model.promptCache).toBeUndefined();
 	});
 
-	it("keeps a renamed Claude alias off anthropic-messages when tied top-priority accounts mix upstream models", async () => {
-		const accounts = [
-			acct({
-				model: "mix",
-				seed: "c1",
-				provider: "claude",
-				kind: "oauth",
-				priority: -13,
-				expected: OPUS_SUB,
-				adds: HOUR,
-			}),
-			acct({
-				model: "mix",
-				seed: "c2",
-				provider: "claude",
-				kind: "oauth",
-				priority: -13,
-				expected: SONNET_SUB,
-				adds: HOUR,
-			}),
-		];
-		const model = (await loadModels([{ id: "mix", owned_by: "anthropic", accounts }])).models[0]!;
-		expect(model.api).toBeUndefined();
-		expect(model.promptCache).toBeUndefined();
+	it("tied top-priority accounts on two upstream models: Messages only where their request facts agree", async () => {
+		const claudeOn = (seed: string, expected: Ref) =>
+			acct({ model: "mix", seed, provider: "claude", kind: "oauth", priority: -13, expected, adds: HOUR });
+		const accounts = [claudeOn("c1", OPUS_SUB), claudeOn("c2", SONNET_SUB)];
+		const agreeing = liveCatalog((data) =>
+			setRequest(readingOf(data, SONNET_SUB)!, "messages", readingOf(data, OPUS_SUB)!.request!.messages),
+		);
+		const agreed = (await loadModels([{ id: "mix", accounts }], { catalog: agreeing })).models[0]!;
+		expect(agreed).toMatchObject({ api: ANTHROPIC_MESSAGES_API, compat: { forceAdaptiveThinking: true } });
+		const differing = (facts: Record<string, unknown>) =>
+			liveCatalog((data) =>
+				setRequest(readingOf(data, SONNET_SUB)!, "messages", {
+					...readingOf(data, OPUS_SUB)!.request!.messages,
+					...facts,
+				}),
+			);
+		// A fact they state differently is unknown, and its feature stays off: temperature is never sent.
+		const temperature = (await loadModels([{ id: "mix", accounts }], { catalog: differing({ temperature: true }) }))
+			.models[0]!;
+		expect(temperature).toMatchObject({ api: ANTHROPIC_MESSAGES_API, compat: { supportsTemperature: false } });
+		// Thinking types they state differently: no thinking both accept is known, so the Codex format.
+		const thinking = differing({ thinking_types: { adaptive: false, enabled: true, disabled: true } });
+		const mixed = (await loadModels([{ id: "mix", accounts }], { catalog: thinking })).models[0]!;
+		expect(mixed.api).toBeUndefined();
+		expect(mixed.promptCache).toBeUndefined();
 	});
 
-	it("keeps vendor-prefixed ids on the Codex format", async () => {
-		const devinId = "devin/claude-fable-5-2";
-		const devinAcct = acct({
-			model: devinId,
+	it("an id's spelling decides nothing: a vendor-prefixed id goes where its accounts and their readings say", async () => {
+		const prefixed = "devin/claude-fable-5-2";
+		const onClaude = acct({
+			model: prefixed,
+			seed: "c1",
+			provider: "claude",
+			kind: "oauth",
+			priority: -13,
+			expected: FABLE_SUB,
+			adds: HOUR,
+		});
+		const onDevin = acct({
+			model: prefixed,
 			seed: "d1",
 			provider: "devin",
 			kind: "oauth",
 			priority: -13,
 			expected: "devin/claude-fable-5-2",
 		});
-		const claudeCatalog = buildClaudeFormatCatalog([
-			{ id: "claude-fable-5-2", compat: { forceAdaptiveThinking: true } },
-		]);
-		const openaiCatalog = buildClaudeFormatCatalog([{ id: "gpt-6.2-sol", compat: { supportsStrictMode: true } }]);
-		expect(claudeFormatFor(devinId, new Map([[devinId, "devin"]]), claudeCatalog, [devinAcct])).toBeUndefined();
-		expect(claudeFormatFor(devinId, new Map([[devinId, "anthropic"]]), claudeCatalog, [devinAcct])).toBeUndefined();
-		const claudeAcctOnPrefixed = acct({
-			model: devinId,
-			seed: "c1",
-			provider: "claude",
-			kind: "oauth",
-			priority: -13,
-			expected: FABLE_SUB,
-		});
-		expect(
-			claudeFormatFor(devinId, new Map([[devinId, "anthropic"]]), claudeCatalog, [claudeAcctOnPrefixed]),
-		).toBeUndefined();
-		const openaiKeyOnPrefixed = acct({
+		const onKey = acct({
 			model: "openai/gpt-6.2-sol",
 			seed: "o1",
 			provider: "codex",
@@ -348,7 +343,14 @@ describe("renamed virtual model wire-format detection", () => {
 			host: "api.openai.com",
 			expected: SOL_API,
 		});
-		expect(openaiFormatFor("openai/gpt-6.2-sol", [openaiKeyOnPrefixed], openaiCatalog)).toBeUndefined();
+		const [claude, devin, key] = await Promise.all([
+			loadModels([{ id: prefixed, owned_by: "devin", accounts: [onClaude] }]),
+			loadModels([{ id: prefixed, owned_by: "anthropic", accounts: [onDevin] }]),
+			loadModels([{ id: "openai/gpt-6.2-sol", accounts: [onKey] }]),
+		]);
+		expect(claude.models[0]!.api).toBe(ANTHROPIC_MESSAGES_API);
+		expect(devin.models[0]!.api).toBeUndefined();
+		expect(key.models[0]!.api).toBe(OPENAI_RESPONSES_API);
 	});
 
 	it("handles renamed OpenAI alias 'sol' across API-key primary, mixed top priority, and Codex OAuth primary with fallback", async () => {
@@ -404,9 +406,10 @@ describe("renamed virtual model wire-format detection", () => {
 			.models[0]!;
 		expect(mixedAuth.api).toBeUndefined();
 
+		// Keys on two OpenAI models whose request facts agree: Responses, with what both state.
 		const mixedModels = (await loadModels([{ id: "sol", owned_by: "openai", accounts: [apiKey, apiKey61] }]))
 			.models[0]!;
-		expect(mixedModels.api).toBeUndefined();
+		expect(mixedModels.api).toBe(OPENAI_RESPONSES_API);
 
 		const oauthPrimary = (await loadModels([{ id: "sol", owned_by: "openai", accounts: [oauthTied, devinFallback] }]))
 			.models[0]!;
@@ -414,32 +417,6 @@ describe("renamed virtual model wire-format detection", () => {
 		expect(oauthPrimary.reasoning).toBe(true);
 		expect(getSupportedThinkingLevels(oauthPrimary as never)).toEqual(LEVELS);
 		expect(oauthPrimary.contextWindow).toBe(921_511);
-	});
-
-	it("uniqueExpectedModel fails closed on empty rows, missing entries, disallowed providers, and mixed answered refs", () => {
-		const allowed = new Set(["claude-subscription", "anthropic"]);
-		const good = acct({ seed: "g", provider: "claude", kind: "oauth", priority: 0, expected: FABLE_SUB });
-		const unknown: GatewayAccount = { provider: "claude", kind: "oauth", priority: 0, host: null, forecast: null };
-		const devin = acct({
-			seed: "d",
-			provider: "devin",
-			kind: "oauth",
-			priority: 0,
-			expected: "devin/claude-fable-5-2",
-		});
-		const mixed = acct({
-			seed: "m",
-			provider: "claude",
-			kind: "oauth",
-			priority: 0,
-			answered: [OPUS_SUB, SONNET_SUB],
-		});
-		expect(uniqueExpectedModel(undefined, allowed)).toBeUndefined();
-		expect(uniqueExpectedModel([], allowed)).toBeUndefined();
-		expect(uniqueExpectedModel([good, unknown], allowed)).toBeUndefined();
-		expect(uniqueExpectedModel([devin], allowed)).toBeUndefined();
-		expect(uniqueExpectedModel([mixed], allowed)).toBeUndefined();
-		expect(uniqueExpectedModel([good], allowed)).toBe("claude-fable-5-2");
 	});
 });
 

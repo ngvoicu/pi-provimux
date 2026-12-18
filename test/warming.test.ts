@@ -30,6 +30,7 @@ import {
 } from "../extensions/lifetimes.ts";
 import { type CodexClientModel, loadMappedModels, toPiModel } from "../extensions/model-map.ts";
 import { registerNativeApiWrap } from "../extensions/native-api-wrap.ts";
+import type { PiSwitches } from "../extensions/pi-switches.ts";
 import { wrapStreamWithProtocol3 } from "../extensions/protocol3-transport.ts";
 import type { AnsweredAttempt, ReadingsCatalog, Ref, Snapshot } from "../extensions/readings/index.ts";
 import { attachModelBinding, getRuntime, type ModelBinding } from "../extensions/runtime.ts";
@@ -263,7 +264,7 @@ describe("3. the registered model carries promptCache", () => {
 			"promptCache",
 		);
 		const plain: CodexClientModel = { slug: OPUS };
-		const claudeFormat = { api: ANTHROPIC_MESSAGES_API, compat: {} };
+		const claudeFormat: PiSwitches = { api: ANTHROPIC_MESSAGES_API, reasoning: false, compat: {} };
 		expect(toPiModel(plain, undefined, undefined, claudeFormat, undefined, { short: 3600 })?.promptCache).toEqual({
 			short: 3600,
 		});

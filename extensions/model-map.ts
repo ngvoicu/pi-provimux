@@ -12,7 +12,14 @@ import {
 	type SourcesReader,
 	sourceLabel,
 } from "./gateway.ts";
-import { CLIENT_PATH, type DeclaredLifetimes, declaredLifetimes, forecastAccounts, orNone } from "./lifetimes.ts";
+import {
+	CLIENT_PATH,
+	cacheSwitchesOf,
+	type DeclaredLifetimes,
+	declaredLifetimes,
+	forecastAccounts,
+	orNone,
+} from "./lifetimes.ts";
 import * as fmt from "./model-formats.ts";
 import {
 	applyFastModeCost,
@@ -22,6 +29,7 @@ import {
 	pricesAt,
 	requestLifetime,
 } from "./model-prices.ts";
+import { buildThinkingLevelMap, type PiSwitches, piSwitchesFor } from "./pi-switches.ts";
 import {
 	combineRoute,
 	createReadingsCatalog,
@@ -66,6 +74,12 @@ export interface EffortGap {
 	defaultUnknown: boolean;
 }
 
+/** A model whose accounts all answer a native format, registered on the Codex format: providers.dev states too little. */
+export interface FormatGap {
+	id: string;
+	format: fmt.NativeFormat;
+}
+
 export interface MappedModels {
 	models: PiProviderModel[];
 	fastModelIds: string[];
@@ -77,6 +91,7 @@ export interface MappedModels {
 	protocol?: GatewayProtocolStatus;
 	namesEntries?: boolean;
 	effortGaps?: EffortGap[];
+	formatGaps?: FormatGap[];
 	providersDev?: { dataset: string | null; generatedAt: string | null; latest: boolean };
 	values?: typeof cfg.VALUES_SOURCE;
 	formats?: typeof cfg.MODEL_FORMATS;
@@ -86,25 +101,6 @@ export type ModelSources = GatewaySources;
 
 export const applyFastMode = <T extends MappedModels>(loaded: T, fastMode: FastPreference): T =>
 	applyFastModeCost(loaded, fastMode);
-
-export function buildThinkingLevelMap(levels: readonly string[]): fmt.ThinkingLevelMap | undefined {
-	if (levels.length === 0) return undefined;
-	const listed = new Set(levels);
-	const map: fmt.ThinkingLevelMap = { off: listed.has(cfg.OFF_LEVEL) ? cfg.OFF_LEVEL : null };
-	for (const level of cfg.PI_LEVELS) map[level] = listed.has(level) ? level : null;
-	return map;
-}
-
-function listedLevelsOf(map: fmt.ThinkingLevelMap | undefined, levels: readonly string[]): fmt.ThinkingLevelMap {
-	const listed = new Set(levels);
-	const kept: fmt.ThinkingLevelMap = map && Object.hasOwn(map, "off") ? { off: map.off ?? null } : {};
-	if (!listed.has(cfg.OFF_LEVEL)) kept.off = null;
-	for (const level of cfg.PI_LEVELS) {
-		if (!listed.has(level)) kept[level] = null;
-		else if (map?.[level] !== undefined) kept[level] = map[level];
-	}
-	return kept;
-}
 
 export const inputKindsOf = (kinds: readonly string[] | null): Array<"text" | "image"> => piInput(kinds);
 export const codexModelId = (model: fmt.CodexClientModel): string => (model.slug ?? model.id ?? "").trim();
@@ -129,6 +125,7 @@ export const UNKNOWN_VALUES: RouteEstimate = {
 	effort_updates: null,
 	input_kinds: null,
 	service_tiers: null,
+	request: null,
 	from_listing: [],
 	ambiguous: false,
 };
@@ -159,14 +156,15 @@ export function resolvedModelName(catalog: ReadingsCatalog, accounts: readonly G
 }
 
 /**
- * Map a gateway model descriptor + combined `RouteEstimate` to a Pi registered model.
- * `resolvedName` (the agreed providers.dev name) replaces the gateway's name, except on decisions models.
+ * Map a gateway model descriptor + combined `RouteEstimate` to a Pi registered model: on a native format with
+ * `switches` (`pi-switches.ts`), else on the Codex format. `resolvedName` (the agreed providers.dev name) replaces the
+ * gateway's name, except on decisions models.
  */
 export function toPiModel(
 	model: fmt.CodexClientModel,
 	values: RouteEstimate = UNKNOWN_VALUES,
 	cost: PiProviderCost = piPrice(values.price),
-	claudeFormat?: fmt.ClaudeFormatEntry,
+	switches?: PiSwitches,
 	source?: string,
 	promptCache?: DeclaredLifetimes,
 	resolvedName?: string,
@@ -196,7 +194,7 @@ export function toPiModel(
 	if (String(model.visibility ?? "").toLowerCase() === "hide") return null;
 
 	const levels = values.effort_levels ?? [];
-	const hasReasoning = levels.some((level) => level !== cfg.OFF_LEVEL);
+	const reasoning = switches?.reasoning ?? levels.some((level) => level !== cfg.OFF_LEVEL);
 	const common = {
 		id,
 		name,
@@ -204,37 +202,28 @@ export function toPiModel(
 		cost,
 		contextWindow: values.input_window ?? cfg.UNKNOWN_WINDOW,
 		maxTokens: values.max_output ?? cfg.UNKNOWN_OUTPUT,
-		...(hasReasoning && values.effort_default !== null ? { reasoningDefault: values.effort_default } : {}),
+		reasoning,
+		...(reasoning && values.effort_default !== null ? { reasoningDefault: values.effort_default } : {}),
 		entries: [...values.entries],
 	};
-	const declared = claudeFormat && promptCache ? orNone(promptCache) : undefined;
-	const effortSwitch = (compat: fmt.PiProviderModelCompat | undefined): fmt.PiProviderModelCompat | undefined => {
-		const { supportsMidConvoEffort: _pi, ...rest } = compat ?? {};
-		const noLimit = values.max_output === null ? { ...rest, supportsMaxOutputTokens: false } : rest;
-		const next =
-			hasReasoning && values.effort_updates !== null
-				? { ...noLimit, supportsMidConvoEffort: values.effort_updates }
-				: noLimit;
-		return Object.keys(next).length > 0 ? next : undefined;
-	};
-	if (claudeFormat) {
-		const thinkingLevelMap = hasReasoning ? listedLevelsOf(claudeFormat.thinkingLevelMap, levels) : undefined;
-		const compat = effortSwitch(claudeFormat.compat);
+	if (switches) {
+		const declared = promptCache ? orNone(promptCache) : undefined;
 		return {
 			...common,
-			api: claudeFormat.api ?? cfg.ANTHROPIC_MESSAGES_API,
-			reasoning: hasReasoning,
-			...(thinkingLevelMap ? { thinkingLevelMap } : {}),
-			...(compat ? { compat } : {}),
+			api: switches.api,
+			...(switches.thinkingLevelMap ? { thinkingLevelMap: switches.thinkingLevelMap } : {}),
+			compat: switches.compat,
 			...(declared ? { promptCache: { ...declared } } : {}),
 		};
 	}
-	const compat = effortSwitch(undefined);
+	const compat: fmt.PiProviderModelCompat = {
+		...(values.max_output === null ? { supportsMaxOutputTokens: false } : {}),
+		...(reasoning && values.effort_updates !== null ? { supportsMidConvoEffort: values.effort_updates } : {}),
+	};
 	return {
 		...common,
-		reasoning: hasReasoning,
 		thinkingLevelMap: buildThinkingLevelMap(levels),
-		...(compat ? { compat } : {}),
+		...(Object.keys(compat).length > 0 ? { compat } : {}),
 	};
 }
 
@@ -251,17 +240,14 @@ export async function loadMappedModels(
 		catalog?: (refs: string[]) => Promise<ReadingsCatalog | { catalog: ReadingsCatalog; latest?: boolean }>;
 		readingsClient?: ReadingsClient;
 		timeoutMs?: number;
-		openaiCatalog?: fmt.ClaudeFormatCatalog;
 	} = {},
 ): Promise<MappedModels> {
 	const claudeWanted = claudeMode !== "off";
 	const timeoutMs = list.timeoutMs ?? cfg.MODELS_REQUEST_TIMEOUT_MS;
 	const endpoints = cfg.resolveEndpoints(baseUrlInput);
-	const [remoteModels, sources, claudeCatalog, openaiCatalog] = await Promise.all([
+	const [remoteModels, sources] = await Promise.all([
 		fmt.fetchCodexModels(endpoints.modelsUrl, apiKey, timeoutMs, signal),
 		(list.readSources ?? fetchGatewaySources)(endpoints.plainModelsUrl, apiKey, timeoutMs, signal),
-		claudeWanted ? fmt.loadBuiltinClaudeFormatCatalog() : Promise.resolve(undefined),
-		list.openaiCatalog ?? fmt.loadBuiltinOpenAIFormatCatalog(),
 	]);
 	const refs = [...new Set(remoteModels.flatMap((m) => namedEntriesOf(sources.accounts.get(codexModelId(m)) ?? [])))];
 	let catalog: ReadingsCatalog;
@@ -282,6 +268,15 @@ export async function loadMappedModels(
 	}
 	const at = new Date().toISOString();
 	const effortGaps: EffortGap[] = [];
+	const formatGaps: FormatGap[] = [];
+	const factsFor = (api: string, cacheHint: string) => ({
+		api,
+		batch: false,
+		input_tokens: 0,
+		service_tier: "standard",
+		cache_hint: cacheHint,
+		at,
+	});
 	const models = remoteModels
 		.map((model) => {
 			const id = codexModelId(model);
@@ -289,48 +284,41 @@ export async function loadMappedModels(
 			const primary = forecastAccounts(accounts);
 			const decisions = model.supports_decisions === true;
 			const responses = combineRoute(catalog, primary, {
-				facts: {
-					api: "responses",
-					batch: false,
-					input_tokens: 0,
-					service_tier: "standard",
-					cache_hint: "none",
-					at,
-				},
+				facts: factsFor("responses", "none"),
 				client: CLIENT_PATH,
 			});
-			const messagesFormat =
-				!decisions && claudeWanted && claudeCatalog && responses.max_output !== null
-					? fmt.claudeFormatFor(id, sources.owners, claudeCatalog, primary)
-					: undefined;
-			const claudeFormat = decisions
-				? undefined
-				: (messagesFormat ?? fmt.openaiFormatFor(id, primary, openaiCatalog));
-			const api = claudeFormat ? (claudeFormat.api ?? cfg.ANTHROPIC_MESSAGES_API) : undefined;
-			const values = messagesFormat
-				? combineRoute(catalog, primary, {
-						facts: {
-							api: "messages",
-							batch: false,
-							input_tokens: 0,
-							service_tier: "standard",
-							cache_hint: requestLifetime(api) ?? "none",
-							at,
-						},
-						client: CLIENT_PATH,
-						claudeBlock: claudeBlockForRequest(api, messagesFormat.compat),
-					})
-				: responses;
-			const serviceTiers = decisions || claudeFormat ? [] : sentTiersOf(values);
-			const priced = pricesAt(catalog, primary, api, serviceTiers, at, claudeFormat?.compat);
-			const promptCache = claudeFormat
-				? declaredLifetimes(catalog, primary, { api, compat: claudeFormat.compat }, at)
+			// The format every primary account answers natively. Messages only when it is wanted and an output limit is
+			// known, since Pi's Messages adapter always sends max_tokens.
+			const native = decisions ? undefined : fmt.nativeFormatOf(primary);
+			const format =
+				native === cfg.ANTHROPIC_MESSAGES_API && !(claudeWanted && responses.max_output !== null)
+					? undefined
+					: native;
+			// The cache switches come first, from the readings: the Messages route is combined with the TTL they allow.
+			const cache = format ? cacheSwitchesOf(catalog, primary, format) : undefined;
+			const nativeValues =
+				format === cfg.ANTHROPIC_MESSAGES_API && cache
+					? combineRoute(catalog, primary, {
+							facts: factsFor("messages", requestLifetime(format) ?? "none"),
+							client: CLIENT_PATH,
+							claudeBlock: claudeBlockForRequest(format, { supportsLongCacheRetention: cache.long }),
+						})
+					: responses;
+			const switches = format && cache ? piSwitchesFor(format, nativeValues, cache) : undefined;
+			if (format && !switches) formatGaps.push({ id, format });
+			// Without switches the model is on the Codex format, with every value the Codex format has.
+			const values = switches ? nativeValues : responses;
+			const api = switches?.api;
+			const serviceTiers = decisions || switches ? [] : sentTiersOf(values);
+			const priced = pricesAt(catalog, primary, api, serviceTiers, at, switches?.compat);
+			const promptCache = switches
+				? declaredLifetimes(catalog, primary, { api, compat: switches.compat }, at)
 				: undefined;
 			const mapped = toPiModel(
 				model,
 				values,
 				priced.standardCost,
-				claudeFormat,
+				switches,
 				sourceLabel(accounts),
 				promptCache,
 				resolvedModelName(catalog, primary),
@@ -346,7 +334,7 @@ export async function loadMappedModels(
 			const kept: PiProviderModel = {
 				...mapped,
 				route: [...accounts],
-				...(!decisions && !claudeFormat && values.entries.length > 0 && values.service_tiers === null
+				...(!decisions && !switches && values.entries.length > 0 && values.service_tiers === null
 					? { serviceTiersUnknown: true as const }
 					: {}),
 			};
@@ -368,6 +356,7 @@ export async function loadMappedModels(
 			protocol: sources.protocol,
 			namesEntries: refs.length > 0,
 			effortGaps,
+			formatGaps,
 			...(snap ? { providersDev: { dataset: snap.dataset_version, generatedAt: snap.generated_at, latest } } : {}),
 			values: cfg.VALUES_SOURCE,
 			formats: cfg.MODEL_FORMATS,

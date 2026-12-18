@@ -12,10 +12,10 @@ import type {
 	AnsweredAttempt,
 	Billing,
 	EnsureProvidersOptions,
+	Facts,
 	Instant,
 	ReadingsCatalog,
 	Reference,
-	RequestFacts,
 } from "./readings/index.ts";
 
 export type { GatewayProtocolStatus, KeeperFetchMode, KeeperPinFormat, TurnOperationKind };
@@ -83,7 +83,7 @@ export interface ConfirmedTurnBase {
 	readonly operation: TurnOperationKind;
 	readonly dispatchAt: Instant;
 	readonly completedAt: Instant;
-	readonly sentFacts: Readonly<Partial<RequestFacts>>;
+	readonly sentFacts: Readonly<Partial<Facts>>;
 	readonly usage: Readonly<UsageCounts>;
 }
 
@@ -110,7 +110,7 @@ export interface KeeperTurnBase {
 	readonly operation: "keeper_paid";
 	readonly dispatchAt: Instant;
 	readonly completedAt: Instant;
-	readonly sentFacts: Readonly<Partial<RequestFacts>>;
+	readonly sentFacts: Readonly<Partial<Facts>>;
 	readonly usage: Readonly<UsageCounts>;
 	readonly stopReason?: string;
 }

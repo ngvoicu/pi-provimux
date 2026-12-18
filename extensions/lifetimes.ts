@@ -5,8 +5,15 @@
  * `forecastClaudeBlock` (preserving explicit `5m`/`1h` TTLs before unknown `adds: null`), never hardcoding numbers.
  * Pure: no side effect, no file, no request.
  */
-import { type GatewayAccount, likelyAccounts } from "./gateway.ts";
-import { type ClaudeBlock, combineRoute, type ReadingsCatalog, type Ref } from "./readings/index.ts";
+import { accountEntries, type GatewayAccount, likelyAccounts } from "./gateway.ts";
+import {
+	type ClaudeBlock,
+	combineRoute,
+	match,
+	type Reading,
+	type ReadingsCatalog,
+	type Ref,
+} from "./readings/index.ts";
 
 export const CLIENT_PATH = "agent+cliproxyapi" as const;
 
@@ -30,6 +37,14 @@ export const TIERS: readonly Tier[] = ["short", "long"];
 const MESSAGES = "anthropic-messages";
 const RESPONSES = "openai-responses";
 
+/** The setting Pi's adapter writes for its long tier, fixed in its code: by format, and on Responses by cache mode. */
+const LONG_TIER = {
+	messages: { path: "/cache_control/ttl", value: "1h" },
+	explicitMode: { path: "/prompt_cache_options/ttl", value: "30m" },
+	retention: { path: "/prompt_cache_retention", value: "24h" },
+} as const;
+type LongTierSetting = (typeof LONG_TIER)[keyof typeof LONG_TIER];
+
 /** Map a Pi adapter API id to its providers.dev reading API name. */
 export function piApiToReadingsApi(api: string | undefined): string | undefined {
 	if (api === MESSAGES) return "messages";
@@ -45,9 +60,52 @@ export function piApiToReadingsApi(api: string | undefined): string | undefined 
  */
 export function tierValue(api: string | undefined, tier: Tier, compat?: CacheCompat): string | null | undefined {
 	const long = tier === "long" && compat?.supportsLongCacheRetention !== false;
-	if (api === MESSAGES) return long ? "1h" : null;
-	if (api === RESPONSES) return long ? (compat?.supportsExplicitPromptCacheMode === true ? "30m" : "24h") : null;
-	return undefined;
+	if (api === MESSAGES) return long ? LONG_TIER.messages.value : null;
+	if (api !== RESPONSES) return undefined;
+	if (!long) return null;
+	return compat?.supportsExplicitPromptCacheMode === true ? LONG_TIER.explicitMode.value : LONG_TIER.retention.value;
+}
+
+/** Pi's two cache switches on a native format: whether it asks the long tier, and on Responses in explicit mode. */
+export interface CacheSwitches {
+	long: boolean;
+	explicitMode: boolean;
+}
+
+/** Whether a reading publishes, on an API, a retention option that sends exactly this setting. */
+function publishes(reading: Reading | undefined, api: string, setting: LongTierSetting): boolean {
+	return (
+		reading?.cache.retention.options.some(
+			(option) =>
+				match(option.when, { api }) === true &&
+				option.settings.some(
+					(sent) => sent.location === "body" && sent.path === setting.path && sent.value === setting.value,
+				),
+		) === true
+	);
+}
+
+/**
+ * Pi's cache switches for a route on a native format, from the readings alone: a switch is on only when the setting
+ * Pi's adapter then sends is one every entry the accounts may answer with publishes for that API. On Responses the
+ * explicit mode (`ttl: "30m"`) is tried before `prompt_cache_retention: "24h"`. An account that names no entry, or an
+ * entry not held, turns both off: Pi then asks no long cache.
+ */
+export function cacheSwitchesOf(
+	catalog: ReadingsCatalog,
+	accounts: readonly GatewayAccount[],
+	api: typeof MESSAGES | typeof RESPONSES,
+): CacheSwitches {
+	const readingApi = piApiToReadingsApi(api)!;
+	const everyEntryPublishes = (setting: LongTierSetting): boolean =>
+		accounts.length > 0 &&
+		accounts.every((account) => {
+			const refs = accountEntries(account);
+			return refs.length > 0 && refs.every((ref) => publishes(catalog.lookup(ref), readingApi, setting));
+		});
+	if (api === MESSAGES) return { long: everyEntryPublishes(LONG_TIER.messages), explicitMode: false };
+	if (everyEntryPublishes(LONG_TIER.explicitMode)) return { long: true, explicitMode: true };
+	return { long: everyEntryPublishes(LONG_TIER.retention), explicitMode: false };
 }
 
 /** Build the Claude block descriptor for Pi's Messages adapter so `forecastClaudeBlock` preserves explicit TTLs. */

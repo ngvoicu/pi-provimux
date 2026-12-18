@@ -19,7 +19,6 @@ import {
 	ZERO_COST,
 } from "../extensions/config.ts";
 import {
-	buildThinkingLevelMap,
 	type CodexClientModel,
 	inputKindsOf,
 	isUnauthorizedModelsError,
@@ -28,6 +27,7 @@ import {
 	toPiModel,
 	UNKNOWN_VALUES,
 } from "../extensions/model-map.ts";
+import { buildThinkingLevelMap } from "../extensions/pi-switches.ts";
 import type { RouteEstimate } from "../extensions/readings/index.ts";
 
 const tempDirs: string[] = [];

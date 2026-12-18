@@ -13,6 +13,7 @@ import {
 	combineRoute,
 	priceSizeThresholds,
 	type Reading,
+	type ReadingJSON,
 	ReadingsClient,
 	type Ref,
 } from "../extensions/readings/index.ts";
@@ -22,6 +23,7 @@ import {
 	providersDevAnswer,
 	type ReadingsDataset,
 	readingOf,
+	setRequest,
 } from "./providers-dev-fixture.ts";
 import { hasProtocol3Header, marker, served } from "./provimux-fixture.ts";
 
@@ -79,6 +81,12 @@ const CODEX_LIST = {
 	],
 };
 
+/** The models served by Claude-executor accounts alone: the routes that may go on Claude's Messages format. */
+const CLAUDE_ACCOUNTS: Record<string, unknown[]> = {
+	"acme-large": [{ ...account("oauth", ["acme/acme-large"]), provider: "claude" }],
+	"acme-old": [{ ...account("oauth", ["acme-plan/acme-old"]), provider: "claude" }],
+};
+
 const ACCOUNTS: Record<string, unknown[]> = {
 	"acme-large": [account("oauth", ["acme/acme-large"])],
 	"acme-fast": [account("apikey", ["acme/acme-fast"])],
@@ -104,7 +112,6 @@ async function load(
 		/** providers.dev cannot be reached. */
 		unreachable?: boolean;
 		claude?: "off" | "on";
-		owners?: Record<string, string>;
 		agentDir?: string;
 	} = {},
 ): Promise<Loaded> {
@@ -124,7 +131,7 @@ async function load(
 				served({
 					data: CODEX_LIST.models.map((model) => ({
 						id: model.slug,
-						owned_by: options.owners?.[model.slug] ?? "acme",
+						owned_by: "acme",
 						accounts: accounts[model.slug] ?? [],
 					})),
 				}),
@@ -368,39 +375,28 @@ describe("Fast and Ultra Fast: each tier's own published price", () => {
 const emptyList = () => ({ models: [], fastModelIds: [], inferenceBaseUrl: "", modelsUrl: "" });
 
 describe("the Claude Messages format", () => {
-	it("needs an output limit from providers.dev: Pi always sends one in that format", async () => {
-		const owners = { "acme-large": "anthropic", "acme-old": "anthropic" };
-		vi.doMock("@earendil-works/pi-ai/providers/all", () => ({
-			getBuiltinModels: () => [
-				{
-					id: "acme-large",
-					compat: { x: 1 },
-					thinkingLevelMap: { off: null, low: "l", medium: "m", high: "h", max: "x" },
-				},
-				{ id: "acme-old", compat: {} },
-			],
-		}));
-		try {
-			const data = exampleDataset();
-			delete (readingOf(data, "acme-plan/acme-old") as { limits: { max_output?: unknown } }).limits.max_output;
-			const { models } = await load({ claude: "on", owners, data });
-			const large = models["acme-large"]!;
-			expect(large.api).toBe("anthropic-messages");
-			expect(large.maxTokens).toBe(64_000);
-			expect(large.thinkingLevelMap).toEqual({
-				off: null,
-				minimal: null,
-				low: "l",
-				medium: "m",
-				high: "h",
-				xhigh: null,
-				max: null,
-			});
-			expect(large.compat).toEqual({ x: 1 });
-			expect(models["acme-old"]!.api).toBeUndefined();
-		} finally {
-			vi.doUnmock("@earendil-works/pi-ai/providers/all");
-		}
+	it("from the request facts providers.dev states, and only with an output limit: Pi always sends one there", async () => {
+		const data = exampleDataset();
+		const block = { thinking_types: { adaptive: true, enabled: false }, tools_strict: true };
+		setRequest(readingOf(data, "acme/acme-large")!, "messages", block);
+		setRequest(readingOf(data, "acme-plan/acme-old")!, "messages", block);
+		delete (readingOf(data, "acme-plan/acme-old") as { limits: { max_output?: unknown } }).limits.max_output;
+		const { models } = await load({ claude: "on", accounts: CLAUDE_ACCOUNTS, data });
+		const large = models["acme-large"]!;
+		expect(large.api).toBe("anthropic-messages");
+		expect(large.maxTokens).toBe(64_000);
+		// Adaptive thinking at the reading's levels; off unoffered, as `disabled` is not stated accepted.
+		expect(large.thinkingLevelMap).toEqual({
+			off: null,
+			minimal: null,
+			low: "low",
+			medium: "medium",
+			high: "high",
+			xhigh: null,
+			max: null,
+		});
+		expect(large.compat).toMatchObject({ forceAdaptiveThinking: true, supportsStrictTools: true });
+		expect(models["acme-old"]!.api).toBeUndefined();
 	});
 
 	it("the 1-hour cache Pi asks for with PI_CACHE_RETENTION=long is the lifetime the request carries", () => {
@@ -663,26 +659,23 @@ describe("Fast with an account whose support is unknown", () => {
 	});
 });
 
-describe("Claude's off, only where providers.dev lists none", () => {
-	it("Pi offers off for the model, providers.dev lists no none: off is unsupported; listed: Pi's own off", async () => {
-		const owners = { "acme-large": "anthropic" };
-		vi.doMock("@earendil-works/pi-ai/providers/all", () => ({
-			getBuiltinModels: () => [
-				{ id: "acme-large", thinkingLevelMap: { off: "o", low: "l", medium: "m", high: "h" } },
-			],
-		}));
-		try {
-			const unlisted = (await load({ claude: "on", owners })).models["acme-large"]!;
-			expect(unlisted.api).toBe("anthropic-messages");
-			expect(unlisted.thinkingLevelMap?.off).toBeNull();
+describe("Claude's off, only where providers.dev states thinking.type disabled accepted", () => {
+	it("disabled accepted: Pi's own off (it sends thinking disabled); not stated: no off, whatever the levels list", async () => {
+		const offOf = async (types: Record<string, boolean>, levels?: (listed: string[]) => string[]) => {
 			const data = exampleDataset();
 			const rd = readingOf(data, "acme/acme-large") as { effort_levels?: string[] };
-			rd.effort_levels = ["none", ...(rd.effort_levels ?? [])];
-			const listed = (await load({ claude: "on", owners, data })).models["acme-large"]!;
-			expect(listed.thinkingLevelMap?.off).toBe("o");
-		} finally {
-			vi.doUnmock("@earendil-works/pi-ai/providers/all");
-		}
+			if (levels) rd.effort_levels = levels(rd.effort_levels ?? []);
+			setRequest(rd as ReadingJSON, "messages", { thinking_types: types });
+			const large = (await load({ claude: "on", accounts: CLAUDE_ACCOUNTS, data })).models["acme-large"]!;
+			expect(large.api).toBe("anthropic-messages");
+			return large.thinkingLevelMap;
+		};
+		const accepted = await offOf({ adaptive: true, disabled: true });
+		expect(accepted).not.toHaveProperty("off");
+		expect(await offOf({ adaptive: true, disabled: false }, (levels) => ["none", ...levels])).toMatchObject({
+			off: null,
+		});
+		expect(await offOf({ adaptive: true })).toMatchObject({ off: null });
 	});
 });
 

@@ -32,6 +32,7 @@ import {
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { PROVIMUX_CODEX_API } from "../extensions/codex-stream.ts";
 import { READINGS_CACHE_FORMAT, readingsCachePath } from "../extensions/readings/index.ts";
+import { claudeMessagesBlock } from "./providers-dev-fixture.ts";
 import { marker, provimuxList } from "./provimux-fixture.ts";
 import { FellBack as FELL_BACK } from "./session-route-contract.ts";
 
@@ -576,7 +577,7 @@ interface Run {
  * providers.dev's answers for the fixture's entries (`fixture/<slug>`), fresh on disk as the extension keeps them: an
  * online Pi has no reason to ask providers.dev. Each entry: a window of 160,000, an output limit of 2,000, no price, the
  * fixture's levels as its listing's, and its effort switch (`effortUpdates`) as its summary's `effort.updates` (API
- * 1.28.0), with no default effort published.
+ * 1.28.0), with no default effort published. A Claude model also states the Messages request facts of its model.
  */
 function writeProvidersDev(dir = agentDir): void {
 	const providersDev = { source: "providers.dev" as const, date: "2026-12-01" };
@@ -589,6 +590,7 @@ function writeProvidersDev(dir = agentDir): void {
 		effort_levels: m.levels,
 		apis: ["responses", "messages"],
 		...(m.effortUpdates ? { effort_updates: { responses: true, messages: true } } : {}),
+		...(m.provider === "claude" ? { request: { messages: claudeMessagesBlock(m.slug) } } : {}),
 		price: { ...providersDev, billing: [{ when: {}, value: "per_use" }] },
 	}));
 	mkdirSync(join(dir, "tmp"), { recursive: true });

@@ -200,9 +200,11 @@ const CHANGED: Record<string, string[]> = {
 	"opus-shape": ["input"],
 	"no-kinds": ["reasoning", "thinkingLevelMap"],
 	"only-off-common": ["thinkingLevelMap"],
-	"claude-opus-5-5": ["input"],
-	"claude-sonnet-5-5": ["input"],
-	"claude-haiku-5-5": ["input"],
+	// A Claude login tied with another executor's key: no format every account answers natively, so the Codex format.
+	// (105.0.14 found the id in Pi's catalog and sent it on Messages whatever served it.)
+	"claude-opus-5-5": ["api", "compat", "input", "serviceTiersUnknown"],
+	"claude-sonnet-5-5": ["api", "compat", "input", "serviceTiersUnknown"],
+	"claude-haiku-5-5": ["api", "compat", "input", "serviceTiersUnknown"],
 	"claude-opus-4-8": ["input"],
 };
 
@@ -260,19 +262,24 @@ describe("tied top-priority routes stay conservative while lower-priority fallba
 		} = model as unknown as Record<string, unknown>;
 		return rest;
 	};
+	/** What stays as 105.0.14 registered it when only the format changed (a tied mixed route is now on Codex). */
+	const formatFree = (model: PiProviderModel) => {
+		const { api: _a, compat: _c, serviceTiersUnknown: _s, ...rest } = untouched(model);
+		return rest;
+	};
 
 	it.each(MODES)("%s: a tied smaller account keeps its window and output cap (850,000 / 50,000)", async (mode) => {
 		const { models } = await load(mode, true);
 		const model = models["claude-sonnet-5-5"]!;
-		expect([model.contextWindow, model.maxTokens, model.api]).toEqual([850_000, 50_000, "anthropic-messages"]);
-		expect(untouched(model)).toEqual(untouched(MAIN[mode].models["claude-sonnet-5-5"]!));
+		expect([model.contextWindow, model.maxTokens, model.api]).toEqual([850_000, 50_000, undefined]);
+		expect(formatFree(model)).toEqual(formatFree(MAIN[mode].models["claude-sonnet-5-5"]!));
 	});
 
 	it.each(MODES)("%s: a tied account with no window published: the window stays unknown", async (mode) => {
 		const { models } = await load(mode, true);
 		const model = models["claude-haiku-5-5"]!;
 		expect(model.contextWindow).toBe(MAIN[mode].models["claude-haiku-5-5"]!.contextWindow);
-		expect(untouched(model)).toEqual(untouched(MAIN[mode].models["claude-haiku-5-5"]!));
+		expect(formatFree(model)).toEqual(formatFree(MAIN[mode].models["claude-haiku-5-5"]!));
 	});
 
 	it.each(

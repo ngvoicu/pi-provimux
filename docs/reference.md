@@ -9,32 +9,39 @@ Technical reference for `pi-provimux` internals and extension integrations. For 
 `pi-provimux` selects a Pi adapter per registered model at startup (fixed for the process lifetime):
 
 - **Claude Messages (`anthropic-messages` → `{root}/v1/messages`):** selected automatically when `claudeMessages` is
-  `"auto"` (or `true`), the gateway's plain `/v1/models` reports `owned_by: "anthropic"`, Pi's built-in catalog contains
-  the exact model ID (or the one upstream model the gateway names behind Claude-only accounts), and `providers.dev`
-  publishes a known output limit (`max_output !== null`). Claude's format always sends `max_tokens`, so models with an
-  unknown output limit stay on the Codex format. Pi's catalog is required: only its entry says whether a model takes
-  adaptive thinking (`forceAdaptiveThinking`); without it Pi sends budget thinking, which current Claude models refuse
-  with a 400. A Claude model Pi does not list therefore stays on the Codex format, where the gateway shapes thinking.
+  `"auto"` (or `true`), every top-priority account for the model is on the gateway's Claude executor (`provider:
+  "claude"`), every entry those accounts name publishes a `request.messages` block on `providers.dev`, and the output
+  limit is known (`max_output !== null`; Claude's format always sends `max_tokens`). Pi's switches come from those
+  request facts (`extensions/pi-switches.ts`), combined across entries like every other value: a fact the entries state
+  differently is unknown, and its feature stays off.
+  - **Thinking:** adaptive (`forceAdaptiveThinking`, levels from the effort levels) where `thinking_types.adaptive` is
+    true, else budget thinking where `enabled` is, else none. `off` is offered only where `disabled` is true (Pi then
+    sends `thinking.type: "disabled"`); elsewhere it is unoffered and Pi sends no thinking field. Without thinking types,
+    a model that lists effort levels stays on the Codex format.
+  - **Temperature:** sent only where `temperature` is true for API version `2023-06-01`, the version the gateway and
+    Pi's SDK send.
+  - **Tools and system prompt:** strict tools (`tools_strict`), mid-conversation tool changes (`tools_updates` holds
+    `add` and `remove`) and system messages (`system_updates`), and cache marks on tools (`cache_rules.explicit.targets`
+    holds `tools`).
   - Sends Pi's session ID in `x-session-affinity` (omitted on compaction summary requests) so Provimux binds the
     conversation without inspecting message content; Provimux strips the header before forwarding upstream.
   - Supports Anthropic 1-hour prompt caching when `PI_CACHE_RETENTION=long`.
   - `/fast` and `/ultrafast` do not apply (standard price is kept).
-- **OpenAI Responses (`openai-responses` → `{root}/v1/responses`):** selected automatically when every protocol-3
-  account for the model is an OpenAI API key (`provider: "codex"`, `kind: "apikey"`) and the accounts name one
-  `openai/<model>` entry, whether or not Pi's built-in OpenAI catalog lists that model. Where any account names an
-  entry, those rows alone decide, also for an ID Pi's catalog lists. Where none does, every key must be on OpenAI's own
-  host (`api.openai.com`, a regional `*.api.openai.com`, or no stated host) and Pi's catalog must contain the exact
-  model ID. Pi's catalog entry for the named model (or, where none is named, for the exact ID) adds its adapter
-  switches (`compat`, thinking levels); a model it lacks runs on Pi's adapter defaults with the effort levels
-  `providers.dev` lists. A key that answers as another provider (a Codex key sent to `openrouter.ai`, say), keys on
-  different models, a named key beside an unnamed one, an unnamed key on another host, and vendor-prefixed IDs
-  (`openai/…`) stay on the Codex format.
+- **OpenAI Responses (`openai-responses` → `{root}/v1/responses`):** selected automatically when every top-priority
+  account for the model is an API key on the gateway's Codex executor (`provider: "codex"`, `kind: "apikey"`) and every
+  entry those accounts name publishes a `request.responses` block. Strict tools (`tools_strict`), grammar tools
+  (`tools_freeform` holds `lark` and `regex`), added tools (`tools_updates` holds `add`), tool search (`tools_search`)
+  and mid-conversation system messages (`system_updates`) follow those facts; the thinking levels are the effort levels
+  `providers.dev` lists. The 30-minute explicit cache mode is on where every entry publishes a
+  `/prompt_cache_options/ttl` of `30m` for `responses`, else 24-hour retention where every entry publishes a
+  `/prompt_cache_retention` of `24h`.
   - Sends the full serialized conversation on each turn (keeping OpenAI's prompt cache stable across idle periods) and
     carries Pi's session ID in `session-id`.
   - `/fast` and `/ultrafast` do not apply.
 - **Codex Responses (`provimux-codex-responses` → `{root}/backend-api/codex/responses`):** used for all other chat
-  models (ChatGPT logins, mixed login + API key routes, non-OpenAI providers, Claude models Pi does not list, or
-  `claudeMessages: false`).
+  models (ChatGPT logins, routes that mix executors, accounts of another kind, entries that state no request facts for
+  the format, or `claudeMessages: false`). A model held here only for want of request facts is named by
+  `/provimux-refresh`.
   - Uses a patched copy of Pi's `openai-codex-responses` adapter with WebSocket transport and SSE fallback.
   - **Optional Codex transport env overrides:** `PROVIMUX_TRANSPORT` (default `"auto"`, e.g. `"sse"` or `"websocket"`)
     and `PROVIMUX_WS_IDLE_TTL_MS` (idle socket cache TTL in ms, integer `1..2147483647`, default `1800000` / 30 min).
@@ -51,7 +58,12 @@ Technical reference for `pi-provimux` internals and extension integrations. For 
   - **Service-tier pricing:** the patched adapter disables Pi's built-in tier multiplier so `providers.dev` priority /
     ultrafast prices are never double-counted.
 - **Codemode classifiers (`openai-decisions`):** gateway models with `supports_decisions: true` register as Pi
-  classifiers using Pi's built-in OpenAI `classify` handler pinned to the startup (or `--api-key` rebound) key.
+  classifiers using Pi's built-in OpenAI `classify` handler pinned to the startup (or `--api-key` rebound) key. The
+  handler is read from Pi's all-providers module on the first classification, never at registration: Pi's extension
+  loader resolves only five pi-ai entry points, and that is the one that reaches it. No model is read from it.
+- **No Pi catalog:** no format choice, switch, thinking level or price comes from Pi's built-in models, a model ID or a
+  provider name. The executor kinds (`nativeFormatOf`) say which format an account answers; the readings its entries
+  name say how.
 
 ## Gateway Protocol 3 (`X-Provimux-Protocol: 3`)
 

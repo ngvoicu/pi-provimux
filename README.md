@@ -214,14 +214,19 @@ multiplied by fallback constants.
   `ReadingsClient` (`getReadingsCatalog()` / `ensureReadingsProviders()`). Cold reads coalesce in either extension load
   order to at most one `GET /api/v3/meta` and one `GET /api/v3/readings/{provider}` per generation.
 - **Request formats & long-wait cache refreshes:**
-  - **Claude Messages (`/v1/messages`):** auto-selected for `owned_by: "anthropic"` models matching Pi's catalog with a
-    known output limit (`claudeMessages: false` disables it). Only Pi's catalog says whether a Claude model takes
-    adaptive or budget thinking, so a model it does not list stays on Codex Responses. Carries `x-session-affinity` and
-    supports 1-hour cache writes with `PI_CACHE_RETENTION=long`.
-  - **OpenAI Responses (`/v1/responses`):** auto-selected when every account is an OpenAI API key (`codex`, `apikey`)
-    and the gateway names one OpenAI model behind them, listed in Pi's OpenAI catalog or not (where it names none, the
-    keys must be on OpenAI's own host and the ID must match Pi's catalog), keeping full-conversation prompt caches
-    stable across idle reconnects.
+  - **Claude Messages (`/v1/messages`):** auto-selected when every top-priority account is on the gateway's Claude
+    executor, every entry they name states its Messages request facts on providers.dev, and the output limit is known
+    (`claudeMessages: false` disables it). Thinking follows the `thinking.type` values the model accepts (adaptive or
+    budget thinking), `off` is offered only where the model accepts thinking turned off, and a `temperature` is sent
+    only where the model takes one. Carries `x-session-affinity` and supports 1-hour cache writes with
+    `PI_CACHE_RETENTION=long` where every entry publishes that lifetime.
+  - **OpenAI Responses (`/v1/responses`):** auto-selected when every top-priority account is an API key on the gateway's
+    Codex executor (`codex`, `apikey`) and every entry they name states its Responses request facts, keeping
+    full-conversation prompt caches stable across idle reconnects. Strict and grammar tools, tool search and the cache
+    modes follow those facts.
+  - **No Pi catalog:** the format and its switches come from providers.dev alone, never from Pi's built-in models, a
+    model ID or a provider name, so a new model or provider that providers.dev describes needs no release. A model whose
+    entries state no request facts for its accounts' format stays on Codex Responses, and `/provimux-refresh` names it.
   - **Codex Responses (`/backend-api/codex/responses`):** default for all other chat models (WebSocket with SSE
     fallback, GPT leading developer message preservation, and cache-preserving mid-session effort updates).
   - **Long-wait refreshes:** built-in `model.promptCache` lifetimes are declared only when every top-priority account

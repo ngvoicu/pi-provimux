@@ -16,7 +16,7 @@ import {
 	UNKNOWN_WINDOW,
 } from "./config.ts";
 import { coreRatesText, type FastModeController, type FastPreference, type FastServiceTier } from "./fast.ts";
-import type { EffortGap } from "./model-map.ts";
+import type { EffortGap, FormatGap } from "./model-map.ts";
 import type { RefreshResult } from "./oauth.ts";
 import { type PauseController, readPauseSetting, waitForPauseToEnd } from "./pause.ts";
 import { changeLines } from "./start.ts";
@@ -50,6 +50,21 @@ export function effortGapsReport(gaps: readonly EffortGap[] | undefined): string
 	return [
 		`Effort: providers.dev publishes no effort switch or no default effort for ${models} (nothing is wrong: Pi behaves there as it always did):`,
 		...gaps.map(effortGapLine),
+	].join("\n");
+}
+
+const FORMAT_NAMES: Record<FormatGap["format"], string> = {
+	"anthropic-messages": "Claude Messages",
+	"openai-responses": "OpenAI Responses",
+};
+
+/** Paragraph of models kept on the Codex format for want of request facts, for `/provimux-refresh`; empty when none. */
+export function formatGapsReport(gaps: readonly FormatGap[] | undefined): string {
+	if (!gaps || gaps.length === 0) return "";
+	const models = gaps.length === 1 ? "1 model stays" : `${gaps.length} models stay`;
+	return [
+		`Format: ${models} on the Codex format, where the gateway shapes each request, because the request facts providers.dev states for their entries are missing or disagree:`,
+		...gaps.map((gap) => `• ${gap.id}: ${FORMAT_NAMES[gap.format]} needs them.`),
 	].join("\n");
 }
 
@@ -262,13 +277,16 @@ export function registerRefreshCommand(options: {
 			try {
 				const result = await onRefresh(status.connection);
 				if (!result) return;
-				const effort = effortGapsReport(result.effortGaps);
+				const notes = [effortGapsReport(result.effortGaps), formatGapsReport(result.formatGaps)]
+					.filter((note) => note !== "")
+					.map((note) => `\n${note}`)
+					.join("");
 				const lines = result.changes ? changeLines(result.changes) : [];
 				const read = `Read ${result.modelCount} ${PROVIDER_NAME} models from ${result.modelsUrl} and saved them for the next start.`;
 				const text =
 					lines.length === 0
-						? `${read} They are the models in use here, with the same values.${effort ? `\n${effort}` : ""}`
-						: `${read} Against the models in use here:\n${lines.join("\n")}${effort ? `\n${effort}` : ""}\n${RESTART_TO_USE}`;
+						? `${read} They are the models in use here, with the same values.${notes}`
+						: `${read} Against the models in use here:\n${lines.join("\n")}${notes}\n${RESTART_TO_USE}`;
 				ctx.ui.notify(text, "info");
 			} catch (error) {
 				const message = error instanceof Error ? error.message : String(error);

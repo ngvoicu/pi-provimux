@@ -195,6 +195,7 @@ export function createProvimuxExtension(options?: ProvimuxExtensionOptions): Ext
 				modelCount: read.loaded.models.length,
 				modelsUrl: read.loaded.modelsUrl,
 				effortGaps: read.loaded.effortGaps ?? [],
+				formatGaps: read.loaded.formatGaps ?? [],
 				registered,
 			};
 		};
@@ -284,6 +285,7 @@ export function createProvimuxExtension(options?: ProvimuxExtensionOptions): Ext
 							modelCount: read.loaded.models.length,
 							modelsUrl: read.loaded.modelsUrl,
 							effortGaps: read.loaded.effortGaps ?? [],
+							formatGaps: read.loaded.formatGaps ?? [],
 							changes: start.listChanges(startState.record?.models ?? [], read.loaded.models),
 						}
 					: undefined;

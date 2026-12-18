@@ -17,8 +17,10 @@ import {
 	UNKNOWN_OUTPUT,
 	UNKNOWN_WINDOW,
 } from "../extensions/config.ts";
-import { type PiProviderModel, toPiModel, UNKNOWN_VALUES } from "../extensions/model-map.ts";
+import { type NativeFormat, type PiProviderModel, toPiModel, UNKNOWN_VALUES } from "../extensions/model-map.ts";
+import { piSwitchesFor } from "../extensions/pi-switches.ts";
 import type { RouteEstimate } from "../extensions/readings/index.ts";
+import { requestFacts } from "./providers-dev-fixture.ts";
 
 const LOOPBACK = "http://127.0.0.1:9";
 
@@ -77,9 +79,15 @@ const known = (input_window: number | null, max_output: number | null): RouteEst
 	max_output,
 });
 
+/** Request facts that place a model of no effort level on either native format, as never thinking. */
+const FACTS = requestFacts({ thinking_types: { adaptive: false, enabled: false }, tools_strict: true });
+
 /** The model as pi-provimux registers it, in a request format, with what Pi adds to a registered model. */
-function registered(values: RouteEstimate, api: string, format?: { api: string }): Model<Api> {
-	const model = toPiModel({ slug: "gpt-6.2-sol" }, values, undefined, format) as PiProviderModel;
+function registered(values: RouteEstimate, api: string, native?: NativeFormat): Model<Api> {
+	const switches = native
+		? piSwitchesFor(native, { ...values, request: FACTS }, { long: false, explicitMode: false })
+		: undefined;
+	const model = toPiModel({ slug: "gpt-6.2-sol" }, values, undefined, switches) as PiProviderModel;
 	return { ...model, api, provider: "provimux", baseUrl: LOOPBACK } as unknown as Model<Api>;
 }
 
@@ -126,7 +134,7 @@ describe("a model of unknown limits, as registered: what Pi sends", () => {
 	});
 
 	it("the Responses format (Pi's own adapter, API-key OpenAI models): no max_output_tokens", async () => {
-		const format = { api: OPENAI_RESPONSES_API, compat: { supportsStrictMode: true } };
+		const format = OPENAI_RESPONSES_API;
 		const send = async (model: Model<Api>) => {
 			const sent: Array<Record<string, unknown>> = [];
 			const result = await responsesStreamSimple(
@@ -152,7 +160,7 @@ describe("a model of unknown limits, as registered: what Pi sends", () => {
 	// adapter always sends max_tokens and has no switch; with 0 it sends 1.
 	it("Claude's format would send max_tokens 1 for an output limit of 0", async () => {
 		const sent: Array<Record<string, unknown>> = [];
-		const model = registered(known(null, null), ANTHROPIC_MESSAGES_API, { api: ANTHROPIC_MESSAGES_API });
+		const model = registered(known(null, null), ANTHROPIC_MESSAGES_API, ANTHROPIC_MESSAGES_API);
 		await anthropicStreamSimple(model as Model<"anthropic-messages">, userTurn, options(sent)).result();
 		expect(sent[0]?.max_tokens).toBe(1);
 	});

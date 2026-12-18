@@ -6,8 +6,7 @@
  * rebound) record for this canonical `agentDir`, and attaches `model[runtime.modelBindingKey]` to every
  * registered chat model.
  */
-import type { OAuthCredentials, OAuthLoginCallbacks } from "@earendil-works/pi-ai";
-import { builtinProviders } from "@earendil-works/pi-ai/providers/all";
+import type { OAuthCredentials, OAuthLoginCallbacks, ProviderClassifier } from "@earendil-works/pi-ai";
 import type { ExtensionAPI, ProviderModelConfig } from "@earendil-works/pi-coding-agent";
 import { PROVIMUX_CODEX_API, type ProvimuxCodexStreamSimple } from "./codex-stream.ts";
 import { RESTART_TO_USE } from "./commands.ts";
@@ -27,7 +26,7 @@ import {
 	saveConfigFile,
 } from "./config.ts";
 import type { FastModeController } from "./fast.ts";
-import { type EffortGap, type PiProviderModel, withSessionAffinity } from "./model-map.ts";
+import { type EffortGap, type FormatGap, type PiProviderModel, withSessionAffinity } from "./model-map.ts";
 import { attachModelBinding, type ModelBinding } from "./runtime.ts";
 import {
 	type ListChanges,
@@ -53,6 +52,7 @@ export interface RefreshResult {
 	modelsUrl: string;
 	changes?: ListChanges;
 	effortGaps?: EffortGap[];
+	formatGaps?: FormatGap[];
 	registered?: boolean;
 }
 
@@ -177,6 +177,23 @@ export function createOAuthHandlers(options: {
 	};
 }
 
+/**
+ * Pi's OpenAI Decisions adapter, loaded on the first classification and never at registration. Pi's extension loader
+ * (`loader.js`, or `virtual-modules.js` in Pi's bundled build) resolves only five pi-ai entry points (its root, compat,
+ * models, oauth and all-providers modules), and only the all-providers module reaches this adapter: from it the OpenAI
+ * provider's classifier is read, never a model.
+ */
+let decisionsAdapter: Promise<ProviderClassifier> | undefined;
+const isOpenAI = (provider: { id: string }): boolean => provider.id === "openai";
+function decisionsClassifier(): Promise<ProviderClassifier> {
+	decisionsAdapter ??= (async () => {
+		const openai = (await import("@earendil-works/pi-ai/providers/all")).builtinProviders().find(isOpenAI);
+		if (!openai?.classify) throw new Error("Pi's OpenAI provider offers no Decisions classifier");
+		return { classify: openai.classify };
+	})();
+	return decisionsAdapter;
+}
+
 export function registerProvider(
 	pi: ExtensionAPI,
 	options: {
@@ -209,16 +226,13 @@ export function registerProvider(
 	const endpoints = resolveEndpoints(baseUrlInput);
 	const oauth = createOAuthHandlers({ agentDir, instanceScope, defaultBaseUrl, load, onInfo, onWarn });
 	const pinnedApiKey = () => startRecord(agentDir, instanceScope)?.connection?.apiKey;
-	const builtinClassify = models?.some((model) => model.decisions === true)
-		? builtinProviders().find((provider) => provider.id === "openai")?.classify
+	const classify: ProviderClassifier["classify"] | undefined = models?.some((model) => model.decisions === true)
+		? async (model, context, callOptions) => {
+				const pinnedKey = pinnedApiKey();
+				const classifyOptions = pinnedKey === undefined ? callOptions : { ...callOptions, apiKey: pinnedKey };
+				return (await decisionsClassifier()).classify(model, context, classifyOptions);
+			}
 		: undefined;
-	const classify: typeof builtinClassify =
-		builtinClassify &&
-		((model, context, callOptions) => {
-			const pinnedKey = pinnedApiKey();
-			const classifyOptions = pinnedKey === undefined ? callOptions : { ...callOptions, apiKey: pinnedKey };
-			return builtinClassify(model, context, classifyOptions);
-		});
 
 	const modelsForPi = models?.flatMap<ProviderModelConfig>((model) => {
 		if (model.decisions === true) {

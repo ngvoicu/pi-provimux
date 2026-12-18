@@ -5,9 +5,11 @@
  */
 import type { Card, Limit, ReadingJSON, Table } from "../extensions/readings/index.ts";
 import {
+	claudeMessagesBlock,
 	exampleDataset,
 	type ReadingsDataset,
 	readingOf,
+	setRequest,
 	withEntry,
 	withServiceTiers,
 } from "./providers-dev-fixture.ts";
@@ -108,6 +110,10 @@ export function itemByItemDataset(): ReadingsDataset {
 		const rd = mutable(data, ref);
 		rd.effort_default = "medium";
 		rd.effort_updates = Object.fromEntries((rd.apis ?? []).map((api) => [api, true]));
+	}
+	// The logins a Claude shape's Claude executor answers with state Claude's Messages facts.
+	for (const ref of [OPUS_LOGIN, SMALL_LOGIN, TERRA_LOGIN]) {
+		setRequest(mutable(data, ref), "messages", claudeMessagesBlock("claude-opus-5-5"));
 	}
 	return data;
 }

@@ -6,6 +6,21 @@ it and start it again; `/reload` is not enough). A bare `pi update` updates Pi i
 
 ## Unreleased
 
+**Native formats come from providers.dev's request facts, not Pi's catalog.** Whether a model goes on Claude Messages or
+OpenAI Responses, and every switch Pi's adapter gets there (thinking, temperature, tools, cache), is now read from the
+request facts providers.dev publishes for the entries the gateway names. Pi's built-in model catalog is no longer read,
+so a new Claude or OpenAI model, or a new provider answered through the Claude executor or an API key on the Codex
+executor, gets its native format without a release, whether or not Pi lists it (such as `gpt-6.3-astra` or the
+`-healthcare` models). A route goes native only when every top-priority account is on one of those executors and every
+entry they name states the format's facts; a model held on Codex Responses for want of them is named by
+`/provimux-refresh`. What changes with it: `off` on a Claude model is offered only where the model accepts thinking
+turned off, and is sent as `thinking.type: "disabled"`; Claude models that take only budget thinking get budget thinking
+whatever Pi's catalog says; a route that mixes the Claude executor with another (such as an OpenAI-compatible key to
+Anthropic's host) now stays on Codex Responses; OpenAI keys that name no entry stay on Codex Responses; keys on several
+OpenAI models whose facts agree go to `openai-responses`; and an ID's spelling, vendor prefix included, decides nothing.
+Decisions classifiers still use Pi's OpenAI handler, read on the first classification. A model list saved by an earlier
+version is read again from the gateway at the next online start (new `formats` marker).
+
 **Keeper can pin an OpenAI Responses summary.** Where a protocol-3 gateway lists `keeper_pin: ["messages",
 "responses"]` on its model list, the bridge says so: `getCapabilities()` gains `keeperPinFormats` and
 `keeperResponsesUrl` (`<root>/v1/provimux/keeper/responses`), and `registerKeeperFetch` accepts `"guarded_responses"`.
@@ -14,19 +29,6 @@ alone as a `keeper_paid` outcome. Unlike an unpinned one, it is sent once, whate
 `412` refusal or a failure reaches Keeper as the gateway sent it. `keeperPinSupported` still means the Messages pin. A
 gateway that lists no `keeper_pin` pins Messages only, as before; a value other than an array of strings pins
 nothing. Ordinary `/v1/responses` turns send the same bytes as before.
-
-**An OpenAI API-key model goes to `openai-responses` whether or not Pi lists it.** Where every account of a model is an
-OpenAI API key and the gateway names one `openai/<model>` entry behind them, the model now uses Pi's `openai-responses`
-adapter even when Pi's built-in OpenAI catalog lacks the id (such as `gpt-6.3-astra` or the `-healthcare` models). Where
-any account names an entry, the gateway's rows alone decide, also for an id Pi lists: a login in the pool, a key
-answering as another provider, keys on different models or a named key beside an unnamed one keep a model on Codex
-Responses, and Pi's switches (`compat`, thinking levels) are those of the model the keys name. Keys that name no entry
-still need the exact id in Pi's catalog, and now also OpenAI's own host (`api.openai.com`, a regional
-`*.api.openai.com`, or none stated): a key on another relay stays on Codex Responses. Vendor-prefixed ids stay there
-too. A model that leaves Codex Responses loses `/fast` and `/ultrafast`, as every `openai-responses` model does. Claude
-models keep needing Pi's catalog: only its entry says whether a model takes adaptive or budget thinking, and current
-Claude models refuse budget thinking. A model list saved by an earlier version is read again from the gateway at the
-next online start (new `formats` marker).
 
 ## 105.1.7
 

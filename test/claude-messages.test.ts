@@ -3,36 +3,33 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { getSupportedThinkingLevels } from "@earendil-works/pi-ai";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { ANTHROPIC_MESSAGES_API, claudeMessagesMode, resolveClaudeMessagesDefault } from "../extensions/config.ts";
+import {
+	ANTHROPIC_MESSAGES_API,
+	claudeMessagesMode,
+	OPENAI_RESPONSES_API,
+	resolveClaudeMessagesDefault,
+} from "../extensions/config.ts";
 import { fetchGatewaySources as fetchModelSources, type GatewayAccount } from "../extensions/gateway.ts";
 import {
-	buildClaudeFormatCatalog,
 	type CodexClientModel,
-	claudeFormatFor,
-	loadBuiltinClaudeFormatCatalog,
 	loadMappedModels,
+	nativeFormatOf,
 	toPiModel,
 	UNKNOWN_VALUES,
 } from "../extensions/model-map.ts";
-import type { Ref, RouteEstimate } from "../extensions/readings/index.ts";
-import { exampleDataset, providersDevAnswer, readingOf, withEntry } from "./providers-dev-fixture.ts";
+import { piSwitchesFor } from "../extensions/pi-switches.ts";
+import type { RouteEstimate } from "../extensions/readings/index.ts";
+import { exampleDataset, providersDevAnswer, readingOf, requestFacts, withEntry } from "./providers-dev-fixture.ts";
 import { hasProtocol3Header, served } from "./provimux-fixture.ts";
 
-const CATALOG = buildClaudeFormatCatalog([
-	{
-		id: "claude-opus-5-5",
-		compat: { forceAdaptiveThinking: true, supportsTemperature: false },
-		thinkingLevelMap: {
-			off: null,
-			minimal: null,
-			low: "low",
-			medium: "medium",
-			high: "high",
-			xhigh: "xhigh",
-			max: "max",
-		},
-	},
-]);
+/** Claude Opus 5.5's Messages facts, decoded: adaptive thinking only, no temperature, strict tools. */
+const OPUS_FACTS = requestFacts({
+	api_version: "2023-06-01",
+	thinking_types: { adaptive: true, enabled: false, disabled: false },
+	temperature: false,
+	tools_strict: true,
+});
+const NO_LONG_CACHE = { long: false, explicitMode: false };
 
 const tempDirs: string[] = [];
 function agentDir(config?: object): string {
@@ -79,53 +76,23 @@ describe("claudeMessagesMode", () => {
 	});
 });
 
-describe("claudeFormatFor", () => {
-	const owners = new Map([
-		["claude-opus-5-5", "anthropic"],
-		["anthropic/claude-opus-5.5", "anthropic"],
-		["gpt-6.1-sol", "openai"],
-		["claude-unknown-9", "anthropic"],
-	]);
-
-	it("selects models the gateway lists as Anthropic and Pi's catalog has by their exact id", () => {
-		expect(claudeFormatFor("claude-opus-5-5", owners, CATALOG)?.compat?.forceAdaptiveThinking).toBe(true);
+describe("nativeFormatOf: the gateway's executor kinds, never a provider name or a model id", () => {
+	const row = (provider: string, kind: GatewayAccount["kind"]): GatewayAccount => ({
+		provider,
+		kind,
+		priority: 0,
+		host: null,
+		forecast: null,
 	});
 
-	it("keeps other owners, unknown Claude models and another spelling of a known id on the Codex format", () => {
-		expect(claudeFormatFor("gpt-6.1-sol", owners, CATALOG)).toBeUndefined();
-		expect(claudeFormatFor("claude-unknown-9", owners, CATALOG)).toBeUndefined();
-		expect(claudeFormatFor("claude-opus-5-5", new Map(), CATALOG)).toBeUndefined();
-		// No namespace taken off, no name normalised: an exact id only.
-		expect(claudeFormatFor("anthropic/claude-opus-5.5", owners, CATALOG)).toBeUndefined();
-	});
-
-	it("keeps a Claude model Pi does not list on the Codex format even where its Claude logins name it: only Pi's entry says how it thinks", () => {
-		const login = (entry: Ref): GatewayAccount => ({
-			provider: "claude",
-			kind: "oauth",
-			priority: 0,
-			host: "api.anthropic.com",
-			forecast: {
-				gateway_protocol: 3,
-				account: "acct-1",
-				model: "m",
-				answered: [entry],
-				expected: null,
-				adds: null,
-				billing_mode: null,
-			},
-		});
-		const named = new Map([
-			["claude-opus-6", "anthropic"],
-			["opus", "anthropic"],
-		]);
-		expect(
-			claudeFormatFor("claude-opus-6", named, CATALOG, [login("claude-subscription/claude-opus-6")]),
-		).toBeUndefined();
-		// The same rows naming a model Pi lists select it, with its switches.
-		expect(
-			claudeFormatFor("opus", named, CATALOG, [login("claude-subscription/claude-opus-5-5")])?.compat,
-		).toMatchObject({ forceAdaptiveThinking: true });
+	it("Claude executor only: Messages; Codex API keys only: Responses; anything else: the Codex format", () => {
+		expect(nativeFormatOf([row("claude", "oauth"), row("Claude", "apikey")])).toBe(ANTHROPIC_MESSAGES_API);
+		expect(nativeFormatOf([row("codex", "apikey"), row("codex", "apikey")])).toBe(OPENAI_RESPONSES_API);
+		expect(nativeFormatOf([row("codex", "oauth")])).toBeUndefined();
+		expect(nativeFormatOf([row("claude", "oauth"), row("codex", "apikey")])).toBeUndefined();
+		expect(nativeFormatOf([row("openai-compatible-acme", "apikey")])).toBeUndefined();
+		expect(nativeFormatOf([])).toBeUndefined();
+		expect(nativeFormatOf(undefined)).toBeUndefined();
 	});
 });
 
@@ -137,7 +104,6 @@ describe("toPiModel with the Claude format", () => {
 		supported_reasoning_levels: ["low", "medium", "high"],
 		supports_reasoning_effort_updates: true,
 	};
-	const entry = claudeFormatFor("claude-opus-5-5", new Map([["claude-opus-5-5", "anthropic"]]), CATALOG);
 	const values: RouteEstimate = {
 		...UNKNOWN_VALUES,
 		entries: ["claude-subscription/claude-opus-5-5"],
@@ -145,38 +111,35 @@ describe("toPiModel with the Claude format", () => {
 		max_output: 64_000,
 		effort_levels: ["low", "medium", "high", "max"],
 		effort_updates: true,
+		request: OPUS_FACTS,
 	};
+	const mapped = (route: RouteEstimate) =>
+		toPiModel(model, route, undefined, piSwitchesFor(ANTHROPIC_MESSAGES_API, route, NO_LONG_CACHE));
 
-	it("uses anthropic-messages with Pi's compat and its value for each level providers.dev lists", () => {
-		const mapped = toPiModel(model, values, undefined, entry);
-		expect(mapped).toMatchObject({
+	it("uses anthropic-messages with the facts' switches and a value for each level providers.dev lists", () => {
+		expect(mapped(values)).toMatchObject({
 			id: "claude-opus-5-5",
 			api: ANTHROPIC_MESSAGES_API,
 			reasoning: true,
 			contextWindow: 200_000,
 			maxTokens: 64_000,
-			compat: { forceAdaptiveThinking: true, supportsTemperature: false },
+			compat: { forceAdaptiveThinking: true, supportsTemperature: false, supportsStrictTools: true },
 		});
-		expect(mapped?.thinkingLevelMap?.max).toBe("max");
-		// xhigh: Pi has a value for it, providers.dev lists no such level: not offered.
-		expect(mapped?.thinkingLevelMap?.xhigh).toBeNull();
+		expect(mapped(values)?.thinkingLevelMap?.max).toBe("max");
+		// xhigh: providers.dev lists no such level: not offered.
+		expect(mapped(values)?.thinkingLevelMap?.xhigh).toBeNull();
 	});
 
-	it("the effort switch is providers.dev's for the format, over Pi's catalog's", () => {
-		const off = toPiModel(model, { ...values, effort_updates: false }, undefined, entry);
-		expect(off?.compat).toEqual({
-			forceAdaptiveThinking: true,
-			supportsTemperature: false,
-			supportsMidConvoEffort: false,
-		});
-		const unknown = toPiModel(model, { ...values, effort_updates: null }, undefined, entry);
-		expect(unknown?.compat).toEqual({ forceAdaptiveThinking: true, supportsTemperature: false });
+	it("the effort switch is providers.dev's for the format", () => {
+		expect(mapped(values)?.compat).toMatchObject({ supportsMidConvoEffort: true });
+		expect(mapped({ ...values, effort_updates: false })?.compat).not.toHaveProperty("supportsMidConvoEffort");
+		expect(mapped({ ...values, effort_updates: null })?.compat).not.toHaveProperty("supportsMidConvoEffort");
 	});
 
-	it("stays on the Codex format without an entry", () => {
-		const mapped = toPiModel(model, values);
-		expect(mapped?.api).toBeUndefined();
-		expect(mapped?.compat).toEqual({ supportsMidConvoEffort: true });
+	it("stays on the Codex format without switches", () => {
+		const codex = toPiModel(model, values);
+		expect(codex?.api).toBeUndefined();
+		expect(codex?.compat).toEqual({ supportsMidConvoEffort: true });
 	});
 });
 
@@ -227,7 +190,7 @@ describe("loadMappedModels with claudeMessages", () => {
 				);
 			}
 			if (hasProtocol3Header(init?.headers)) {
-				const account = (entry: string) => [{ provider: "x", kind: "apikey", answered: [entry] }];
+				const account = (entry: string, provider = "x") => [{ provider, kind: "apikey", answered: [entry] }];
 				return new Response(
 					JSON.stringify(
 						served({
@@ -235,7 +198,7 @@ describe("loadMappedModels with claudeMessages", () => {
 								{
 									id: "claude-opus-5-5",
 									owned_by: "anthropic",
-									accounts: account("anthropic/claude-opus-5-5"),
+									accounts: account("anthropic/claude-opus-5-5", "claude"),
 								},
 								{ id: "gpt-6.1-sol", owned_by: "openai", accounts: account("openai/gpt-6.1-sol") },
 							],
@@ -291,11 +254,8 @@ describe("loadMappedModels with claudeMessages", () => {
 	});
 });
 
-describe("Claude Fable 5.2 with Pi's own catalog (the review's case)", () => {
-	it("offers only the levels providers.dev lists (low to max), never minimal; copies no price of Pi's", async () => {
-		const catalog = await loadBuiltinClaudeFormatCatalog();
-		const entry = claudeFormatFor("claude-fable-5-2", new Map([["claude-fable-5-2", "anthropic"]]), catalog);
-		expect(entry).toBeDefined();
+describe("Claude Fable 5.2 from providers.dev's facts (the review's case)", () => {
+	it("offers only the levels providers.dev lists (low to max), never minimal; sets no price or fallback of Pi's", () => {
 		// The live listing of claude-subscription/claude-fable-5-2 on 2026-12-01.
 		const values: RouteEstimate = {
 			...UNKNOWN_VALUES,
@@ -303,23 +263,13 @@ describe("Claude Fable 5.2 with Pi's own catalog (the review's case)", () => {
 			input_window: 1_000_000,
 			max_output: 128_000,
 			effort_levels: ["low", "medium", "high", "xhigh", "max"],
+			request: { ...OPUS_FACTS, tools_updates: ["add", "remove", "replace"], system_updates: true },
 		};
-		const model = toPiModel({ slug: "claude-fable-5-2" }, values, undefined, entry)!;
+		const switches = piSwitchesFor(ANTHROPIC_MESSAGES_API, values, NO_LONG_CACHE);
+		const model = toPiModel({ slug: "claude-fable-5-2" }, values, undefined, switches)!;
 		expect(getSupportedThinkingLevels(model as never)).toEqual(["low", "medium", "high", "xhigh", "max"]);
 		expect(model.thinkingLevelMap?.minimal).toBeNull();
-		// Pi's server-side fallback stays (it shapes Pi's request); its price, $5/$25 in Pi's catalog, does not.
-		const fallbacks = (model.compat as { allowedFallbackModels?: Array<Record<string, unknown>> })
-			.allowedFallbackModels;
-		expect(fallbacks?.length).toBeGreaterThan(0);
-		for (const fallback of fallbacks ?? []) expect(fallback).not.toHaveProperty("cost");
+		expect(model.compat).not.toHaveProperty("allowedFallbackModels");
 		expect(JSON.stringify(model.compat)).not.toContain('"cost"');
-	});
-});
-
-describe("loadBuiltinClaudeFormatCatalog", () => {
-	it("reads pi's built-in Anthropic models", async () => {
-		const catalog = await loadBuiltinClaudeFormatCatalog();
-		const owners = new Map([["claude-haiku-4-5", "anthropic"]]);
-		expect(claudeFormatFor("claude-haiku-4-5", owners, catalog)?.compat).toBeDefined();
 	});
 });

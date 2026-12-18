@@ -39,11 +39,11 @@ import {
 	type AnsweredAttempt,
 	canonicalDir,
 	type EnsureProvidersOptions,
+	type Facts,
 	isObj,
 	observeCacheBody,
 	type ReadingsCatalog,
 	type ReadingsClient,
-	type RequestFacts,
 } from "./readings/index.ts";
 import { answeringAdds, normalizeSentServiceTier, settleConfirmedAttempt } from "./settle.ts";
 import type { StartConnection } from "./start.ts";
@@ -94,7 +94,7 @@ function endpointsForConnection(connection: StartConnection | undefined): Gatewa
 	}
 }
 
-function buildSentFacts(catalog: ReadingsCatalog, attempt: ConfirmedAttempt): Readonly<Partial<RequestFacts>> {
+function buildSentFacts(catalog: ReadingsCatalog, attempt: ConfirmedAttempt): Readonly<Partial<Facts>> {
 	const receipt = attempt.receipt;
 	const { input, cacheRead, cacheWrite } = attempt.usage;
 	const inputTokens = Math.max(0, Math.trunc(input + cacheRead + cacheWrite));
@@ -111,7 +111,7 @@ function buildSentFacts(catalog: ReadingsCatalog, attempt: ConfirmedAttempt): Re
 		...(region !== undefined ? { region } : {}),
 	};
 	const observed = reading && isObj(attempt.sentBody) ? observeCacheBody(reading, facts, attempt.sentBody) : undefined;
-	return Object.freeze({ ...facts, ...observed } as Partial<RequestFacts>);
+	return Object.freeze({ ...facts, ...observed } as Partial<Facts>);
 }
 
 const DISPOSED_CAPABILITIES: GatewayCapabilities = Object.freeze({

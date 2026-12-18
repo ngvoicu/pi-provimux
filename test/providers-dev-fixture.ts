@@ -1,6 +1,7 @@
 /**
  * providers.dev test fixture backed by the pinned `test/fixtures/examples.json` snapshot plus synthetic worked-example
- * providers (`acme`, `acme-plan`), all as `/api/v3` sends them.
+ * providers (`acme`, `acme-plan`), all as `/api/v3` sends them. The request facts (`request` blocks) are this fixture's
+ * own, whatever the snapshot carries: `publishedRequest` gives them for a reading by its ref.
  *
  * Serves `https://providers.dev/api/v3/meta` and `https://providers.dev/api/v3/readings/{provider}` with contract-3
  * envelopes, ETags, and 304 Not Modified responses.
@@ -19,6 +20,7 @@ import {
 	type ReadingJSON,
 	type ReadingsCatalog,
 	type Ref,
+	type RequestFacts,
 	type Source,
 	type Table,
 } from "../extensions/readings/index.ts";
@@ -43,6 +45,140 @@ const RAW_EXAMPLES: RawExamplesFile = JSON.parse(
 );
 
 const DATE = "2026-12-04";
+
+/** Decoded request facts: every fact unknown (`null`) but those given. */
+export const requestFacts = (stated: Partial<RequestFacts> = {}): RequestFacts => ({
+	api_version: null,
+	thinking_types: null,
+	temperature: null,
+	tools_strict: null,
+	tools_updates: null,
+	tools_freeform: null,
+	tools_search: null,
+	system_updates: null,
+	cache_targets: null,
+	...stated,
+});
+
+/** One API's `request` block as providers.dev sends it. */
+export type RequestBlock = Record<string, unknown>;
+
+/**
+ * The `thinking.type` values each Claude model accepts, from the matrix on Anthropic's Thinking page: `true` where a
+ * cell names a thinking mode, `false` for a 400 error, left out where a cell states a condition.
+ */
+const ADAPTIVE_ONLY = { adaptive: true, enabled: false, between_tools: false, disabled: false };
+const ADAPTIVE_OFF = { adaptive: true, enabled: false, between_tools: false, disabled: true };
+const ADAPTIVE_EXTENDED_OFF = { adaptive: true, enabled: true, between_tools: false, disabled: true };
+const EXTENDED_OFF = { adaptive: false, enabled: true, between_tools: false, disabled: true };
+export const CLAUDE_THINKING: Readonly<Record<string, Readonly<Record<string, boolean>>>> = {
+	"claude-opus-5-5": ADAPTIVE_ONLY,
+	"claude-sonnet-5-5": { adaptive: true, enabled: false, disabled: false },
+	"claude-haiku-5-5": { adaptive: true, enabled: false, between_tools: false },
+	"claude-fable-5-2": ADAPTIVE_ONLY,
+	"claude-fable-5-1": ADAPTIVE_ONLY,
+	"claude-fable-5": ADAPTIVE_ONLY,
+	"claude-opus-5": { adaptive: true, enabled: false, between_tools: false },
+	"claude-sonnet-5": ADAPTIVE_OFF,
+	"claude-opus-4-8": ADAPTIVE_OFF,
+	"claude-opus-4-7": ADAPTIVE_OFF,
+	"claude-opus-4-6": ADAPTIVE_EXTENDED_OFF,
+	"claude-sonnet-4-6": ADAPTIVE_EXTENDED_OFF,
+	"claude-opus-4-5": EXTENDED_OFF,
+	"claude-opus-4-5-20251101": EXTENDED_OFF,
+	"claude-sonnet-4-5-20250929": EXTENDED_OFF,
+	"claude-haiku-4-5": EXTENDED_OFF,
+	"claude-haiku-4-5-20251001": EXTENDED_OFF,
+};
+/** The Claude models that take a non-default `temperature` on API version 2023-06-01: 4.6 and earlier. */
+const CLAUDE_TEMPERATURE = new Set([
+	"claude-opus-4-6",
+	"claude-sonnet-4-6",
+	"claude-opus-4-5",
+	"claude-opus-4-5-20251101",
+	"claude-sonnet-4-5-20250929",
+	"claude-haiku-4-5",
+	"claude-haiku-4-5-20251001",
+]);
+/** The Claude models whose tool list and system prompt may change mid-conversation (models.dev). */
+const CLAUDE_MID_CONVERSATION = new Set([
+	"claude-fable-5",
+	"claude-fable-5-1",
+	"claude-fable-5-2",
+	"claude-haiku-5-5",
+	"claude-opus-4-8",
+	"claude-opus-5",
+	"claude-opus-5-5",
+	"claude-sonnet-5-5",
+]);
+
+/** A Claude model's Messages block: Anthropic's thinking and temperature facts, models.dev's tool facts. */
+export function claudeMessagesBlock(model: string): RequestBlock | undefined {
+	const thinking = CLAUDE_THINKING[model];
+	if (!thinking) return undefined;
+	const midConversation = CLAUDE_MID_CONVERSATION.has(model);
+	return {
+		source: "models.dev",
+		sources: { thinking_types: "provider-docs", temperature: "provider-docs" },
+		api_version: "2023-06-01",
+		thinking_types: { ...thinking },
+		temperature: CLAUDE_TEMPERATURE.has(model),
+		tools_strict: true,
+		...(midConversation ? { tools_updates: ["add", "remove", "replace"] } : {}),
+		...(midConversation || model === "claude-sonnet-5" ? { system_updates: true } : {}),
+		cache_rules: { explicit: { min_tokens: 1024, max_breakpoints: 4, targets: ["tools", "system", "messages"] } },
+	};
+}
+
+/** An OpenAI model's Responses block (models.dev's per-API facts). */
+export const OPENAI_RESPONSES_BLOCK: RequestBlock = {
+	source: "models.dev",
+	tools_strict: true,
+	tools_freeform: ["text", "lark", "regex"],
+	tools_updates: ["add"],
+	tools_search: true,
+	system_updates: true,
+};
+
+/**
+ * The request blocks this fixture publishes for a reading: Messages for a Claude model Anthropic's table names, on
+ * `anthropic` and on `claude-subscription` (which serves the same API); Responses for an `openai` reading served on
+ * it. None for any other reading.
+ */
+export function publishedRequest(provider: string, reading: ReadingJSON): Record<string, RequestBlock> | undefined {
+	if (provider === "anthropic" || provider === "claude-subscription") {
+		const messages = claudeMessagesBlock(reading.model);
+		return messages ? { messages } : undefined;
+	}
+	if (provider === "openai" && reading.apis?.includes("responses"))
+		return { responses: { ...OPENAI_RESPONSES_BLOCK } };
+	return undefined;
+}
+
+/** A reading with exactly the fixture's request blocks for it. */
+function withPublishedRequest(provider: string, reading: ReadingJSON): ReadingJSON {
+	const { request: _snapshot, ...rest } = reading;
+	const request = publishedRequest(provider, reading);
+	return request ? { ...rest, request } : rest;
+}
+
+/** Set one API's request block on a served reading; `undefined` removes it (and `request` once empty). */
+export function setRequest(reading: ReadingJSON, api: string, block: RequestBlock | undefined): void {
+	const rd = reading as { request?: Record<string, RequestBlock> };
+	const request = { ...rd.request };
+	if (block === undefined) delete request[api];
+	else request[api] = block;
+	if (Object.keys(request).length > 0) rd.request = request;
+	else delete rd.request;
+}
+
+/** The dataset as published before providers.dev stated request facts: no reading has a `request` block. */
+export function withoutRequests(data: ReadingsDataset): ReadingsDataset {
+	for (const shard of data.providers.values()) {
+		shard.readings = shard.readings.map(({ request: _request, ...rest }) => rest);
+	}
+	return data;
+}
 const limit = (value: number, source: Source = "providers.dev") => ({ value, source, date: DATE });
 const ttl = (value: string) => ({
 	location: "body" as const,
@@ -226,8 +362,13 @@ const BASE_SYNTHETIC = buildSyntheticProviders();
 /** Fresh mutable copy of the dataset (all `examples.json` providers + `acme` / `acme-plan`). */
 export function exampleDataset(): ReadingsDataset {
 	const providers = new Map<string, ProviderReadings>();
-	for (const p of RAW_EXAMPLES.providers) providers.set(p.provider, structuredClone(p));
-	for (const p of BASE_SYNTHETIC) providers.set(p.provider, structuredClone(p));
+	for (const p of [...RAW_EXAMPLES.providers, ...BASE_SYNTHETIC]) {
+		const shard = structuredClone(p);
+		providers.set(p.provider, {
+			...shard,
+			readings: shard.readings.map((reading) => withPublishedRequest(p.provider, reading)),
+		});
+	}
 	const meta: Meta = {
 		contract_version: 3,
 		dataset_version: RAW_EXAMPLES.dataset_version,
@@ -264,7 +405,7 @@ export function withEntry(data: ReadingsDataset, ref: string, from = "acme/acme-
 	const source = readingOf(data, from);
 	if (!source) throw new Error(`withEntry: unknown source ref ${from}`);
 	const { variants: _variants, ...rest } = structuredClone(source);
-	const copy: ReadingJSON = { ...rest, model, name: model };
+	const copy = withPublishedRequest(provider, { ...rest, model, name: model });
 	const existing = data.providers.get(provider);
 	data.providers.set(provider, {
 		provider,
