@@ -559,7 +559,7 @@ describe("one Pi process: the extension called again (a new session, /reload) re
 						accounts: [{ provider: "codex", kind: "oauth", expected: entry, answered: [] }],
 					},
 				]),
-				keeper_record: "lifetime",
+				keeper_pin: ["messages", "responses"],
 			});
 		});
 		await new ReadingsClient({ agentDir }).ensureProviders(["acme"]);
@@ -608,9 +608,7 @@ describe("one Pi process: the extension called again (a new session, /reload) re
 			});
 			expect(bridge).toBeDefined();
 			expect(bridge!.getCapabilities().protocol).toEqual({ supported: false, reason: "unreachable" });
-			expect(bridge!.getCapabilities().keeperPinSupported).toBe(false);
-			// A saved list keeps no gateway capability: only a live read says how long the gateway keeps its record.
-			expect(bridge!.getCapabilities().keeperRecord).toBeUndefined();
+			expect(bridge!.getCapabilities().keeperPinFormats).toEqual([]);
 			expect(bridge!.getModelRoute("saved")).toBeUndefined();
 
 			const rawRegistered = (start.pi.registerProvider as ReturnType<typeof vi.fn>).mock.calls
@@ -680,8 +678,7 @@ describe("one Pi process: the extension called again (a new session, /reload) re
 			late.resolve();
 			await vi.waitFor(() => expect(bridge!.getCapabilities().protocol).toEqual({ supported: true, version: 3 }));
 			expect(updates).toBeGreaterThanOrEqual(1);
-			expect(bridge!.getCapabilities().keeperPinSupported).toBe(true);
-			expect(bridge!.getCapabilities().keeperRecord).toBe("lifetime");
+			expect(bridge!.getCapabilities().keeperPinFormats).toEqual(["messages", "responses"]);
 			expect(bridge!.getCapabilities().sessionRouteSupported).toBe(true);
 			expect(bridge!.getAllModelRoutes().size).toBe(0);
 			expect(bridge!.getModelRoute("saved")?.accounts).toEqual([]);

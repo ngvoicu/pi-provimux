@@ -257,19 +257,20 @@ describe("1. Gateway Protocol 3 discovery & live ingress boundary", () => {
 				return Response.json({ models: [{ slug: "m1", display_name: "m1" }] });
 			}
 			if (auth === "Bearer sk-key-a") {
-				return Response.json(
-					provimuxList([
+				return Response.json({
+					...provimuxList([
 						{
 							id: "m1",
 							owned_by: "openai",
 							accounts: [{ provider: "codex", kind: "oauth", account: acctA, answered: ["acme/acme-small"] }],
 						},
 					]),
-				);
+					keeper_pin: ["messages", "responses"],
+				});
 			}
 			if (auth === "Bearer sk-key-b") {
-				return Response.json(
-					provimuxList([
+				return Response.json({
+					...provimuxList([
 						{
 							id: "m1",
 							owned_by: "openai",
@@ -278,7 +279,8 @@ describe("1. Gateway Protocol 3 discovery & live ingress boundary", () => {
 							],
 						},
 					]),
-				);
+					keeper_pin: ["messages", "responses"],
+				});
 			}
 			return new Response("Unauthorized", { status: 401 });
 		});
@@ -304,7 +306,7 @@ describe("1. Gateway Protocol 3 discovery & live ingress boundary", () => {
 		const after = startRecord(dir1)!;
 		expect(after.connection?.apiKey).toBe("sk-key-b");
 		expect(after.protocol).toEqual({ supported: true, version: 3 });
-		expect(after.sources?.keeperPinFormats).toEqual(["messages"]);
+		expect(after.sources?.keeperPinFormats).toEqual(["messages", "responses"]);
 		expect(after.sources?.accounts.get("m1")?.[0]?.forecast?.account).toBe(acctB);
 		expect(after.sources?.accounts.get("m1")?.[0]?.forecast?.answered).toEqual(["acme-plan/acme-large"]);
 		// New provider shard (`acme-plan`) was loaded into the catalog on rebind!
@@ -325,15 +327,17 @@ describe("1. Gateway Protocol 3 discovery & live ingress boundary", () => {
 			const auth = new Headers(init?.headers as ConstructorParameters<typeof Headers>[0]).get("authorization");
 			if (url.includes("client_version")) return Response.json({ models: [{ slug: "m1", display_name: "m1" }] });
 			if (auth === "Bearer sk-key-a") {
-				return Response.json(
-					provimuxList([
+				// The startup key's gateway pins both formats: none of it may outlive the rebinding.
+				return Response.json({
+					...provimuxList([
 						{
 							id: "m1",
 							owned_by: "openai",
 							accounts: [{ provider: "codex", kind: "oauth", account: acctA, answered: ["acme/acme-small"] }],
 						},
 					]),
-				);
+					keeper_pin: ["messages", "responses"],
+				});
 			}
 			if (auth === "Bearer sk-key-b" && hasProtocol3Header(init?.headers)) {
 				return new Response("Not Acceptable", { status: 406 });

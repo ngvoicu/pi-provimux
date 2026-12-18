@@ -30,15 +30,18 @@ earlier version is read again from the gateway at the next online start (new `fo
 `keeperResponsesUrl` (`<root>/v1/provimux/keeper/responses`), and `registerKeeperFetch` accepts `"guarded_responses"`.
 Such a summary is tracked like an unpinned one: it carries `X-Provimux-Protocol: 3`, and its receipt goes to Keeper
 alone as a `keeper_paid` outcome. Unlike an unpinned one, it is sent once, whatever retries the caller asked for, so a
-`412` refusal or a failure reaches Keeper as the gateway sent it. `keeperPinSupported` still means the Messages pin. A
-gateway that lists no `keeper_pin` pins Messages only, as before; a value other than an array of strings pins
-nothing. Ordinary `/v1/responses` turns send the same bytes as before.
+`412` refusal or a failure reaches Keeper as the gateway sent it. Ordinary `/v1/responses` turns send the same bytes
+as before.
 
-**The bridge says how long the gateway keeps its record of a conversation.** Where a protocol-3 gateway lists
-`keeper_record: "lifetime"` on its model list, `getCapabilities()` gains `keeperRecord: "lifetime"`: the gateway keeps
-its record of a conversation for the cache lifetime the conversation's requests state, where that is longer than its
-affinity TTL. The field is absent from an older gateway, for any other value, without protocol 3, while rebinding, once
-disposed, and on a start from the saved model list until the server's list is read. Nothing else changes.
+**`keeperPinFormats` alone says what the gateway pins.** `getCapabilities()` no longer has `keeperPinSupported`, and
+`keeperPinFormats` is `[]` without protocol 3, while rebinding and once disposed. A model list without `keeper_pin`,
+like any value other than an array of strings, now pins nothing, where it used to pin Claude Messages. No Provimux
+release up to 8.1.25-pmx.3 lists `keeper_pin`, so through those gateways nothing is pinned, Claude Messages included,
+until the gateway is updated. A pi-cache-keeper that reads `keeperPinSupported` pins nothing beside this version:
+update it with this one.
+
+**A left-over v2 readings copy stays.** `<agentDir>/tmp/providers-dev-readings-v2.json`, written by versions before
+105.1.7, is no longer removed at the first read. Nothing reads it; it can be deleted by hand.
 
 ## 105.1.7
 

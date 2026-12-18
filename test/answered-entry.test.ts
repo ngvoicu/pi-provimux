@@ -72,7 +72,8 @@ describe("Protocol-3 model discovery", () => {
 		const sources = await fetchGatewaySources("http://gw/v1/models", "k");
 		expect(seen).toEqual([{ url: "http://gw/v1/models", p3: true }]);
 		expect(sources.protocol).toEqual({ supported: true, version: 3 });
-		expect(sources.keeperPinFormats).toEqual(["messages"]);
+		// A list without keeper_pin pins nothing.
+		expect(sources.keeperPinFormats).toEqual([]);
 		const accounts = sources.accounts.get("claude-fable-5-2")!;
 		expect(accounts).toEqual([
 			{

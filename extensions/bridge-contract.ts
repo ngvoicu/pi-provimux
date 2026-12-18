@@ -50,16 +50,11 @@ export interface GatewayEndpointsView {
 export interface GatewayCapabilities {
 	readonly protocol: GatewayProtocolStatus;
 	readonly rebindPending: boolean;
-	/** The gateway pins Claude Messages: `keeperPinFormats` includes `"messages"`. */
-	readonly keeperPinSupported: boolean;
-	/** Every format the gateway pins; empty while rebinding, without protocol 3, or when the gateway pins none. */
-	readonly keeperPinFormats: readonly KeeperPinFormat[];
 	/**
-	 * `"lifetime"`: the gateway keeps its record of a conversation for the cache lifetime the conversation's requests
-	 * state, where that is longer than its affinity TTL (its model list's `keeper_record`). Absent while rebinding,
-	 * without protocol 3, once disposed, or from a gateway that does not say so.
+	 * Every format the gateway pins (its model list's `keeper_pin`); empty when it pins none, without protocol 3, while
+	 * rebinding, and once disposed.
 	 */
-	readonly keeperRecord?: "lifetime";
+	readonly keeperPinFormats: readonly KeeperPinFormat[];
 	readonly keeperOutcomesSupported: boolean;
 	readonly sessionRouteSupported: boolean;
 	/** The guarded endpoint of each format, known whenever the gateway address is; whether it pins is `keeperPinFormats`. */

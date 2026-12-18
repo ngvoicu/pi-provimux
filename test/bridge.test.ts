@@ -728,8 +728,8 @@ describe("rebindPending gating, unattributed_ordinary invalidation, and Keeper f
 			}
 			if (url.includes("/v1/models") && hasProtocol3Header(init?.headers)) {
 				const isB = auth === "Bearer keyB";
-				return Response.json(
-					provimuxList([
+				return Response.json({
+					...provimuxList([
 						{
 							id: "claude-model",
 							owned_by: "anthropic",
@@ -743,7 +743,8 @@ describe("rebindPending gating, unattributed_ordinary invalidation, and Keeper f
 							],
 						},
 					]),
-				);
+					keeper_pin: ["messages", "responses"],
+				});
 			}
 			return new Response("not found", { status: 404 });
 		});
@@ -752,7 +753,7 @@ describe("rebindPending gating, unattributed_ordinary invalidation, and Keeper f
 			phase: string;
 			rebindPending: boolean;
 			reason?: string;
-			pin: boolean;
+			pin: readonly string[];
 			auth: unknown;
 			route: unknown;
 			allSize: number;
@@ -763,7 +764,7 @@ describe("rebindPending gating, unattributed_ordinary invalidation, and Keeper f
 				phase,
 				rebindPending: caps.rebindPending,
 				reason: caps.protocol.supported ? undefined : caps.protocol.reason,
-				pin: caps.keeperPinSupported,
+				pin: caps.keeperPinFormats,
 				auth: caps.getAuthHeaders(),
 				route: b.getModelRoute("claude-model")?.accounts[0]?.forecast?.answered,
 				allSize: b.getAllModelRoutes().size,
@@ -805,7 +806,7 @@ describe("rebindPending gating, unattributed_ordinary invalidation, and Keeper f
 		for (const snap of early) {
 			expect(snap.rebindPending).toBe(true);
 			expect(snap.reason).toBe("rebind_pending");
-			expect(snap.pin).toBe(false);
+			expect(snap.pin).toEqual([]);
 			expect(snap.auth).toBeNull();
 			expect(snap.route).toBeUndefined();
 			expect(snap.allSize).toBe(0);
@@ -813,7 +814,7 @@ describe("rebindPending gating, unattributed_ordinary invalidation, and Keeper f
 
 		const final = snapshots.at(-1)!;
 		expect(final.rebindPending).toBe(false);
-		expect(final.pin).toBe(true);
+		expect(final.pin).toEqual(["messages", "responses"]);
 		expect(final.auth).toEqual({ Authorization: "Bearer keyB" });
 		expect(final.route).toEqual([refB]);
 		expect(final.allSize).toBe(1);

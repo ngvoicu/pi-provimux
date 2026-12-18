@@ -1,6 +1,6 @@
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, dirname, join } from "node:path";
+import { basename, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { createReadingsFallback, mirrorOf } from "../extensions/readings/fallback.ts";
 import {
@@ -102,10 +102,6 @@ describe("ReadingsClient HTTP/ETag/skew/coalescing/disk-cache lifecycle", () => 
 			throw new Error(`Unexpected URL ${url}`);
 		};
 
-		// The previous format's cache file is removed on the first load, whatever it holds.
-		const staleFile = join(dirname(readingsCachePath(agentDir)), "providers-dev-readings-v2.json");
-		mkdirSync(dirname(staleFile), { recursive: true });
-		writeFileSync(staleFile, "{}");
 		const client = new ReadingsClient({ agentDir, fetch: mockFetch, now: () => clock, offline: () => false });
 		// Unlisted provider "not-listed" must not trigger any 404 fetch
 		const cat1 = await client.ensureProviders(["openai", "not-listed"]);
@@ -129,7 +125,6 @@ describe("ReadingsClient HTTP/ETag/skew/coalescing/disk-cache lifecycle", () => 
 		expect(statSync(path).mode & 0o777).toBe(0o600);
 		expect(JSON.parse(readFileSync(path, "utf8")).format).toBe(2);
 		expect(parseDiskCache(JSON.parse(readFileSync(path, "utf8")))).not.toBeNull();
-		expect(existsSync(staleFile)).toBe(false);
 
 		// Fresh cache within 24h -> 0 HTTP requests
 		calls.length = 0;

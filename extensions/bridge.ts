@@ -117,7 +117,6 @@ function buildSentFacts(catalog: ReadingsCatalog, attempt: ConfirmedAttempt): Re
 const DISPOSED_CAPABILITIES: GatewayCapabilities = Object.freeze({
 	protocol: { supported: false, reason: "not_configured" } as const,
 	rebindPending: false,
-	keeperPinSupported: false,
 	keeperPinFormats: NO_KEEPER_PIN_FORMATS,
 	keeperOutcomesSupported: false,
 	sessionRouteSupported: false,
@@ -373,7 +372,6 @@ export class ProvimuxBridgeHost {
 			return Object.freeze({
 				protocol: { supported: false, reason: "rebind_pending" } as const,
 				rebindPending: true,
-				keeperPinSupported: false,
 				keeperPinFormats: NO_KEEPER_PIN_FORMATS,
 				keeperOutcomesSupported: false,
 				sessionRouteSupported: false,
@@ -383,14 +381,10 @@ export class ProvimuxBridgeHost {
 			});
 		}
 		const protocol = this.options.gateway.protocol();
-		const keeperPinFormats = protocol.supported ? this.options.gateway.keeperPinFormats() : NO_KEEPER_PIN_FORMATS;
-		const keeperRecord = protocol.supported ? this.options.gateway.keeperRecord() : undefined;
 		return Object.freeze({
 			protocol,
 			rebindPending: false,
-			keeperPinSupported: keeperPinFormats.includes("messages"),
-			keeperPinFormats,
-			...(keeperRecord ? { keeperRecord } : {}),
+			keeperPinFormats: protocol.supported ? this.options.gateway.keeperPinFormats() : NO_KEEPER_PIN_FORMATS,
 			keeperOutcomesSupported: true,
 			sessionRouteSupported: protocol.supported,
 			...keeperUrls,

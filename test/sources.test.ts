@@ -248,7 +248,8 @@ describe("fetchModelSources / fetchGatewaySources", () => {
 		expect(fetchMock.mock.calls.map((call) => String(call[0]))).toEqual(["http://cpa/v1/models"]);
 		expect(hasProtocol3Header(fetchMock.mock.calls[0]?.[1]?.headers)).toBe(true);
 		expect(sources.protocol).toEqual({ supported: true, version: 3 });
-		expect(sources.keeperPinFormats).toEqual(["messages"]);
+		// A list without keeper_pin pins nothing.
+		expect(sources.keeperPinFormats).toEqual([]);
 		expect(sources.owners.get("model-a")).toBe("anthropic");
 		expect(sources.owners.get("model-b")).toBe("openai");
 		expect(sources.accounts.get("model-a")).toEqual([

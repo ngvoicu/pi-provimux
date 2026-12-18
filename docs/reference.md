@@ -76,19 +76,15 @@ Startup, `/login`, and `/provimux-refresh` run two parallel model-list fetches:
 
 | Gateway response | Protocol status | Behavior |
 |---|---|---|
-| HTTP `200`, `object: "list"`, `gateway_protocol: 3`, valid `data[]` | `{ supported: true, version: 3 }` | Parses `accounts[]` (`provider`, `kind`, `priority`, `host`, `forecast`), preserving `forecast: null` rows so undisclosed routes remain ambiguous, and the top-level `keeper_pin` and `keeper_record` (below). Enables protocol-3 inference header and receipt stripping. |
-| HTTP `406 Not Acceptable` | `{ supported: false, reason: "http_406" }` | Home mode or unsupported revision. Issues one unnegotiated `GET {root}/v1/models` for `owned_by` only, warns once, disables protocol-3 header, sets `keeperPinSupported: false`. |
-| HTTP `200` without `gateway_protocol: 3` | `{ supported: false, reason: "not_protocol_3" }` | Plain CLIProxyAPI or Provimux `< 8.1.15-pmx.2`. Reads `owned_by` only, discards any `accounts`, disables protocol-3 header, sets `keeperPinSupported: false`. |
-| Network error / non-200 | `{ supported: false, reason: "unreachable" }` | Fails closed (`keeperPinSupported: false`); HTTP `401` surfaces via the Codex list request. |
+| HTTP `200`, `object: "list"`, `gateway_protocol: 3`, valid `data[]` | `{ supported: true, version: 3 }` | Parses `accounts[]` (`provider`, `kind`, `priority`, `host`, `forecast`), preserving `forecast: null` rows so undisclosed routes remain ambiguous, and the top-level `keeper_pin` (below). Enables protocol-3 inference header and receipt stripping. |
+| HTTP `406 Not Acceptable` | `{ supported: false, reason: "http_406" }` | Home mode or unsupported revision. Issues one unnegotiated `GET {root}/v1/models` for `owned_by` only, warns once, disables protocol-3 header, pins nothing (`keeperPinFormats: []`). |
+| HTTP `200` without `gateway_protocol: 3` | `{ supported: false, reason: "not_protocol_3" }` | Plain CLIProxyAPI or Provimux `< 8.1.15-pmx.2`. Reads `owned_by` only, discards any `accounts`, disables protocol-3 header, pins nothing (`keeperPinFormats: []`). |
+| Network error / non-200 | `{ supported: false, reason: "unreachable" }` | Fails closed (`keeperPinFormats: []`); HTTP `401` surfaces via the Codex list request. |
 
 The top-level `keeper_pin` of a protocol-3 list names the formats the gateway pins for Keeper: `"messages"`
-(`/v1/provimux/keeper/messages`) and `"responses"` (`/v1/provimux/keeper/responses`). A list without it comes from a
-gateway that pins Claude Messages only (`["messages"]`); `[]` pins nothing, and so does any value that is not an array
-of strings. Names this version does not know are ignored. Every other row of the table pins nothing.
-
-The top-level `keeper_record: "lifetime"` of a protocol-3 list says the gateway keeps its record of a conversation for
-the cache lifetime the conversation's requests state, where that is longer than its affinity TTL. Any other value, a
-list without it (a gateway that predates it), and every other row of the table say nothing.
+(`/v1/provimux/keeper/messages`) and `"responses"` (`/v1/provimux/keeper/responses`). A list without it pins nothing,
+and so do `[]` and any value that is not an array of strings. Names this version does not know are ignored. Every other
+row of the table pins nothing.
 
 Live gateway ingress enforces the installation account marker format `/^[as]\.[a-z2-7]{20}$/` on both
 `AccountForecast.account` and `AnsweredAttempt.account`.
@@ -99,7 +95,7 @@ Pi applies CLI `--api-key` after extension factories load and before `session_st
 process, `settleSessionStartKey` checks `ctx.modelRegistry.getProviderAuthStatus("provimux")`:
 
 - While pending (before `session_start` settles), `provimux:bridge:v4` exposes `rebindPending: true` (`protocol.reason:
-  "rebind_pending"`, `keeperPinSupported: false`, `getAuthHeaders() => null`) so the startup key's `answered[]` history
+  "rebind_pending"`, `keeperPinFormats: []`, `getAuthHeaders() => null`) so the startup key's `answered[]` history
   never leaks to another caller key.
 - If a different runtime key is supplied, `connection.apiKey` switches to it for chat adapters, `oauth.getApiKey()`,
   `openai-decisions` classifiers, and the bridge. Initial forecasts are cleared synchronously, and one bounded
@@ -205,14 +201,11 @@ includes canonicalized `agentDir` and optional `instanceScope`; `pi-provimux` re
   - `getReadingsCatalog()` / `ensureReadingsProviders(providers, { force, signal, shouldCommit })` — shared-first, in-flight coalesced shard
     loading per `(canonicalAgentDir, generation)` covering both gateway and direct Pi providers (at most 1 `/meta` and 1
     `/readings/{provider}` per generation across paired extensions).
-  - `getCapabilities()` — `{ protocol, rebindPending, keeperPinSupported, keeperPinFormats, keeperRecord?,
-    keeperOutcomesSupported, sessionRouteSupported, keeperMessagesUrl, keeperResponsesUrl, endpoints,
-    getAuthHeaders() }`. `keeperPinFormats` lists the formats the gateway pins (`"messages"`, `"responses"`; empty while
-    `rebindPending` or without protocol 3); `keeperPinSupported` stays the Messages pin alone (`keeperPinFormats`
-    includes `"messages"`). `keeperRecord` is `"lifetime"` where the protocol-3 list says `keeper_record: "lifetime"`,
-    and absent otherwise: while `rebindPending`, without protocol 3, once disposed, and on a start from the saved model
-    list until the live list is read. The keeper URLs are the guarded endpoints on the connected gateway, given whether
-    or not it pins that format.
+  - `getCapabilities()` — `{ protocol, rebindPending, keeperPinFormats, keeperOutcomesSupported, sessionRouteSupported,
+    keeperMessagesUrl, keeperResponsesUrl, endpoints, getAuthHeaders() }`. `keeperPinFormats` alone says what the
+    gateway pins (`"messages"`, `"responses"`): empty when it pins none, without protocol 3, while `rebindPending`, and
+    once disposed. The keeper URLs are the guarded endpoints on the connected gateway, given whether or not it pins that
+    format.
   - `getModelRoute(modelId)` / `getAllModelRoutes()` — frozen `ModelRouteView` snapshots (`undefined` / empty while
     `rebindPending` or when protocol 3 is not active).
   - `registerKeeperFetch(fetchFn, mode, onOutcome?)` — instance-scoped `WeakMap` marking Keeper's inner fetch:
