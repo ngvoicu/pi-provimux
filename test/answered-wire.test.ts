@@ -207,8 +207,14 @@ async function setupBridge(protocol3: boolean) {
 						["gpt-6.1-sol", "openai"],
 					]),
 					accounts: new Map([
-						["claude-opus-5-5", [{ provider: "claude", kind: "oauth", priority: 0, host: null, forecast: null }]],
-						["gpt-6.1-sol", [{ provider: "codex", kind: "oauth", priority: 0, host: null, forecast: null }]],
+						[
+							"claude-opus-5-5",
+							[{ provider: "claude", kind: "oauth", priority: 0, host: null, forecast: null, keeperPin: [] }],
+						],
+						[
+							"gpt-6.1-sol",
+							[{ provider: "codex", kind: "oauth", priority: 0, host: null, forecast: null, keeperPin: [] }],
+						],
 					]),
 					read: true,
 					keeperPinFormats: ["messages"],
@@ -225,6 +231,7 @@ async function setupBridge(protocol3: boolean) {
 		isSessionStartSettled: () => true,
 		getConnection: () => ({ baseUrlInput: baseUrl, apiKey: "k" }),
 		getModelById: () => undefined,
+		codexKeeperFetchSupported: () => true,
 	});
 	host.bridge.onConfirmedTurnOutcome((event) => said.push({ event, answerEnded }));
 	return { said, gateway, onOutcome: (ev: TurnOutcomeEvent) => host.onTurnOutcome(ev) };

@@ -32,7 +32,7 @@ import {
 } from "./bridge-contract.ts";
 import { PROVIMUX_CODEX_API } from "./codex-stream.ts";
 import { keeperUrlFor, PROVIDER_ID, resolveEndpoints } from "./config.ts";
-import { type GatewayAccount, type GatewayState, NO_KEEPER_PIN_FORMATS } from "./gateway.ts";
+import { type GatewayState, type ListedAccount, NO_KEEPER_PIN_FORMATS } from "./gateway.ts";
 import type { PiProviderModel } from "./model-map.ts";
 import { resolveBillingRegion } from "./model-prices.ts";
 import {
@@ -60,6 +60,8 @@ export interface BridgeHostOptions {
 	readonly isSessionStartSettled: () => boolean;
 	readonly getConnection: () => StartConnection | undefined;
 	readonly getModelById: (modelId: string) => PiProviderModel | undefined;
+	/** The Codex stream has loaded and sends a `guarded_responses` fetch over HTTP SSE with a plain JSON body. */
+	readonly codexKeeperFetchSupported: () => boolean;
 	readonly onCatalogUpdated?: (catalog: ReadingsCatalog) => void;
 }
 
@@ -68,14 +70,19 @@ type OutcomeBase<Operation extends InternalOperationKind> = Omit<ConfirmedTurnBa
 	readonly operation: Operation;
 };
 
-const freezeAccount = (account: GatewayAccount): GatewayAccountView =>
+const freezeAccount = (account: ListedAccount): GatewayAccountView =>
 	Object.freeze({
 		provider: account.provider,
 		kind: account.kind,
 		priority: account.priority,
 		host: account.host,
 		forecast: account.forecast,
+		keeperPin: account.keeperPin,
 	});
+
+/** The Codex stream sends a `guarded_responses` fetch over HTTP SSE, once, with a plain JSON body (`codex-loader.ts`). */
+const KEEPER_FETCH_SUPPORTED_APIS: readonly string[] = Object.freeze([PROVIMUX_CODEX_API]);
+const NO_KEEPER_FETCH_APIS: readonly string[] = Object.freeze([]);
 
 function endpointsForConnection(connection: StartConnection | undefined): GatewayEndpointsView | null {
 	if (!connection) return null;
@@ -122,6 +129,7 @@ const DISPOSED_CAPABILITIES: GatewayCapabilities = Object.freeze({
 	sessionRouteSupported: false,
 	keeperMessagesUrl: null,
 	keeperResponsesUrl: null,
+	keeperFetchSupportedApis: NO_KEEPER_FETCH_APIS,
 	endpoints: null,
 	getAuthHeaders: () => null,
 });
@@ -376,6 +384,7 @@ export class ProvimuxBridgeHost {
 				keeperOutcomesSupported: false,
 				sessionRouteSupported: false,
 				...keeperUrls,
+				keeperFetchSupportedApis: NO_KEEPER_FETCH_APIS,
 				endpoints,
 				getAuthHeaders: () => null,
 			});
@@ -388,6 +397,10 @@ export class ProvimuxBridgeHost {
 			keeperOutcomesSupported: true,
 			sessionRouteSupported: protocol.supported,
 			...keeperUrls,
+			keeperFetchSupportedApis:
+				protocol.supported && this.options.codexKeeperFetchSupported()
+					? KEEPER_FETCH_SUPPORTED_APIS
+					: NO_KEEPER_FETCH_APIS,
 			endpoints,
 			getAuthHeaders: () => {
 				if (this.disposed || this.isRebindPending()) return null;

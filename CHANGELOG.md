@@ -43,6 +43,17 @@ update it with this one.
 **A left-over v2 readings copy stays.** `<agentDir>/tmp/providers-dev-readings-v2.json`, written by versions before
 105.1.7, is no longer removed at the first read. Nothing reads it; it can be deleted by hand.
 
+**A pinned Keeper send works on the Codex format too.** A `"guarded_responses"` fetch on `provimux-codex-responses`
+now always goes over HTTP SSE through Keeper's fetch, once, with its JSON body uncompressed, even where
+`PROVIMUX_TRANSPORT=websocket` is set; before, it could leave over a WebSocket, which never calls that fetch, or as a
+zstd-compressed body Keeper cannot read. It carries the same session identity as the ordinary turns around it, and the
+next ordinary turn stays on its WebSocket. Only such a fetch makes a send pinned: a caller cannot ask for it another
+way. The bridge says so: `getCapabilities()` gains `keeperFetchSupportedApis`, `["provimux-codex-responses"]` under
+protocol 3 where the installed Pi's Codex module could be made to send a pinned body uncompressed, else `[]` (also
+while rebinding and once disposed), and each account of a model route gains `keeperPin`, the formats the gateway pins
+on that account (its row's `keeper_pin`; `[]` when the row names none). Every other Codex send is unchanged: a
+WebSocket where one is chosen, a zstd-compressed body over SSE.
+
 ## 105.1.7
 
 **`providers.dev` API v3 only.** Readings come from `https://providers.dev/api/v3` (`/meta` and

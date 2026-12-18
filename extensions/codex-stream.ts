@@ -19,6 +19,7 @@ import {
 	defaultCodexCacheDir,
 	EXTRACT_ACCOUNT_ID_PATCH,
 	ensurePatchedModuleCache,
+	keeperSendsUncompressed,
 	patchWebSocketTransport,
 	resolveOriginalCodexModulePath,
 	SERVICE_TIER_PRICING_PATCH,
@@ -77,6 +78,8 @@ export type ProvimuxCodexStreams = {
 	closeOpenAICodexWebSocketSessions: CloseCodexWebSocketSessions;
 	closeScopedCodexWebSocketSessions: CloseScopedCodexWebSocketSessions;
 	getWebSocketDebugStats: (sessionId: string) => Record<string, unknown> | undefined;
+	/** A pinned Keeper send leaves over HTTP SSE with its JSON body uncompressed (`keeperSendsUncompressed`). */
+	keeperFetchSupported: boolean;
 };
 
 export interface ProvimuxCodexStreamOptions {
@@ -173,7 +176,8 @@ export function getScopedCodexWebSocketDebugStats(instanceId, sessionId) {
 }`,
 	);
 
-	// 2. Forward internal partition key and WS attempt hooks through streamSimple -> stream.
+	// 2. Forward the internal partition key, WS attempt hooks, error attribution and Keeper's SSE flag through
+	// streamSimple -> stream (Pi's buildBaseOptions keeps only the options it knows).
 	const streamSimpleCall = /return stream\(model, context, \{\s*\.\.\.base,\s*reasoningEffort,\s*\}\);/;
 	if (!streamSimpleCall.test(src)) {
 		throw new Error("openai-codex-responses source no longer has expected streamSimple -> stream call");
@@ -186,6 +190,7 @@ export function getScopedCodexWebSocketDebugStats(instanceId, sessionId) {
         ...(options?.__pmxPartitionKey !== undefined ? { __pmxPartitionKey: options.__pmxPartitionKey } : {}),
         ...(options?.__pmxWsHooks !== undefined ? { __pmxWsHooks: options.__pmxWsHooks } : {}),
         ...(options?.__pmxAttributeError !== undefined ? { __pmxAttributeError: options.__pmxAttributeError } : {}),
+        ...(options?.__pmxKeeperSse !== undefined ? { __pmxKeeperSse: options.__pmxKeeperSse } : {}),
     });`,
 	);
 
@@ -367,7 +372,8 @@ export async function loadProvimuxCodexStreams(
 	options: ProvimuxCodexStreamOptions = {},
 ): Promise<ProvimuxCodexStreams> {
 	const { path: originalPath } = resolveOriginalCodexModulePath();
-	const patched = patchCodexSource(readFileSync(originalPath, "utf8"), providerIds);
+	const source = readFileSync(originalPath, "utf8");
+	const patched = patchCodexSource(source, providerIds);
 	const cacheDir = options.cacheDir?.trim() || defaultCodexCacheDir(options.agentDir);
 	const outPath = computePatchedModuleCachePath(originalPath, patched, cacheDir);
 	ensurePatchedModuleCache(outPath, patched, originalPath);
@@ -453,5 +459,6 @@ export async function loadProvimuxCodexStreams(
 		closeOpenAICodexWebSocketSessions,
 		closeScopedCodexWebSocketSessions: mod.closeScopedCodexWebSocketSessions,
 		getWebSocketDebugStats: (sessionId: string) => mod.getScopedCodexWebSocketDebugStats(instanceId, sessionId),
+		keeperFetchSupported: keeperSendsUncompressed(source),
 	};
 }

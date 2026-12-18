@@ -82,7 +82,11 @@ export async function setupCodexTransport(options: {
 	proactiveCompaction: ProactiveCompactionController;
 	codexTransport: StreamTransportConfig;
 	onWarn: (message: string) => void;
-}): Promise<{ streamSimple: ProvimuxCodexStreamSimple; closeWebSockets?: (sessionId?: string) => void }> {
+}): Promise<{
+	streamSimple: ProvimuxCodexStreamSimple;
+	closeWebSockets?: (sessionId?: string) => void;
+	keeperFetchSupported: boolean;
+}> {
 	const { pi, instanceId, agentDir, startState, fastMode, proactiveCompaction, codexTransport, onWarn } = options;
 	let loadError: string | undefined;
 	const fallback: ProvimuxCodexStreamSimple = () => {
@@ -141,11 +145,15 @@ export async function setupCodexTransport(options: {
 		} catch (error) {
 			onWarn(`failed to register compat API provider: ${errorMessage(error)}`);
 		}
-		return { streamSimple, closeWebSockets: streams.closeOpenAICodexWebSocketSessions };
+		return {
+			streamSimple,
+			closeWebSockets: streams.closeOpenAICodexWebSocketSessions,
+			keeperFetchSupported: streams.keeperFetchSupported,
+		};
 	} catch (error) {
 		loadError = errorMessage(error);
 		onWarn(`failed to load patched codex protocol: ${loadError}`);
-		return { streamSimple: fallback };
+		return { streamSimple: fallback, keeperFetchSupported: false };
 	}
 }
 

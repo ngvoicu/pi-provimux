@@ -665,6 +665,7 @@ describe("provimux:bridge:v4 shard coalescing in both load orders", () => {
 			isSessionStartSettled: () => true,
 			getConnection: () => undefined,
 			getModelById: () => undefined,
+			codexKeeperFetchSupported: () => true,
 			onCatalogUpdated,
 		});
 
@@ -885,6 +886,7 @@ describe("rebindPending gating, unattributed_ordinary invalidation, and Keeper f
 			isSessionStartSettled: () => true,
 			getConnection: () => ({ baseUrlInput: "http://127.0.0.1:19999", apiKey: "sk" }),
 			getModelById: () => undefined,
+			codexKeeperFetchSupported: () => true,
 		});
 		host.register();
 
@@ -1065,6 +1067,7 @@ describe("rebindPending gating, unattributed_ordinary invalidation, and Keeper f
 			isSessionStartSettled: () => true,
 			getConnection: () => ({ baseUrlInput: baseUrl, apiKey: "sk-pinned" }),
 			getModelById: () => undefined,
+			codexKeeperFetchSupported: () => true,
 		});
 		const outcomes: ConfirmedTurnOutcomeEvent[] = [];
 		host.bridge.onConfirmedTurnOutcome((e) => outcomes.push(e));
@@ -1455,10 +1458,22 @@ describe("keeper_paid outcomes reach the per-fetch onOutcome", () => {
 			isSessionStartSettled: () => settled,
 			getConnection: () => ({ baseUrlInput: "http://gw.invalid", apiKey: "k" }),
 			getModelById: () => undefined,
+			codexKeeperFetchSupported: () => true,
 		});
-		expect(host.bridge.getCapabilities().keeperOutcomesSupported).toBe(false);
+		// Before session_start settles the bridge is rebinding: no pin, no fetch format, no outcomes.
+		expect(host.bridge.getCapabilities()).toMatchObject({
+			rebindPending: true,
+			keeperPinFormats: [],
+			keeperFetchSupportedApis: [],
+			keeperOutcomesSupported: false,
+		});
 		settled = true;
-		expect(host.bridge.getCapabilities().keeperOutcomesSupported).toBe(true);
+		expect(host.bridge.getCapabilities()).toMatchObject({
+			rebindPending: false,
+			keeperPinFormats: ["messages"],
+			keeperFetchSupportedApis: [PROVIMUX_CODEX_API],
+			keeperOutcomesSupported: true,
+		});
 
 		const bridgeEvents: ConfirmedTurnOutcomeEvent[] = [];
 		const dispatches: SentAttemptHandle[] = [];

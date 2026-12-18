@@ -17,6 +17,7 @@ import {
 	ReadingsClient,
 	type Ref,
 } from "../extensions/readings/index.ts";
+import { listChanges } from "../extensions/start-diff.ts";
 import {
 	catalogOf,
 	exampleDataset,
@@ -25,7 +26,7 @@ import {
 	readingOf,
 	setRequest,
 } from "./providers-dev-fixture.ts";
-import { hasProtocol3Header, marker, served } from "./provimux-fixture.ts";
+import { hasProtocol3Header, marker, served, servedRow } from "./provimux-fixture.ts";
 
 beforeEach(() => {
 	// The examples' instant: before acme/acme-large's dated change of 2027-02-01.
@@ -154,6 +155,31 @@ async function load(
 		effortGaps: loaded.effortGaps,
 	};
 }
+
+describe("an account's keeper_pin stays with the bridge", () => {
+	it("is not kept on the registered model, so a gateway that starts stating it changes no model", async () => {
+		const pinnedRows = Object.fromEntries(
+			Object.entries(ACCOUNTS).map(([id, rows]) => [
+				id,
+				// Served as the plain list serves them (same seed, so the same markers), then given a keeper_pin.
+				rows.map((row, index) => ({
+					...servedRow(row, `${id}#${index}`, id),
+					keeper_pin: index === 0 ? ["responses"] : [],
+				})),
+			]),
+		);
+		const plain = await load();
+		const pinned = await load({ accounts: pinnedRows });
+		const routes = Object.values(pinned.models).flatMap((model) => model.route ?? []);
+		expect(routes.length).toBeGreaterThan(0);
+		expect(routes.filter((row) => "keeperPin" in row)).toEqual([]);
+		expect(listChanges(Object.values(plain.models), Object.values(pinned.models))).toEqual({
+			added: [],
+			removed: [],
+			changed: [],
+		});
+	});
+});
 
 describe("every value from providers.dev, for the entry the gateway names", () => {
 	it("one entry: its price, window, output limit, levels and kinds of input; never the gateway's", async () => {

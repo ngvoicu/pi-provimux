@@ -90,6 +90,7 @@ describe("Protocol-3 model discovery", () => {
 					adds: {},
 					billing_mode: "included",
 				},
+				keeperPin: [],
 			},
 			{
 				provider: "claude",
@@ -105,6 +106,7 @@ describe("Protocol-3 model discovery", () => {
 					adds: { "cache.retention": "1h" },
 					billing_mode: null,
 				},
+				keeperPin: [],
 			},
 		]);
 		expect([...namedEntriesOf(accounts)].sort()).toEqual([LOGIN_ENTRY, OPENROUTER]);
@@ -160,6 +162,7 @@ describe("ProvimuxBridgeHost routes and post-completion outcomes", () => {
 			isSessionStartSettled: () => true,
 			getConnection: () => ({ baseUrlInput: "http://127.0.0.1:19999", apiKey: "k" }),
 			getModelById: () => undefined,
+			codexKeeperFetchSupported: () => true,
 		});
 		host.register();
 		let discovered: ProvimuxBridgeV4 | undefined;

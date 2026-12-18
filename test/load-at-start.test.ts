@@ -10,13 +10,15 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { type ConfirmedAttempt, confirmedAttemptOf } from "../extensions/attempt-tracker.ts";
 import {
 	type ConfirmedTurnOutcomeEvent,
+	type ModelRouteView,
 	PROVIMUX_BRIDGE_CHANNEL,
 	PROVIMUX_BRIDGE_VERSION,
 	type ProvimuxBridgeV4,
 } from "../extensions/bridge-contract.ts";
+import { PROVIMUX_CODEX_API } from "../extensions/codex-stream.ts";
 import { CONFIG_FILE_NAME, MODEL_FORMATS, resolveEndpoints, VALUES_SOURCE } from "../extensions/config.ts";
 import { FastModeController } from "../extensions/fast.ts";
-import { type GatewayAccount, type GatewaySources, GatewayState } from "../extensions/gateway.ts";
+import { type GatewaySources, GatewayState, type ListedAccount } from "../extensions/gateway.ts";
 import providerExtension from "../extensions/index.ts";
 import type { PiProviderModel } from "../extensions/model-map.ts";
 import { loadModelsCache, saveModelsCache } from "../extensions/models-cache.ts";
@@ -60,7 +62,7 @@ function model(id: string, extra: Partial<PiProviderModel> = {}): PiProviderMode
 	};
 }
 
-function account(entry: Ref, adds: Record<string, string> = {}): GatewayAccount {
+function account(entry: Ref, adds: Record<string, string> = {}): ListedAccount {
 	return {
 		provider: "codex",
 		kind: "oauth",
@@ -75,6 +77,7 @@ function account(entry: Ref, adds: Record<string, string> = {}): GatewayAccount 
 			adds,
 			billing_mode: null,
 		},
+		keeperPin: [],
 	};
 }
 
@@ -403,15 +406,15 @@ describe("one Pi process: the extension called again (a new session, /reload) re
 			if (published) return published;
 			await new Promise((resolve) => setTimeout(resolve, 4_500));
 			if (url.includes("client_version")) return Response.json({ models: [{ slug: "late", display_name: "late" }] });
-			return Response.json(
-				provimuxList([
-					{
-						id: "late",
-						owned_by: "openai",
-						accounts: [{ provider: "codex", kind: "oauth", expected: entry, answered: [] }],
-					},
-				]),
-			);
+			const list = provimuxList([
+				{
+					id: "late",
+					owned_by: "openai",
+					accounts: [{ provider: "codex", kind: "oauth", expected: entry, answered: [] }],
+				},
+			]);
+			Object.assign(list.data[0]!.accounts[0]!, { keeper_pin: ["responses"] });
+			return Response.json(list);
 		});
 		const start = piMock();
 		await providerExtension(start.pi);
@@ -419,7 +422,10 @@ describe("one Pi process: the extension called again (a new session, /reload) re
 		start.ask();
 		await vi.waitFor(() => expect(start.told).toEqual([{ provider: "provimux", models: {} }]));
 		await vi.waitFor(() => expect(start.told).toHaveLength(2), { timeout: 6_000 });
-		expect(Object.keys((start.told[1] as { models: Record<string, unknown> }).models)).toEqual(["late"]);
+		const told = (start.told[1] as { models: Record<string, ModelRouteView> }).models;
+		expect(Object.keys(told)).toEqual(["late"]);
+		// The live row reaches Keeper with what the gateway pins on it.
+		expect(told.late!.accounts.map((account) => account.keeperPin)).toEqual([["responses"]]);
 		// The models as registered at the start, from the saved list.
 		expect(start.registered().map((models) => models.map((m) => m.id))).toEqual([["saved"]]);
 		expect(startRecord(agentDir)?.sources?.read).toBe(true);
@@ -537,30 +543,30 @@ describe("one Pi process: the extension called again (a new session, /reload) re
 					],
 				});
 			}
-			return Response.json({
-				...provimuxList([
-					{
-						id: "saved",
-						owned_by: "anthropic",
-						accounts: [
-							{
-								provider: "claude",
-								kind: "oauth",
-								account: liveAcct,
-								expected: entry,
-								answered: [entry],
-								adds: { "cache.retention": "1h" },
-							},
-						],
-					},
-					{
-						id: "added-later",
-						owned_by: "openai",
-						accounts: [{ provider: "codex", kind: "oauth", expected: entry, answered: [] }],
-					},
-				]),
-				keeper_pin: ["messages", "responses"],
-			});
+			const list = provimuxList([
+				{
+					id: "saved",
+					owned_by: "anthropic",
+					accounts: [
+						{
+							provider: "claude",
+							kind: "oauth",
+							account: liveAcct,
+							expected: entry,
+							answered: [entry],
+							adds: { "cache.retention": "1h" },
+						},
+					],
+				},
+				{
+					id: "added-later",
+					owned_by: "openai",
+					accounts: [{ provider: "codex", kind: "oauth", expected: entry, answered: [] }],
+				},
+			]);
+			// The gateway pins both formats, and Claude Messages on the saved model's account.
+			Object.assign(list.data[0]!.accounts[0]!, { keeper_pin: ["messages"] });
+			return Response.json({ ...list, keeper_pin: ["messages", "responses"] });
 		});
 		await new ReadingsClient({ agentDir }).ensureProviders(["acme"]);
 		blockGateway = true;
@@ -607,8 +613,11 @@ describe("one Pi process: the extension called again (a new session, /reload) re
 				},
 			});
 			expect(bridge).toBeDefined();
-			expect(bridge!.getCapabilities().protocol).toEqual({ supported: false, reason: "unreachable" });
-			expect(bridge!.getCapabilities().keeperPinFormats).toEqual([]);
+			expect(bridge!.getCapabilities()).toMatchObject({
+				protocol: { supported: false, reason: "unreachable" },
+				keeperPinFormats: [],
+				keeperFetchSupportedApis: [],
+			});
 			expect(bridge!.getModelRoute("saved")).toBeUndefined();
 
 			const rawRegistered = (start.pi.registerProvider as ReturnType<typeof vi.fn>).mock.calls
@@ -679,8 +688,11 @@ describe("one Pi process: the extension called again (a new session, /reload) re
 			await vi.waitFor(() => expect(bridge!.getCapabilities().protocol).toEqual({ supported: true, version: 3 }));
 			expect(updates).toBeGreaterThanOrEqual(1);
 			expect(bridge!.getCapabilities().keeperPinFormats).toEqual(["messages", "responses"]);
+			// The Codex stream this start loaded sends a pinned body plain, so Keeper may use the Codex format.
+			expect(bridge!.getCapabilities().keeperFetchSupportedApis).toEqual([PROVIMUX_CODEX_API]);
 			expect(bridge!.getCapabilities().sessionRouteSupported).toBe(true);
 			expect(bridge!.getAllModelRoutes().size).toBe(0);
+			// The window keeps the saved routes, so no live row reaches Keeper, nor any per-account pin.
 			expect(bridge!.getModelRoute("saved")?.accounts).toEqual([]);
 			expect(bridge!.getModelRoute("added-later")).toBeUndefined();
 			expect(start.registered().map((ms) => ms.map((m) => m.id))).toEqual([["saved"]]);

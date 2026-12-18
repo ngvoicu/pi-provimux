@@ -12,6 +12,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { AttemptTracker, type SentAttemptHandle } from "../extensions/attempt-tracker.ts";
 import { ProvimuxBridgeHost } from "../extensions/bridge.ts";
 import type { ConfirmedTurnOutcomeEvent, KeeperFetchMode, KeeperTurnOutcome } from "../extensions/bridge-contract.ts";
+import { PROVIMUX_CODEX_API } from "../extensions/codex-stream.ts";
 import { KEEPER_PIN_PATHS, PROVIDER_ID } from "../extensions/config.ts";
 import {
 	fetchGatewaySources,
@@ -99,6 +100,7 @@ function bridgeHost(baseUrlInput = "http://gw.invalid") {
 		isSessionStartSettled: () => true,
 		getConnection: () => ({ baseUrlInput, apiKey: "sk-test" }),
 		getModelById: () => undefined,
+		codexKeeperFetchSupported: () => true,
 	});
 	disposers.push(() => host.dispose());
 	return { gateway, host };
@@ -154,6 +156,7 @@ describe("keeper_pin on the protocol-3 model list", () => {
 const CAPABILITY_FIELDS = [
 	"endpoints",
 	"getAuthHeaders",
+	"keeperFetchSupportedApis",
 	"keeperMessagesUrl",
 	"keeperOutcomesSupported",
 	"keeperPinFormats",
@@ -171,6 +174,7 @@ describe("the bridge tells Keeper each format and its guarded endpoint", () => {
 		expect(capabilities).toMatchObject({
 			protocol: { supported: true, version: 3 },
 			keeperPinFormats: ["messages", "responses"],
+			keeperFetchSupportedApis: [PROVIMUX_CODEX_API],
 			keeperMessagesUrl: "http://gw.invalid:8318/root/v1/provimux/keeper/messages",
 			keeperResponsesUrl: "http://gw.invalid:8318/root/v1/provimux/keeper/responses",
 		});
@@ -208,22 +212,28 @@ describe("the bridge tells Keeper each format and its guarded endpoint", () => {
 		expect(rebinding).toMatchObject({
 			rebindPending: true,
 			keeperPinFormats: [],
+			keeperFetchSupportedApis: [],
 			keeperResponsesUrl: "http://gw.invalid/v1/provimux/keeper/responses",
 		});
 		expect(Object.keys(rebinding).sort()).toEqual(CAPABILITY_FIELDS);
 		gateway.set(await sourcesFor({ object: "list", data: [], keeper_pin: ["messages", "responses"] }));
 		const withoutProtocol3 = host.bridge.getCapabilities();
-		expect(withoutProtocol3).toMatchObject({ rebindPending: false, keeperPinFormats: [] });
+		expect(withoutProtocol3).toMatchObject({
+			rebindPending: false,
+			keeperPinFormats: [],
+			keeperFetchSupportedApis: [],
+		});
 		expect(Object.keys(withoutProtocol3).sort()).toEqual(CAPABILITY_FIELDS);
 		// The bridge holds the formats to protocol 3 itself, whatever sources it is handed.
 		const listed = await sourcesFor(protocol3List(["messages", "responses"]));
 		const unnegotiated: GatewaySources = { ...listed, protocol: { supported: false, reason: "not_protocol_3" } };
 		gateway.set(unnegotiated);
-		expect(host.bridge.getCapabilities().keeperPinFormats).toEqual([]);
+		expect(host.bridge.getCapabilities()).toMatchObject({ keeperPinFormats: [], keeperFetchSupportedApis: [] });
 		host.dispose();
 		const disposed = host.bridge.getCapabilities();
 		expect(disposed).toMatchObject({
 			keeperPinFormats: [],
+			keeperFetchSupportedApis: [],
 			keeperMessagesUrl: null,
 			keeperResponsesUrl: null,
 		});

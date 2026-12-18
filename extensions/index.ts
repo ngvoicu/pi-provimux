@@ -81,6 +81,7 @@ export function createProvimuxExtension(options?: ProvimuxExtensionOptions): Ext
 		}
 
 		const gateway = new GatewayState();
+		let codexKeeperFetchSupported = false;
 		const currentCatalog = () => startState.record?.catalog ?? startState.readingsClient.getCatalog();
 		const lifetimes = new CacheLifetimes({
 			rows: (id) => gateway.sources().accounts.get(id),
@@ -97,6 +98,7 @@ export function createProvimuxExtension(options?: ProvimuxExtensionOptions): Ext
 			isSessionStartSettled: () => startState.requestKeySettled,
 			getConnection: () => startState.record?.connection,
 			getModelById: (id) => startState.record?.modelsById.get(id),
+			codexKeeperFetchSupported: () => codexKeeperFetchSupported,
 			onCatalogUpdated: (catalog) => {
 				if (startState.record) startState.record.catalog = catalog;
 			},
@@ -133,7 +135,7 @@ export function createProvimuxExtension(options?: ProvimuxExtensionOptions): Ext
 			getKeeperFetchOutcome: (fn) => bridgeHost.getKeeperFetchOutcome(fn),
 			onOutcome: (event) => bridgeHost.onTurnOutcome(event),
 		});
-		const { streamSimple, closeWebSockets } = await oauth.setupCodexTransport({
+		const { streamSimple, closeWebSockets, keeperFetchSupported } = await oauth.setupCodexTransport({
 			pi,
 			instanceId,
 			agentDir,
@@ -143,6 +145,9 @@ export function createProvimuxExtension(options?: ProvimuxExtensionOptions): Ext
 			codexTransport,
 			onWarn: start.logWarn,
 		});
+		// No startup update needed: the capability also needs protocol 3, which the gateway gains only below, and that
+		// change is announced on its own.
+		codexKeeperFetchSupported = keeperFetchSupported;
 
 		let listsCredentials = false;
 		let activeContext: ExtensionContext | undefined;

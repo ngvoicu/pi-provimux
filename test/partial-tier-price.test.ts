@@ -18,7 +18,7 @@ import {
 import { saveConfigFile } from "../extensions/config.ts";
 import { FastModeController, type FastPreference } from "../extensions/fast.ts";
 import { FastFooterController } from "../extensions/fast-footer.ts";
-import type { GatewayAccount } from "../extensions/gateway.ts";
+import type { ListedAccount } from "../extensions/gateway.ts";
 import { loadMappedModels, type MappedModels, type PiProviderModel } from "../extensions/model-map.ts";
 import { pricesAt } from "../extensions/model-prices.ts";
 import { repriceAt, resolveSavedModels, saveModelsCache } from "../extensions/models-cache.ts";
@@ -80,7 +80,7 @@ function zeroThenMissingCatalog(): ReadingsCatalog {
 	return catalogOf(data);
 }
 
-const account: GatewayAccount = {
+const account: ListedAccount = {
 	provider: "acme",
 	kind: "apikey",
 	priority: 0,
@@ -94,6 +94,7 @@ const account: GatewayAccount = {
 		adds: {},
 		billing_mode: null,
 	},
+	keeperPin: [],
 };
 
 /** The gateway lists `acme-tiers` (and a model with one tier) and Pi maps it, at `at`, as a fresh list read does. */

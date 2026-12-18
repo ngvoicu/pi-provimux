@@ -426,6 +426,7 @@ describe("scoped billing region resolution", () => {
 				isSessionStartSettled: () => true,
 				getConnection: () => undefined,
 				getModelById: () => undefined,
+				codexKeeperFetchSupported: () => true,
 			});
 			const events: ConfirmedTurnOutcomeEvent[] = [];
 			host.bridge.onConfirmedTurnOutcome((event) => events.push(event));

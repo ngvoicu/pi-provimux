@@ -173,6 +173,29 @@ export function ensurePatchedModuleCache(outputPath: string, source: string, ori
 	writePatchedContentAtomic(outputPath, content);
 }
 
+/**
+ * Pi's SSE path compresses the request body on this line; the transport patch skips it for a pinned Keeper send. Not
+ * required: where it is gone, `keeperSendsUncompressed` tells the bridge whether the body still leaves plain.
+ */
+const SSE_COMPRESSION = "const compressedBody = compressRequestBodyZstd(bodyJson);";
+
+/**
+ * Whether `patchWebSocketTransport` makes a pinned Keeper send leave this `openai-codex-responses` source with its JSON
+ * body uncompressed: the compression line it rewrites is there exactly once, or the source compresses nothing at all.
+ * A Pi that compresses some other way reads as false, so the bridge does not offer the Codex format to Keeper's fetch.
+ */
+export function keeperSendsUncompressed(source: string): boolean {
+	const compressionLines = source.split(SSE_COMPRESSION).length - 1;
+	if (compressionLines > 0) return compressionLines === 1;
+	return !/zstd|content-encoding/i.test(source);
+}
+
+/**
+ * The transport patch: `PROVIMUX_TRANSPORT` overrides the caller's transport, WebSocket retries follow `maxRetries`, the
+ * idle socket lifetime follows `PROVIMUX_WS_IDLE_TTL_MS`. A send flagged `__pmxKeeperSse` (a pinned Keeper send) always
+ * goes over HTTP SSE with its JSON body uncompressed, whatever the environment says: Keeper's fetch reads and checks
+ * that body, and a WebSocket send would never reach the fetch at all.
+ */
 export function patchWebSocketTransport(source: string): string {
 	const sessionIdExpression = String.raw`(?:options\?\.sessionId|cacheSessionId)`;
 	const retryVariables = /let retriedWebSocketConnectionLimit\s*=\s*false;/;
@@ -199,7 +222,11 @@ export function patchWebSocketTransport(source: string): string {
 	return source
 		.replace(
 			transportDefinition,
-			'const transport = (process.env.PROVIMUX_TRANSPORT || options?.transport || "auto");\n            options = options ? { ...options, transport } : { transport };',
+			'const transport = (options?.__pmxKeeperSse === true ? "sse" : (process.env.PROVIMUX_TRANSPORT || options?.transport || "auto"));\n            options = options ? { ...options, transport } : { transport };',
+		)
+		.replace(
+			SSE_COMPRESSION,
+			"const compressedBody = options?.__pmxKeeperSse === true ? null : compressRequestBodyZstd(bodyJson);",
 		)
 		.replace(
 			retryVariables,

@@ -19,7 +19,7 @@ import {
 	type SentAttemptHandle,
 } from "../extensions/attempt-tracker.ts";
 import { ANTHROPIC_MESSAGES_API, OPENAI_RESPONSES_API, PROVIDER_ID } from "../extensions/config.ts";
-import { type GatewayAccount, parseGatewayAccounts } from "../extensions/gateway.ts";
+import { type GatewayAccount, type ListedAccount, parseGatewayAccounts } from "../extensions/gateway.ts";
 import {
 	answeringAccounts,
 	CLIENT_PATH,
@@ -78,7 +78,7 @@ function row(spec: {
 	adds?: Record<string, string> | null;
 	provider?: string;
 	model?: string;
-}): GatewayAccount {
+}): ListedAccount {
 	const model = spec.model ?? OPUS;
 	const [account] = parseGatewayAccounts(
 		[
@@ -202,7 +202,7 @@ const codexList = (ids: string[]) =>
 	});
 
 async function load(
-	models: Array<{ id: string; owned_by: string; accounts: GatewayAccount[] }>,
+	models: Array<{ id: string; owned_by: string; accounts: ListedAccount[] }>,
 	cat: ReadingsCatalog = publishedCatalog(),
 ) {
 	codexList(models.map((one) => one.id));

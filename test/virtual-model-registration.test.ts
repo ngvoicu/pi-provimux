@@ -13,7 +13,7 @@ import {
 	OPENAI_RESPONSES_API,
 	PROVIDER_ID,
 } from "../extensions/config.ts";
-import { type GatewayAccount, parseGatewayAccounts } from "../extensions/gateway.ts";
+import { type ListedAccount, parseGatewayAccounts } from "../extensions/gateway.ts";
 import { loadMappedModels } from "../extensions/model-map.ts";
 import { repriceAt } from "../extensions/models-cache.ts";
 import type { Profile, ReadingsCatalog, Ref } from "../extensions/readings/index.ts";
@@ -69,7 +69,7 @@ function acct(spec: {
 	expected?: string | null;
 	answered?: string[];
 	adds?: Record<string, string> | null;
-}): GatewayAccount {
+}): ListedAccount {
 	const model = spec.model ?? "m";
 	return parseGatewayAccounts(
 		[
@@ -93,7 +93,7 @@ function acct(spec: {
 }
 
 async function loadModels(
-	entries: Array<{ id: string; owned_by?: string; accounts: GatewayAccount[] }>,
+	entries: Array<{ id: string; owned_by?: string; accounts: ListedAccount[] }>,
 	opts: { claudeMode?: ClaudeMessagesMode; catalog?: ReadingsCatalog; seenRefs?: string[] } = {},
 ) {
 	const cat = opts.catalog ?? liveCatalog();
@@ -164,7 +164,8 @@ describe("primary-group registration for multi-priority routes", () => {
 		});
 		expect(getSupportedThinkingLevels(model as never)).toEqual(LEVELS);
 		expect(model.route).toHaveLength(4);
-		expect(model.route).toEqual(accounts);
+		// The saved route keeps each account, not what the gateway pins on it.
+		expect(model.route).toEqual(accounts.map(({ keeperPin: _keeperPin, ...account }) => account));
 		expect(model.name).toContain("fallback");
 	});
 

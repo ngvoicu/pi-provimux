@@ -1,7 +1,7 @@
 /** Pi `model.name` from the providers.dev `reading.name` the primary accounts agree on (virtual and regular models). */
 import { readFileSync } from "node:fs";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { GatewayAccount } from "../extensions/gateway.ts";
+import type { GatewayAccount, ListedAccount } from "../extensions/gateway.ts";
 import { loadMappedModels, resolvedModelName, toPiModel } from "../extensions/model-map.ts";
 import type { Reading, ReadingsCatalog, Ref } from "../extensions/readings/index.ts";
 import { catalogOf, exampleDataset, readingOf, withEntry } from "./providers-dev-fixture.ts";
@@ -35,7 +35,7 @@ function acct(
 	model: string,
 	source: Source,
 	opts: { expected?: Ref | null; answered?: Ref[]; priority?: number; disclosed?: boolean } = {},
-): GatewayAccount {
+): ListedAccount {
 	const seed = `${model}-${source}-${opts.priority ?? 0}-${opts.expected ?? opts.answered?.join() ?? "none"}`;
 	return {
 		...SOURCES[source],
@@ -52,10 +52,11 @@ function acct(
 						adds: {},
 						billing_mode: null,
 					},
+		keeperPin: [],
 	};
 }
 
-type Listed = { slug: string; display_name?: string; supports_decisions?: true; accounts: GatewayAccount[] };
+type Listed = { slug: string; display_name?: string; supports_decisions?: true; accounts: ListedAccount[] };
 
 async function namesOf(listed: Listed[], catalog = officialCatalog()): Promise<Record<string, string>> {
 	vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {

@@ -9,6 +9,7 @@ import {
 	fetchGatewaySources as fetchModelSources,
 	type GatewayAccount,
 	GatewayState,
+	type ListedAccount,
 	parseGatewayAccounts,
 } from "../extensions/gateway.ts";
 import { CLIENT_PATH } from "../extensions/lifetimes.ts";
@@ -61,13 +62,14 @@ function makeAccount(
 	seed: string,
 	adds: Record<string, string> | null,
 	kind: "oauth" | "apikey" = "oauth",
-): GatewayAccount {
+): ListedAccount {
 	return {
 		provider: "acme",
 		kind,
 		priority: 0,
 		host: null,
 		forecast: makeForecast(seed, adds),
+		keeperPin: [],
 	};
 }
 
@@ -119,12 +121,13 @@ describe("bridge v3 ModelRouteView account forecasts", () => {
 	const accounts = parseGatewayAccounts(LIST.data[0]!.accounts, "large");
 
 	it("preserves {}, the object, and null adds alongside forecast: null undisclosed rows", () => {
-		const undisclosed: GatewayAccount = {
+		const undisclosed: ListedAccount = {
 			provider: "claude",
 			kind: "oauth",
 			priority: 5,
 			host: null,
 			forecast: null,
+			keeperPin: [],
 		};
 		const gateway = new GatewayState({
 			protocol: { supported: true, version: 3 },
@@ -143,6 +146,7 @@ describe("bridge v3 ModelRouteView account forecasts", () => {
 			isSessionStartSettled: () => true,
 			getConnection: () => ({ baseUrlInput: "http://127.0.0.1:19999", apiKey: "k" }),
 			getModelById: () => undefined,
+			codexKeeperFetchSupported: () => true,
 		});
 		const route = host.bridge.getModelRoute("large")!;
 		expect(

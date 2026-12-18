@@ -169,7 +169,7 @@ Resolution order for connection settings is **environment variables → `provimu
 | `PROVIMUX_API_KEY` | Overrides `apiKey` (applies directly to the active `baseUrl`). |
 | `PROVIMUX_FAST` | Overrides `fast` at startup (`true`/`false`/`1`/`0`/`yes`/`no`/`on`/`off`; does not accept `ultrafast`). |
 | `PROVIMUX_CLAUDE_MESSAGES` | Overrides `claudeMessages` (`auto`, or the same boolean tokens as `PROVIMUX_FAST`). |
-| `PROVIMUX_TRANSPORT` | Optional Codex adapter transport override (`auto` default, e.g. `sse` or `websocket`). |
+| `PROVIMUX_TRANSPORT` | Optional Codex adapter transport override (`auto` default, e.g. `sse` or `websocket`). A pinned Keeper send always uses `sse`. |
 | `PROVIMUX_WS_IDLE_TTL_MS` | Optional Codex idle WebSocket cache TTL in ms (`1..2147483647`, default `1800000` / 30 min). |
 | `PI_OFFLINE` | When `1`, `true`, or `yes` (also set by `pi --offline`), skips startup and background network requests. |
 | `PI_CACHE_RETENTION` | Set to `long` to request longer prompt cache TTLs (`1h` on Claude Messages; `24h`/`30m` on OpenAI Responses where supported). |

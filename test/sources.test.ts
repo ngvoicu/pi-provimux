@@ -137,11 +137,12 @@ describe("parseGatewayAccounts", () => {
 					adds: { "cache.retention": "1h" },
 					billing_mode: "included",
 				},
+				keeperPin: [],
 			},
-			{ provider: "codex", kind: "apikey", priority: 0, host: "api.openai.com", forecast: null },
+			{ provider: "codex", kind: "apikey", priority: 0, host: "api.openai.com", forecast: null, keeperPin: [] },
 			// Invalid live marker fails closed to forecast: null while preserving the candidate row!
-			{ provider: "claude", kind: "oauth", priority: 0, host: null, forecast: null },
-			{ provider: "unknown", kind: "unknown", priority: 0, host: null, forecast: null },
+			{ provider: "claude", kind: "oauth", priority: 0, host: null, forecast: null, keeperPin: [] },
+			{ provider: "unknown", kind: "unknown", priority: 0, host: null, forecast: null, keeperPin: [] },
 		]);
 		expect(parseGatewayAccounts(undefined)).toEqual([]);
 		expect(parseGatewayAccounts({})).toEqual([]);
@@ -267,6 +268,7 @@ describe("fetchModelSources / fetchGatewaySources", () => {
 					adds: {},
 					billing_mode: null,
 				},
+				keeperPin: [],
 			},
 		]);
 		expect(sources.accounts.has("model-b")).toBe(false);
@@ -346,8 +348,9 @@ describe("Provimux Protocol 3 model discovery", () => {
 					adds: { "cache.retention": "1h" },
 					billing_mode: "included",
 				},
+				keeperPin: [],
 			},
-			{ provider: "devin", kind: "oauth", priority: 1, host: null, forecast: null },
+			{ provider: "devin", kind: "oauth", priority: 1, host: null, forecast: null, keeperPin: [] },
 		]);
 	});
 

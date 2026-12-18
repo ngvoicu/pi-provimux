@@ -333,7 +333,9 @@ export async function loadMappedModels(
 			}
 			const kept: PiProviderModel = {
 				...mapped,
-				route: [...accounts],
+				// Keeper reads an account's pin live through the bridge; a saved model never holds it, so a pin that
+				// changes on the gateway changes no registered model.
+				route: accounts.map(({ keeperPin: _keeperPin, ...account }) => account),
 				...(!decisions && !switches && values.entries.length > 0 && values.service_tiers === null
 					? { serviceTiersUnknown: true as const }
 					: {}),

@@ -191,6 +191,9 @@ export function wrapStreamWithProtocol3<M extends TransportModelLike, C, O exten
 			...(headers !== undefined && { headers }),
 			// A pinned send goes out once: a refusal or failure is the answer, never a cue to send it again.
 			...(keeperMode === "guarded_responses" && { maxRetries: 0 }),
+			// On the Codex stream it goes over HTTP SSE through Keeper's fetch, its JSON body uncompressed (codex-loader.ts);
+			// every other send clears the flag, whatever the caller passed.
+			...(config.isCodex && { __pmxKeeperSse: keeperMode === "guarded_responses" }),
 			fetch: createProtocol3Fetch(callerFetch, tracker, { protocol3Enabled: protocol3, keeperMode }),
 			onPayload: async (payload: unknown, hookModel: unknown) => {
 				const replacement = await (callerOptions.onPayload as CallerHook<unknown>)?.(payload, hookModel);
