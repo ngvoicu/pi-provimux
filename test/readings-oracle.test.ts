@@ -11,6 +11,7 @@ import {
 	combineRoute,
 	compareCodePoints,
 	createReadingsCatalog,
+	decodeReading,
 	evaluateReading,
 	FACT_KEYS,
 	forecastClaudeBlock,
@@ -38,7 +39,7 @@ import {
 	splitRef,
 } from "../extensions/readings/index.ts";
 
-const EXPECTED_SHA256 = "ec44ac1e9249369a85469e61e207cf39bf7c8035a2b34157ece66ec9b022b1a7";
+const EXPECTED_SHA256 = "aa1989a86ca7386d060d45adc20e1f0d5c4f463b2a321ab5da8fa9cf7559866a";
 const FIXTURE_PATH = join(import.meta.dirname, "fixtures", "examples.json");
 
 type ExampleCase = {
@@ -89,6 +90,23 @@ function rawReading(provider: string, model: string): ReadingJSON {
 	const reading = fixture.providers.find((p) => p.provider === provider)?.readings.find((r) => r.model === model);
 	if (!reading) throw new Error(`Missing fixture reading ${provider}/${model}`);
 	return reading;
+}
+
+/**
+ * A case's expected value as the reader holds it. The site states a registration's request facts as the block it
+ * publishes; the reader keeps them decoded (`RequestFacts`), so the expected block is decoded by the reader itself.
+ */
+function asRead(vector: ExampleCase, key: string, expected: unknown): unknown {
+	if (key !== "registration" || expected === null || typeof expected !== "object" || !("request" in expected)) {
+		return expected;
+	}
+	const block = (expected as { request: unknown }).request;
+	if (block === null) return expected;
+	const api = String(vector.facts.api);
+	const { provider, model } = vector.route;
+	const base = rawReading(provider, model);
+	const request = decodeReading(provider, { ...base, request: { [api]: block as Record<string, unknown> } }).request;
+	return { ...expected, request: request?.[api] };
 }
 
 const ALL_EXPECT_KEYS = new Set([
@@ -155,21 +173,22 @@ function resolveCaseReading(vector: ExampleCase): { generatedAt: string; reading
 }
 
 describe("v3 offline oracle conformance (examples.json)", () => {
-	it("verifies raw fixture SHA-256, metadata, provider shards, cohorts, and exact 213-case / 543-field inventory", () => {
+	it("verifies raw fixture SHA-256, metadata, provider shards, cohorts, and exact 217-case / 546-field inventory", () => {
 		expect(rawSha256).toBe(EXPECTED_SHA256);
-		expect(rawBytes.byteLength).toBe(1_843_039);
+		expect(rawBytes.byteLength).toBe(1_920_851);
 		expect(rootMeta.contract_version).toBe(3);
 		expect(parsedProviders.map((p) => p.provider)).toEqual(fixture.directory.providers);
 		expect(parsedProviders).toHaveLength(40);
-		expect(byId.size).toBe(213);
-		expect(fixture.cases).toHaveLength(213);
-		expect(fixture.cases.filter((c) => c.snapshot !== undefined)).toHaveLength(5);
+		expect(byId.size).toBe(217);
+		expect(fixture.cases).toHaveLength(217);
+		expect(fixture.cases.filter((c) => c.snapshot !== undefined)).toHaveLength(6);
 		expect(fixture.cases.filter((c) => c.snapshot_case !== undefined)).toHaveLength(10);
 		expect(fixture.cases.filter((c) => c.forecast !== undefined)).toHaveLength(8);
 		expect(fixture.cases.filter((c) => c.observation !== undefined)).toHaveLength(6);
 		expect(fixture.cases.filter((c) => c.id.startsWith("included-"))).toHaveLength(53);
 		expect(fixture.cases.filter((c) => c.id.startsWith("google-ai-ultra-"))).toHaveLength(4);
-		expect(fixture.cases.filter((c) => c.id.startsWith("gemini-2027-partial-"))).toHaveLength(11);
+		expect(fixture.cases.filter((c) => c.id.startsWith("gemini-2027-partial-"))).toHaveLength(10);
+		expect(fixture.cases.filter((c) => c.id.startsWith("v3-request-"))).toHaveLength(5);
 
 		const vercelHistogram = new Map<string, number>();
 		let vercelCount = 0;
@@ -190,10 +209,10 @@ describe("v3 offline oracle conformance (examples.json)", () => {
 		expect(vercelCount).toBe(36);
 		expect(Object.fromEntries(vercelHistogram)).toEqual({ "3600": 1, "300": 28, null: 7 });
 		expect(seenExpectKeys).toEqual(ALL_EXPECT_KEYS);
-		expect(totalExpectedFields).toBe(543);
+		expect(totalExpectedFields).toBe(546);
 	});
 
-	it("evaluates ALL 213 cases and asserts ALL 543 expected fields with zero skips", () => {
+	it("evaluates ALL 217 cases and asserts ALL 546 expected fields with zero skips", () => {
 		let evaluatedCases = 0;
 		let assertedFields = 0;
 		for (const vector of fixture.cases) {
@@ -248,13 +267,13 @@ describe("v3 offline oracle conformance (examples.json)", () => {
 			};
 			for (const [key, expected] of Object.entries(vector.expect)) {
 				expect(EVAL_KEYS.has(key), `${vector.id}: unsupported eval key ${key}`).toBe(true);
-				expect(actual, `${vector.id}.${key}`).toMatchObject({ [key]: expected });
+				expect(actual, `${vector.id}.${key}`).toMatchObject({ [key]: asRead(vector, key, expected) });
 				assertedFields++;
 			}
 			evaluatedCases++;
 		}
-		expect(evaluatedCases).toBe(213);
-		expect(assertedFields).toBe(543);
+		expect(evaluatedCases).toBe(217);
+		expect(assertedFields).toBe(546);
 	});
 
 	it("preserves Astra UltraFast snapshot rebuild invariants and Claude wire-order marker capture", () => {
@@ -632,7 +651,7 @@ describe("v3 decoding of the pinned readings", () => {
 		const omittedDefault = rawRows.filter(
 			({ reading }) => reading.cache?.retention !== undefined && !Object.hasOwn(reading.cache.retention, "default"),
 		);
-		expect(omittedDefault).toHaveLength(75);
+		expect(omittedDefault).toHaveLength(74);
 		for (const { ref } of omittedDefault) {
 			const { cache } = decoded(ref);
 			expect(cache.retention.default, ref).toBe(cache.short_profile);
@@ -642,7 +661,7 @@ describe("v3 decoding of the pinned readings", () => {
 
 	it('decodes cache: { support: "no" } as no cache: 0 s short and long profiles, no regime, retention unsupported', () => {
 		const noCache = rawRows.filter(({ reading }) => reading.cache?.support === "no");
-		expect(noCache).toHaveLength(52);
+		expect(noCache).toHaveLength(54);
 		for (const { ref, reading } of noCache) {
 			expect(reading.cache, ref).toEqual({ support: "no" });
 			const { cache } = decoded(ref);
@@ -661,7 +680,7 @@ describe("v3 decoding of the pinned readings", () => {
 		const bareYes = rawRows.filter(
 			({ reading }) => reading.cache?.support === "yes" && reading.cache.profiles === undefined,
 		);
-		expect(bareYes).toHaveLength(440);
+		expect(bareYes).toHaveLength(450);
 		for (const { ref, reading } of bareYes) {
 			expect(reading.cache, ref).toEqual({ support: "yes" });
 			const { cache } = decoded(ref);

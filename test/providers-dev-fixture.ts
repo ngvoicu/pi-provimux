@@ -405,11 +405,20 @@ export function withEntry(data: ReadingsDataset, ref: string, from = "acme/acme-
 	const source = readingOf(data, from);
 	if (!source) throw new Error(`withEntry: unknown source ref ${from}`);
 	const { variants: _variants, ...rest } = structuredClone(source);
-	const copy = withPublishedRequest(provider, { ...rest, model, name: model });
+	return withReadings(data, provider, [withPublishedRequest(provider, { ...rest, model, name: model })]);
+}
+
+/** Served readings in a provider's shard, in place of any of the same model; the provider listed in the directory. */
+export function withReadings(
+	data: ReadingsDataset,
+	provider: string,
+	readings: readonly ReadingJSON[],
+): ReadingsDataset {
+	const models = new Set(readings.map((reading) => reading.model));
 	const existing = data.providers.get(provider);
 	data.providers.set(provider, {
 		provider,
-		readings: [...(existing?.readings.filter((r) => r.model !== model) ?? []), copy],
+		readings: [...(existing?.readings.filter((reading) => !models.has(reading.model)) ?? []), ...readings],
 	});
 	if (!data.meta.directory.providers.includes(provider)) {
 		data.meta = {

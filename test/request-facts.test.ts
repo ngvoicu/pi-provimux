@@ -9,6 +9,7 @@ import { join } from "node:path";
 import { zstdDecompressSync } from "node:zlib";
 import { type Api, getSupportedThinkingLevels, type Model, type SimpleStreamOptions } from "@earendil-works/pi-ai";
 import { streamSimple as anthropicStreamSimple } from "@earendil-works/pi-ai/api/anthropic-messages";
+import { streamSimple as responsesStreamSimple } from "@earendil-works/pi-ai/api/openai-responses";
 import { getBuiltinModel } from "@earendil-works/pi-ai/providers/all";
 import { type ExtensionAPI, ModelRegistry, ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -18,6 +19,12 @@ import type { MappedModels, PiProviderModel } from "../extensions/model-map.ts";
 import * as modelMap from "../extensions/model-map.ts";
 import * as oauth from "../extensions/oauth.ts";
 import {
+	decodeReading,
+	parseProviderReadingEnvelope,
+	type ReadingJSON,
+	type Snapshot,
+} from "../extensions/readings/index.ts";
+import {
 	CLAUDE_THINKING,
 	claudeMessagesBlock,
 	exampleDataset,
@@ -25,9 +32,11 @@ import {
 	type ReadingsDataset,
 	type RequestBlock,
 	readingOf,
+	requestFacts,
 	setRequest,
 	withEntry,
 	withoutRequests,
+	withReadings,
 } from "./providers-dev-fixture.ts";
 import { hasProtocol3Header, served } from "./provimux-fixture.ts";
 
@@ -307,47 +316,94 @@ describe("4. Opus 4.5 against Opus 4.6: only the thinking types tell them apart"
 	});
 });
 
-/** What Anthropic's API does with a request to a Claude model, by the fixture's facts: a 400 for what it refuses. */
-function anthropicStandIn(sent: Array<Record<string, any>>): typeof fetch {
+type Body = Record<string, any>;
+
+/** Anthropic's refusal of a request, by the Messages facts stated for the model it names. */
+const refusedBy =
+	(factsOf: (model: string) => RequestBlock | undefined) =>
+	(body: Body): boolean => {
+		const facts = factsOf(body.model);
+		const type: string | undefined = body.thinking?.type;
+		return (
+			!facts ||
+			(type !== undefined && (facts.thinking_types as Record<string, boolean> | null)?.[type] !== true) ||
+			(body.temperature !== undefined && facts.temperature !== true)
+		);
+	};
+
+/** An offline stand-in for the upstream API: it keeps each body, refuses with a 400 where told, else answers briefly. */
+function standIn(sent: Body[], refuses: (body: Body) => boolean = () => false): typeof fetch {
 	return async (_input, init) => {
 		const raw = init?.body;
 		const text =
 			typeof raw === "string" ? raw : raw instanceof Uint8Array ? zstdDecompressSync(raw).toString("utf8") : "{}";
-		const body = JSON.parse(text) as Record<string, any>;
+		const body = JSON.parse(text) as Body;
 		sent.push(body);
-		const facts = claudeMessagesBlock(body.model)!;
-		const type: string | undefined = body.thinking?.type;
-		const refused =
-			(type !== undefined && (facts.thinking_types as Record<string, boolean>)[type] !== true) ||
-			(body.temperature !== undefined && facts.temperature !== true);
-		if (refused)
+		if (refuses(body))
 			return Response.json(
 				{ type: "error", error: { type: "invalid_request_error", message: "refused" } },
-				{
-					status: 400,
-				},
+				{ status: 400 },
 			);
-		const events = [
-			{
-				type: "message_start",
-				message: {
-					id: "m1",
-					type: "message",
-					role: "assistant",
-					model: body.model,
-					content: [],
-					stop_reason: null,
-					usage: { input_tokens: 3, output_tokens: 0 },
-				},
-			},
-			{ type: "message_delta", delta: { stop_reason: "end_turn" }, usage: { output_tokens: 1 } },
-			{ type: "message_stop" },
-		];
+		const events =
+			"messages" in body
+				? [
+						{
+							type: "message_start",
+							message: {
+								id: "m1",
+								type: "message",
+								role: "assistant",
+								model: body.model,
+								content: [],
+								stop_reason: null,
+								usage: { input_tokens: 3, output_tokens: 0 },
+							},
+						},
+						{ type: "message_delta", delta: { stop_reason: "end_turn" }, usage: { output_tokens: 1 } },
+						{ type: "message_stop" },
+					]
+				: [
+						{ type: "response.created", response: { id: "r1", status: "in_progress" } },
+						{
+							type: "response.completed",
+							response: {
+								id: "r1",
+								status: "completed",
+								output: [],
+								usage: { input_tokens: 3, output_tokens: 1, total_tokens: 4 },
+							},
+						},
+					];
 		return new Response(events.map((e) => `event: ${e.type}\ndata: ${JSON.stringify(e)}\n\n`).join(""), {
 			status: 200,
 			headers: { "content-type": "text/event-stream" },
 		});
 	};
+}
+
+const USER_TURN = { messages: [{ role: "user", content: "q", timestamp: 0 }] } as never;
+/** A registered model as Pi hands it to an adapter. */
+const asPiModel = (model: PiProviderModel) =>
+	({ ...model, provider: "provimux", baseUrl: "http://127.0.0.1:9" }) as unknown as Model<Api>;
+
+/** What Pi's real Claude adapter sends for a model: off, with a temperature asked for, then every level it offers. */
+async function claudeRequests(registered: PiProviderModel, refuses: (body: Body) => boolean) {
+	const model = asPiModel(registered) as Model<"anthropic-messages">;
+	const levels = getSupportedThinkingLevels(model).filter((level) => level !== "off");
+	const requests: Array<{ level: string; body: Body; error: string | undefined }> = [];
+	for (const level of [undefined, ...levels]) {
+		const sent: Body[] = [];
+		const options: SimpleStreamOptions = {
+			apiKey: "not-a-credential",
+			fetch: standIn(sent, refuses),
+			sessionId: "request-facts",
+			temperature: 0.5,
+			...(level ? { reasoning: level } : {}),
+		};
+		const result = await anthropicStreamSimple(model, USER_TURN, options).result();
+		requests.push({ level: level ?? "off", body: sent[0]!, error: result.errorMessage });
+	}
+	return requests;
 }
 
 describe("5. the wire: Pi's real Claude adapter sends only what each model accepts", () => {
@@ -363,30 +419,14 @@ describe("5. the wire: Pi's real Claude adapter sends only what each model accep
 		);
 		const seen: Array<[string, string, unknown, unknown, unknown]> = [];
 		for (const id of ids) {
-			const model = { ...models[id]!, provider: "provimux", baseUrl: "http://127.0.0.1:9" } as unknown as Model<Api>;
-			expect([id, model.api]).toEqual([id, ANTHROPIC_MESSAGES_API]);
+			expect([id, models[id]!.api]).toEqual([id, ANTHROPIC_MESSAGES_API]);
 			const listed = readingOf(data, `claude-subscription/${id}`)!.effort_levels ?? [];
-			const levels = getSupportedThinkingLevels(model).filter((level) => level !== "off");
-			for (const level of [undefined, ...levels]) {
-				const sent: Array<Record<string, any>> = [];
-				const options: SimpleStreamOptions = {
-					apiKey: "not-a-credential",
-					fetch: anthropicStandIn(sent),
-					sessionId: "request-facts",
-					temperature: 0.5,
-					...(level ? { reasoning: level } : {}),
-				};
-				const result = await anthropicStreamSimple(
-					model as Model<"anthropic-messages">,
-					{ messages: [{ role: "user", content: "q", timestamp: 0 }] } as never,
-					options,
-				).result();
-				expect([id, level, result.errorMessage]).toEqual([id, level, undefined]);
-				const body = sent[0]!;
+			for (const { level, body, error } of await claudeRequests(models[id]!, refusedBy(claudeMessagesBlock))) {
+				expect([id, level, error]).toEqual([id, level, undefined]);
 				const effort = body.output_config?.effort;
 				if (effort !== undefined)
 					expect([id, level, listed]).toEqual([id, level, expect.arrayContaining([effort])]);
-				seen.push([id, level ?? "off", body.thinking?.type, effort, body.temperature]);
+				seen.push([id, level, body.thinking?.type, effort, body.temperature]);
 			}
 		}
 		// Every kind of request was made: adaptive, budget, disabled, no thinking field, and a temperature.
@@ -618,5 +658,209 @@ describe("10. Decisions models still classify after the narrow import change", (
 			.find((p) => p.id === "openai");
 		expect(typeof openai?.classify).toBe("function");
 		// End to end through Pi's CLI: "Decisions request keys in Pi's CLI" in cli.test.ts.
+	});
+});
+
+/** The site's published v3 shards, cut to the models read here and copied verbatim (`fixtures/site-v3-request-blocks.json`). */
+const SITE: {
+	shards: Array<{ file: string; sha256: string; meta: Snapshot; data: { provider: string; readings: ReadingJSON[] } }>;
+} = JSON.parse(readFileSync(new URL("./fixtures/site-v3-request-blocks.json", import.meta.url), "utf8"));
+const siteShard = (provider: string) => SITE.shards.find((shard) => shard.data.provider === provider)!.data;
+const providerOf = (ref: string) => ref.slice(0, ref.indexOf("/"));
+const siteReading = (ref: string): ReadingJSON =>
+	siteShard(providerOf(ref)).readings.find((reading) => `${providerOf(ref)}/${reading.model}` === ref)!;
+/** The pinned examples with the site's readings in place of theirs: the request blocks as the site publishes them. */
+function siteDataset(): ReadingsDataset {
+	const data = exampleDataset();
+	for (const { data: shard } of SITE.shards) withReadings(data, shard.provider, shard.readings);
+	return data;
+}
+
+describe("11. the site's published request facts, read and registered as published", () => {
+	it("the reader takes each shard as published; unknown facts read as null, a stated false or [] is kept", () => {
+		for (const { meta, data } of SITE.shards) {
+			expect(parseProviderReadingEnvelope({ meta, data }, data.provider).data.readings).toHaveLength(
+				data.readings.length,
+			);
+		}
+		const decoded = (ref: string) => decodeReading(providerOf(ref), siteReading(ref)).request;
+		expect(siteReading("anthropic/claude-opus-5-5").request?.messages).toMatchObject({
+			api_version: "2023-06-01",
+			sources: { api_version: "providers.dev" },
+		});
+		expect(decoded("anthropic/claude-opus-5-5")).toEqual({
+			messages: {
+				api_version: "2023-06-01",
+				thinking_types: { adaptive: true, enabled: false, between_tools: false, disabled: false },
+				temperature: false,
+				tools_strict: true,
+				tools_updates: ["add", "remove", "replace"],
+				tools_freeform: null,
+				tools_search: true,
+				system_updates: true,
+				cache_targets: ["tools", "system", "messages"],
+			},
+		});
+		expect(decoded("anthropic/claude-opus-4-6")?.messages).toMatchObject({ tools_updates: [], system_updates: null });
+		expect(decoded("claude-subscription/claude-sonnet-4-5-20250929")).toEqual({
+			messages: requestFacts({
+				api_version: "2023-06-01",
+				thinking_types: { adaptive: false, enabled: true, between_tools: false, disabled: true },
+				temperature: true,
+			}),
+		});
+		expect(decoded("openai/gpt-6.3-astra")).toEqual({
+			responses: requestFacts({
+				temperature: false,
+				tools_strict: true,
+				tools_updates: ["add", "remove", "replace"],
+				tools_freeform: ["text", "lark", "regex"],
+				tools_search: true,
+			}),
+		});
+		const kimi = {
+			"chat-completions": requestFacts({ temperature: false, tools_strict: true, tools_updates: ["add"] }),
+		};
+		expect([decoded("moonshotai/kimi-k3"), decoded("moonshotai-cn/kimi-k3")]).toEqual([kimi, kimi]);
+		// Google AI Ultra: no limits and no request facts stated, and nothing taken from another client's catalog.
+		for (const reading of siteShard("google-ai-ultra").readings) {
+			expect([reading.model, reading.limits, reading.request]).toEqual([reading.model, undefined, undefined]);
+			expect(decodeReading("google-ai-ultra", reading).limits).toEqual({ input_window: null, max_output: null });
+		}
+		expect(JSON.stringify(siteShard("google-ai-ultra"))).not.toContain('"pi.dev"');
+	});
+
+	/** Each Claude excerpt: its thinking, whether it takes a temperature, whether off is offered. */
+	const CLAUDE: Array<[ref: string, thinking: "adaptive" | "budget", temperature: boolean, off: boolean]> = [
+		["anthropic/claude-opus-5-5", "adaptive", false, false],
+		["anthropic/claude-sonnet-5-5", "adaptive", false, false],
+		["anthropic/claude-haiku-5-5", "adaptive", false, false],
+		["anthropic/claude-opus-4-7", "adaptive", false, true],
+		["anthropic/claude-opus-4-6", "adaptive", true, true],
+		["anthropic/claude-sonnet-4-6", "adaptive", true, true],
+		["anthropic/claude-opus-4-5", "budget", true, true],
+		["anthropic/claude-haiku-4-5", "budget", true, true],
+		["claude-subscription/claude-opus-5-5", "adaptive", false, false],
+		["claude-subscription/claude-opus-4-6", "adaptive", true, true],
+		["claude-subscription/claude-opus-4-5-20251101", "budget", true, true],
+		["claude-subscription/claude-sonnet-4-5-20250929", "budget", true, true],
+		["claude-subscription/claude-haiku-4-5-20251001", "budget", true, true],
+	];
+
+	it("Claude on Messages: adaptive 5.x and 4.6 or later, budget 4.5, a temperature only where stated for 2023-06-01; Pi sends nothing refused", async () => {
+		const models = byId(
+			await load(
+				siteDataset(),
+				CLAUDE.map(([ref]) => ({ id: ref, accounts: [onClaude(ref)] })),
+			),
+		);
+		const sentTemperature: string[] = [];
+		for (const [ref, thinking, temperature, off] of CLAUDE) {
+			const model = models[ref]!;
+			const offered = model.thinkingLevelMap?.off !== null;
+			expect([
+				ref,
+				model.api,
+				model.compat?.forceAdaptiveThinking,
+				model.compat?.supportsTemperature,
+				offered,
+			]).toEqual([ref, ANTHROPIC_MESSAGES_API, thinking === "adaptive", temperature, off]);
+			const facts = (id: string) => siteReading(id).request?.messages;
+			for (const { level, body, error } of await claudeRequests(model, refusedBy(facts))) {
+				expect([ref, level, error]).toEqual([ref, level, undefined]);
+				if (body.temperature !== undefined) sentTemperature.push(ref);
+			}
+		}
+		expect(sentTemperature).toEqual(CLAUDE.filter(([, , temperature]) => temperature).map(([ref]) => ref));
+	});
+
+	it("OpenAI keys: Astra and the healthcare models on openai-responses with the 30-minute explicit cache, so Pi asks for 30m, never 24h", async () => {
+		const thirtyMinutes = [
+			"openai/gpt-6.3-astra",
+			"openai/gpt-6.3-astra-healthcare",
+			"openai/gpt-6.2-sol-healthcare",
+			"openai/gpt-6-luna-healthcare",
+		];
+		const refs = [...thirtyMinutes, "openai/gpt-5.5", "openai/gpt-realtime-2"];
+		const loaded = await load(
+			siteDataset(),
+			refs.map((ref) => ({ id: ref, accounts: [onKey(ref)] })),
+		);
+		const models = byId(loaded);
+		/** What Pi's real Responses adapter asks of the cache when a long retention is wanted. */
+		const longCacheAsked = async (ref: string) => {
+			const sent: Body[] = [];
+			const result = await responsesStreamSimple(asPiModel(models[ref]!) as Model<"openai-responses">, USER_TURN, {
+				apiKey: "not-a-credential",
+				fetch: standIn(sent),
+				sessionId: "request-facts",
+				cacheRetention: "long",
+			}).result();
+			expect([ref, result.errorMessage]).toEqual([ref, undefined]);
+			return [sent[0]!.prompt_cache_options, sent[0]!.prompt_cache_retention];
+		};
+		for (const ref of thirtyMinutes) {
+			expect([ref, models[ref]!.api]).toEqual([ref, OPENAI_RESPONSES_API]);
+			expect(models[ref]!.compat, ref).toMatchObject({
+				supportsExplicitPromptCacheMode: true,
+				supportsLongCacheRetention: true,
+				supportsStrictMode: true,
+				supportsOpenAIGrammarTools: true,
+			});
+			expect([ref, ...(await longCacheAsked(ref))]).toEqual([ref, { ttl: "30m" }, undefined]);
+		}
+		// gpt-5.5 publishes no retention control: Pi asks for neither 30 minutes nor 24 hours.
+		expect(models["openai/gpt-5.5"]).toMatchObject({
+			api: OPENAI_RESPONSES_API,
+			compat: { supportsExplicitPromptCacheMode: false, supportsLongCacheRetention: false },
+		});
+		expect(await longCacheAsked("openai/gpt-5.5")).toEqual([undefined, undefined]);
+		// A model with no request block (a realtime model): the Codex format, and the refresh says why.
+		expect(models["openai/gpt-realtime-2"]!.api).toBeUndefined();
+		expect(loaded.formatGaps).toEqual([{ id: "openai/gpt-realtime-2", format: OPENAI_RESPONSES_API }]);
+	});
+
+	it("Moonshot: only chat-completions facts are published, so every gateway route stays on the Codex format", async () => {
+		const loaded = await load(siteDataset(), [
+			{ id: "kimi-k3", accounts: [onKey("moonshotai/kimi-k3")] },
+			{ id: "kimi-k3-cn", accounts: [onClaude("moonshotai-cn/kimi-k3")] },
+			{
+				id: "kimi-k3-compatible",
+				accounts: [
+					{
+						provider: "openai-compatible-kimi",
+						kind: "apikey",
+						host: "api.moonshot.ai",
+						answered: ["moonshotai/kimi-k3"],
+					},
+				],
+			},
+		]);
+		expect(loaded.models.map((model) => [model.id, model.api, model.entries])).toEqual([
+			["kimi-k3", undefined, ["moonshotai/kimi-k3"]],
+			["kimi-k3-cn", undefined, ["moonshotai-cn/kimi-k3"]],
+			["kimi-k3-compatible", undefined, ["moonshotai/kimi-k3"]],
+		]);
+		expect(loaded.formatGaps).toEqual([
+			{ id: "kimi-k3", format: OPENAI_RESPONSES_API },
+			{ id: "kimi-k3-cn", format: ANTHROPIC_MESSAGES_API },
+		]);
+	});
+
+	it("Google AI Ultra: its login's models on the Codex format, window and output limit unknown", async () => {
+		const loaded = await load(siteDataset(), [
+			{
+				id: "gemini-4-neon",
+				accounts: [{ provider: "google-ultra", kind: "oauth", answered: ["google-ai-ultra/gemini-4-neon"] }],
+			},
+		]);
+		const [neon] = loaded.models;
+		expect([neon!.api, neon!.contextWindow, neon!.maxTokens, neon!.compat]).toEqual([
+			undefined,
+			0,
+			0,
+			{ supportsMaxOutputTokens: false },
+		]);
+		expect(loaded.formatGaps).toEqual([]);
 	});
 });
