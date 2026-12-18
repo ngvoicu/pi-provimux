@@ -36,6 +36,7 @@ import {
 	setStartRecord,
 	startRecord,
 } from "../extensions/start.ts";
+import { sameRoute } from "../extensions/start-diff.ts";
 import { exampleDataset, providersDevAnswer, withEntry, withServiceTiers } from "./providers-dev-fixture.ts";
 import { answeredAttempt, hasProtocol3Header, marker, provimuxList, sseAnsweredFrame } from "./provimux-fixture.ts";
 
@@ -115,6 +116,23 @@ describe("what /provimux-refresh says changes", () => {
 			"Changed: kept: window 1,000,000 → 200,000; price $4 in, $20 out, $0.2 cache read, $8 cache write per million → $4 in, $20 out, $0.2 cache read, $5 cache write per million; providers.dev entries claude-subscription/claude-opus-5-5 → anthropic/claude-opus-5-5; output limit 128,000 → 32,000; cache lifetime 3,600 s → none; accounts subscription (claude-subscription/claude-opus-5-5, adds cache.retention 1h) → subscription (anthropic/claude-opus-5-5, adds nothing).",
 		]);
 		expect(hasChanges(listChanges(after, structuredClone(after)))).toBe(false);
+	});
+});
+
+describe("sameRoute: whether a late read may hand a saved model its accounts", () => {
+	const saved = model("m", { api: "openai-responses", route: [account("acme/acme-small" as Ref)] });
+	it("holds for the same rows on the same format, and for nothing else", () => {
+		expect(sameRoute(saved, structuredClone(saved))).toBe(true);
+		expect(sameRoute(saved, { ...saved, api: "provimux-codex-responses" })).toBe(false);
+		expect(
+			sameRoute(saved, { ...saved, route: [account("acme/acme-small" as Ref, { "cache.retention": "1h" })] }),
+		).toBe(false);
+		expect(sameRoute(saved, { ...saved, route: [account("acme/acme-large" as Ref)] })).toBe(false);
+		expect(sameRoute(saved, { ...saved, route: [{ ...saved.route![0]!, priority: 1 }] })).toBe(false);
+		expect(sameRoute(saved, { ...saved, route: [...saved.route!, ...saved.route!] })).toBe(false);
+		expect(sameRoute(saved, { ...saved, route: [] })).toBe(false);
+		// Values that are not the route stay with the registered model and decide nothing here.
+		expect(sameRoute(saved, { ...saved, contextWindow: 1, cost: { ...saved.cost, input: 9 } })).toBe(true);
 	});
 });
 
@@ -683,7 +701,7 @@ describe("one Pi process: the extension called again (a new session, /reload) re
 			});
 			expect(outcomes.at(-1)).toMatchObject({ kind: "unattributed_ordinary", reason: "protocol_unnegotiated" });
 
-			// Late live read completes: recovers Protocol 3 negotiation & keeper-pin without filling over saved routes.
+			// Late live read completes: recovers Protocol 3 negotiation & keeper-pin without filling over the saved route.
 			late.resolve();
 			await vi.waitFor(() => expect(bridge!.getCapabilities().protocol).toEqual({ supported: true, version: 3 }));
 			expect(updates).toBeGreaterThanOrEqual(1);
@@ -692,7 +710,8 @@ describe("one Pi process: the extension called again (a new session, /reload) re
 			expect(bridge!.getCapabilities().keeperFetchSupportedApis).toEqual([PROVIMUX_CODEX_API]);
 			expect(bridge!.getCapabilities().sessionRouteSupported).toBe(true);
 			expect(bridge!.getAllModelRoutes().size).toBe(0);
-			// The window keeps the saved routes, so no live row reaches Keeper, nor any per-account pin.
+			// The live row is another account than the saved route's (a Claude login, not the saved Codex one), so it reaches
+			// neither Keeper nor its per-account pin until a restart.
 			expect(bridge!.getModelRoute("saved")?.accounts).toEqual([]);
 			expect(bridge!.getModelRoute("added-later")).toBeUndefined();
 			expect(start.registered().map((ms) => ms.map((m) => m.id))).toEqual([["saved"]]);
@@ -717,6 +736,260 @@ describe("one Pi process: the extension called again (a new session, /reload) re
 			await start.emit("session_shutdown", { reason: "quit" });
 		}
 	}, 15_000);
+
+	describe("a list that comes after the start's wait, in a window started from the saved list", () => {
+		const entry = "acme/acme-small" as Ref;
+		/** The protocol-3 list: each model with one Codex subscription named by `seeds`, and the `keeper_pin` of `pins`. */
+		const listOf = (seeds: Record<string, string>, pins: Record<string, unknown> = {}) => {
+			const list = provimuxList(
+				Object.entries(seeds).map(([id, seed]) => ({
+					id,
+					owned_by: "openai",
+					accounts: [{ provider: "codex", kind: "oauth" as const, account: marker(seed), expected: entry }],
+				})),
+			);
+			for (const listed of list.data) {
+				if (Object.hasOwn(pins, listed.id)) Object.assign(listed.accounts[0]!, { keeper_pin: pins[listed.id] });
+			}
+			return list;
+		};
+		const SEED = listOf({ kept: "kept", changed: "changed", dropped: "dropped" });
+
+		/**
+		 * A gateway serving `SEED` until the first start has saved it, then, in a new process, `late` for the start key:
+		 * held until `release()`, so the start registers the saved list. Another key gets `forKey` at once. `cliArgs` are on
+		 * Pi's command line for the late start only.
+		 */
+		async function lateWindow(
+			late: { ids: string[]; list: () => Response },
+			forKey: Record<string, () => Response> = {},
+			cliArgs: string[] = [],
+		) {
+			const data = exampleDataset();
+			const held = deferred<void>();
+			let phase: "seed" | "late" = "seed";
+			vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+				const url = String(input);
+				const published = providersDevAnswer(data, url, undefined, 200, init);
+				if (published) return published;
+				const key = new Headers(init?.headers).get("authorization")?.replace(/^Bearer /, "") ?? "";
+				if (url.includes("client_version")) {
+					const ids = phase === "seed" ? SEED.data.map((listed) => listed.id) : late.ids;
+					return Response.json({ models: ids.map((slug) => ({ slug })) });
+				}
+				if (phase === "seed") return Response.json(SEED);
+				if (forKey[key]) return forKey[key]();
+				await held.promise;
+				return late.list();
+			});
+			const seed = piMock();
+			await providerExtension(seed.pi);
+			await seed.emit("session_start", { reason: "startup" }, { ui: { notify: vi.fn() } });
+			await seed.emit("session_shutdown", { reason: "quit" });
+			expect(loadModelsCache(agentDir, BASE, "sk")?.models.map((m) => m.id)).toEqual(["kept", "changed", "dropped"]);
+			resetStartRecords();
+			phase = "late";
+
+			const start = piMock();
+			const argv = [...process.argv];
+			process.argv.push(...cliArgs);
+			try {
+				await providerExtension(start.pi);
+			} finally {
+				process.argv.splice(0, process.argv.length, ...argv);
+			}
+			let bridge: ProvimuxBridgeV4 | undefined;
+			let updates = 0;
+			start.pi.events.emit(PROVIMUX_BRIDGE_CHANNEL, {
+				kind: "discover",
+				version: PROVIMUX_BRIDGE_VERSION,
+				agentDir,
+				reply: (b: ProvimuxBridgeV4) => {
+					bridge = b;
+					b.onStartupUpdate(() => updates++);
+				},
+			});
+			return {
+				start,
+				bridge: () => bridge!,
+				updates: () => updates,
+				release: () => held.resolve(),
+			};
+		}
+
+		/** A session start whose provider key is Pi's runtime key `apiKey` (`--api-key`). */
+		const runtimeKey = (apiKey: string) =>
+			({
+				hasUI: true,
+				ui: { notify: vi.fn() },
+				model: { provider: "provimux", id: "kept" },
+				modelRegistry: {
+					getProviderAuthStatus: () => ({ source: "runtime" }),
+					getAll: () => [{ provider: "provimux", id: "kept" }],
+					getApiKeyAndHeaders: async () => ({ ok: true, apiKey }),
+				},
+			}) as unknown as ExtensionContext;
+
+		const accountsOf = (bridge: ProvimuxBridgeV4, id: string) =>
+			bridge
+				.getModelRoute(id)
+				?.accounts.map((row) => ({ account: row.forecast?.account, keeperPin: row.keeperPin }));
+
+		it("the same list, late: every model takes its live accounts, keeper_pin included, and Keeper is told", async () => {
+			const late = listOf({ kept: "kept", changed: "changed", dropped: "dropped" }, { kept: ["responses"] });
+			const window = await lateWindow({
+				ids: ["kept", "changed", "dropped"],
+				list: () => Response.json({ ...late, keeper_pin: ["responses"] }),
+			});
+			try {
+				await window.start.emit("session_start", { reason: "startup" }, { ui: { notify: vi.fn() } });
+				expect(window.start.registered().map((models) => models.map((m) => m.id))).toEqual([
+					["kept", "changed", "dropped"],
+				]);
+				expect(window.bridge().getCapabilities().protocol).toEqual({ supported: false, reason: "unreachable" });
+				expect(window.bridge().getModelRoute("kept")).toBeUndefined();
+				const before = window.updates();
+
+				window.release();
+				await vi.waitFor(() =>
+					expect(window.bridge().getCapabilities().protocol).toEqual({ supported: true, version: 3 }),
+				);
+				expect(window.updates()).toBeGreaterThan(before);
+				expect(window.bridge().getCapabilities()).toMatchObject({
+					keeperPinFormats: ["responses"],
+					keeperFetchSupportedApis: [PROVIMUX_CODEX_API],
+				});
+				expect(accountsOf(window.bridge(), "kept")).toEqual([
+					{ account: marker("kept"), keeperPin: ["responses"] },
+				]);
+				expect(accountsOf(window.bridge(), "changed")).toEqual([{ account: marker("changed"), keeperPin: [] }]);
+				expect(window.bridge().getModelRoute("kept")?.ownedBy).toBe("openai");
+				expect([...window.bridge().getAllModelRoutes().keys()].sort()).toEqual(["changed", "dropped", "kept"]);
+			} finally {
+				window.release();
+				await window.start.emit("session_shutdown", { reason: "quit" });
+			}
+		}, 20_000);
+
+		it("a list that changed some models: those keep no accounts until a restart; the rest take theirs", async () => {
+			// `changed` is answered by another account now, `dropped` is gone, `added` is new.
+			const late = listOf(
+				{ kept: "kept", changed: "another", added: "added" },
+				{ kept: ["responses"], changed: ["responses"] },
+			);
+			const window = await lateWindow({
+				ids: ["kept", "changed", "added"],
+				list: () => Response.json({ ...late, keeper_pin: ["responses"] }),
+			});
+			try {
+				await window.start.emit("session_start", { reason: "startup" }, { ui: { notify: vi.fn() } });
+				window.release();
+				await vi.waitFor(() =>
+					expect(window.bridge().getCapabilities().protocol).toEqual({ supported: true, version: 3 }),
+				);
+				expect(accountsOf(window.bridge(), "kept")).toEqual([
+					{ account: marker("kept"), keeperPin: ["responses"] },
+				]);
+				expect(accountsOf(window.bridge(), "changed")).toEqual([]);
+				expect(window.bridge().getModelRoute("changed")?.ownedBy).toBeNull();
+				expect(accountsOf(window.bridge(), "dropped")).toEqual([]);
+				expect(window.bridge().getModelRoute("added")).toBeUndefined();
+				expect([...window.bridge().getAllModelRoutes().keys()]).toEqual(["kept"]);
+			} finally {
+				window.release();
+				await window.start.emit("session_shutdown", { reason: "quit" });
+			}
+		}, 20_000);
+
+		it("after an --api-key rebind, the start key's late list hands over nothing, even where it matches", async () => {
+			const late = listOf({ kept: "kept", changed: "changed", dropped: "dropped" }, { kept: ["responses"] });
+			const runtime = listOf({ kept: "runtime" });
+			const window = await lateWindow(
+				{ ids: ["kept", "changed", "dropped"], list: () => Response.json({ ...late, keeper_pin: ["responses"] }) },
+				{ "sk-runtime": () => Response.json(runtime) },
+			);
+			try {
+				await window.start.emit("session_start", { reason: "startup" }, runtimeKey("sk-runtime"));
+				expect(startRecord(agentDir)?.connection?.apiKey).toBe("sk-runtime");
+				expect(accountsOf(window.bridge(), "kept")).toEqual([{ account: marker("runtime"), keeperPin: [] }]);
+				const pending = processStart(agentDir, () => {}).pending?.promise;
+				window.release();
+				expect(await pending).toBe(true);
+				expect(accountsOf(window.bridge(), "kept")).toEqual([{ account: marker("runtime"), keeperPin: [] }]);
+				expect(window.bridge().getModelRoute("changed")?.accounts).toEqual([]);
+				expect(window.bridge().getCapabilities().keeperPinFormats).toEqual([]);
+			} finally {
+				window.release();
+				await window.start.emit("session_shutdown", { reason: "quit" });
+			}
+		}, 20_000);
+
+		it("a start held for --api-key keeps the late list until the key proves the start's; then only unchanged models take accounts", async () => {
+			const late = listOf({ kept: "kept", changed: "another" }, { kept: ["responses"] });
+			const window = await lateWindow(
+				{ ids: ["kept", "changed"], list: () => Response.json({ ...late, keeper_pin: ["responses"] }) },
+				{},
+				["--api-key", "sk"],
+			);
+			try {
+				const pending = processStart(agentDir, () => {}).pending?.promise;
+				window.release();
+				expect(await pending).toBe(true);
+				// The late list came before the session start settled the key: held, nothing reaches Keeper.
+				expect(startRecord(agentDir)?.protocol).toEqual({ supported: false, reason: "rebind_pending" });
+				expect(window.bridge().getCapabilities().keeperPinFormats).toEqual([]);
+				expect(window.bridge().getModelRoute("kept")).toBeUndefined();
+
+				await window.start.emit("session_start", { reason: "startup" }, runtimeKey("sk"));
+				expect(window.bridge().getCapabilities()).toMatchObject({
+					protocol: { supported: true, version: 3 },
+					keeperPinFormats: ["responses"],
+				});
+				expect(accountsOf(window.bridge(), "kept")).toEqual([
+					{ account: marker("kept"), keeperPin: ["responses"] },
+				]);
+				expect(accountsOf(window.bridge(), "changed")).toEqual([]);
+				expect(accountsOf(window.bridge(), "dropped")).toEqual([]);
+				expect(startRecord(agentDir)?.listsCredentials).toBe(true);
+			} finally {
+				window.release();
+				await window.start.emit("session_shutdown", { reason: "quit" });
+			}
+		}, 20_000);
+
+		it.each([
+			// A list that could not be read leaves the start's own sources; one read without protocol 3 replaces them.
+			["a 503", () => new Response("busy", { status: 503 }), "unreachable", true],
+			[
+				"a list without protocol 3",
+				() => Response.json({ object: "list", data: listOf({ kept: "kept" }).data }),
+				"not_protocol_3",
+				false,
+			],
+		] as const)(
+			"a late read that confirms nothing (%s) leaves the window unconfirmed",
+			async (_name, list, reason, keptSources) => {
+				const window = await lateWindow({ ids: ["kept"], list });
+				try {
+					await window.start.emit("session_start", { reason: "startup" }, { ui: { notify: vi.fn() } });
+					const startSources = startRecord(agentDir)?.sources;
+					const pending = processStart(agentDir, () => {}).pending?.promise;
+					window.release();
+					await pending;
+					expect(startRecord(agentDir)?.sources === startSources).toBe(keptSources);
+					const capabilities = window.bridge().getCapabilities();
+					expect(capabilities.protocol).toEqual({ supported: false, reason });
+					expect(capabilities).toMatchObject({ keeperPinFormats: [], keeperFetchSupportedApis: [] });
+					expect(window.bridge().getModelRoute("kept")).toBeUndefined();
+					expect(window.bridge().getAllModelRoutes().size).toBe(0);
+				} finally {
+					window.release();
+					await window.start.emit("session_shutdown", { reason: "quit" });
+				}
+			},
+			20_000,
+		);
+	});
 
 	it("a start that read the list tells its routes, the same in a later session, with no request", async () => {
 		const reads = serve(() => ["first"]);

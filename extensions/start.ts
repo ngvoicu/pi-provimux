@@ -22,6 +22,7 @@ import {
 	type GatewayProtocolStatus,
 	type GatewaySources,
 	hasCliApiKeyFlag,
+	type ListedAccount,
 	namedEntriesOf,
 	providersOfRefs,
 	rebindPendingSources,
@@ -32,7 +33,7 @@ import { PauseController } from "./pause.ts";
 import { createReadingsFallback, mirrorOf, type ReadingsEvent, type ReadingsMirror } from "./readings/fallback.ts";
 import { canonicalDir, type ReadingsCatalog, ReadingsClient } from "./readings/index.ts";
 import { getRuntime, scopeKey } from "./runtime.ts";
-import { changeLines, listChanges, logInfo, logWarn, sayLoaded } from "./start-diff.ts";
+import { changeLines, listChanges, logInfo, logWarn, sameRoute, sayLoaded } from "./start-diff.ts";
 import type { ListRead } from "./thinking-levels.ts";
 
 export {
@@ -292,13 +293,33 @@ export function recordOf(
 	};
 }
 
+/**
+ * The late read's sources for a window registered from the saved list. A saved list without routes takes the read
+ * whole. Otherwise a model takes the read's accounts and owner only where the read reaches the same accounts on the
+ * same format as its saved route (`sameRoute`); a model the read changed or dropped keeps none until the next start.
+ */
+function lateSourcesFor(models: readonly PiProviderModel[], late: CatalogRead, src: GatewaySources): GatewaySources {
+	if (!models.some((model) => (model.route?.length ?? 0) > 0)) return src;
+	const read = new Map(late.loaded.models.map((model) => [model.id, model]));
+	const owners = new Map<string, string>();
+	const accounts = new Map<string, readonly ListedAccount[]>();
+	for (const saved of models) {
+		const now = read.get(saved.id);
+		const listed = src.accounts.get(saved.id);
+		if (!now || !listed || !sameRoute(saved, now)) continue;
+		accounts.set(saved.id, listed);
+		const owner = src.owners.get(saved.id);
+		if (owner !== undefined) owners.set(saved.id, owner);
+	}
+	return { ...src, owners, accounts };
+}
+
 function finishLateRead(state: ProcessStart, record: StartRecord, late: CatalogRead): void {
 	const models = record.models ?? [];
 	const keyRebound = record.initialApiKey !== undefined && record.connection?.apiKey !== record.initialApiKey;
 	const src = late.sources;
 	if (!keyRebound && src && (src.read || src.status === 406)) {
-		const hasSavedRoutes = models.some((model) => (model.route?.length ?? 0) > 0);
-		const adopted: GatewaySources = hasSavedRoutes ? { ...src, owners: new Map(), accounts: new Map() } : src;
+		const adopted = lateSourcesFor(models, late, src);
 		if (record.protocol && !record.protocol.supported && record.protocol.reason === "rebind_pending") {
 			record.startupSources = adopted;
 		} else {

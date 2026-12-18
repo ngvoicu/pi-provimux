@@ -54,6 +54,15 @@ while rebinding and once disposed), and each account of a model route gains `kee
 on that account (its row's `keeper_pin`; `[]` when the row names none). Every other Codex send is unchanged: a
 WebSocket where one is chosen, a zstd-compressed body over SSE.
 
+**A model list that comes after the start's wait now brings the accounts back.** When Pi starts from the saved list
+because the gateway's list takes more than three seconds, the list that comes later used to confirm protocol 3 but
+leave every model without accounts until Pi restarted: Keeper could not pin or name an entry, so keep-warm, its
+summaries and cached compaction stayed off and a saved `long` retention ran on 30 minutes. Now each model the late list
+maps to the same accounts on the same request format as the saved list takes its live accounts, their `keeperPin`
+included, and its owner, and Keeper is told. A model whose accounts or format changed, or that is gone, still shows no
+accounts until a restart; a late list for a key that an `--api-key` rebind replaced, or one that does not confirm
+protocol 3, hands over nothing.
+
 ## 105.1.7
 
 **`providers.dev` API v3 only.** Readings come from `https://providers.dev/api/v3` (`/meta` and

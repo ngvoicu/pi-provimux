@@ -141,6 +141,13 @@ export function listChanges(inUse: readonly PiProviderModel[], read: readonly Pi
 	return { added, removed, changed };
 }
 
+/**
+ * Whether a model read now reaches the same accounts on the same request format as the model in use: its route equal
+ * row for row (what each account answers, adds and is billed included), its format the same.
+ */
+export const sameRoute = (inUse: PiProviderModel, read: PiProviderModel): boolean =>
+	inUse.api === read.api && canonical(inUse.route ?? []) === canonical(read.route ?? []);
+
 export const hasChanges = (c: ListChanges): boolean =>
 	c.added.length > 0 || c.removed.length > 0 || c.changed.length > 0;
 

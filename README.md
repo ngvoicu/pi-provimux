@@ -100,7 +100,8 @@ Notes:
   3 seconds for the live list before serving the cache; a late response saves to disk for the next start, can fill in
   entirely missing accounts or readings once, and notifies you what changed (`Restart Pi to use them`). On a slow start
   (`> 3 s`) that falls back to a saved list with routes, Protocol 3 and turn attribution recover once that late read
-  completes, while `pi-cache-keeper` warming stays paused until Pi restarts.
+  completes, and so do the gateway accounts `pi-cache-keeper` reads, for each model whose accounts and request format
+  the late read left as saved. A model the late read changed or dropped shows no accounts until Pi restarts.
 
 ```text
 # Example /provimux-route output on a fallback route

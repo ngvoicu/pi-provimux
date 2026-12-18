@@ -234,7 +234,11 @@ includes canonicalized `agentDir` and optional `instanceScope`; `pi-provimux` re
       turn's hook and its wire body stand in the same relation, so compare hook with hook and body with body.
     - `"unpinned_responses"`: strips sideband receipts without emitting `"ordinary"` or `"builtin_warm"` turn outcomes.
       A request to a guarded endpoint or carrying `X-Provimux-Keeper-Pin` passes untracked.
-  - `onStartupUpdate(listener)` — fires when startup discovery, late reads, or `--api-key` rebinding settles.
+  - `onStartupUpdate(listener)` — fires when startup discovery, late reads, or `--api-key` rebinding settles. A late
+    read in a window registered from a saved list with routes hands a model its live accounts (with their `keeperPin`)
+    and owner only where it maps that model to the same `route` rows and request format as saved (`sameRoute`); a
+    model it changed or dropped keeps no accounts until the next start, and a read for a key since rebound hands over
+    nothing.
   - `onConfirmedTurnOutcome(listener)` — fires once per completed turn strictly after the 5-gate completion rule passes.
   - `warmGuard` — `{ isAccountMarkedAgainst(account), getDeclaredLifetimes(modelId), setKeeperActive(active) }`.
 - **Disposal:** `session_shutdown` unsubscribes listeners, stops emitting, and returns empty/disposed capability views.

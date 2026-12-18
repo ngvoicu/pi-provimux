@@ -427,7 +427,7 @@ describe("what must keep working, through Pi's runner", () => {
 });
 
 describe("a start that took the saved list: the late answer fills what it did not know", () => {
-	it("the gateway answers at 4.5 s: a saved list with accounts keeps its declarations and sends no refresh", async () => {
+	it("the gateway answers at 4.5 s with the saved accounts: the declarations stay, and Pi sends the one refresh a start that read the list sends", async () => {
 		const { l, k } = rowsOf();
 		rows = [l, k];
 		// A first start saves the list.
@@ -446,7 +446,8 @@ describe("a start that took the saved list: the late answer fills what it did no
 			});
 			expect(before).toBe(0);
 			await pause(4_000);
-			// Pi keeps the selected model and the declarations from the saved list.
+			// Pi keeps the selected model and the declarations from the saved list; the late answer lists the saved
+			// accounts, so the next run's refresh is proved as on a start that read the list.
 			expect(pi.session.model).toBe(selected);
 			expect(structuredClone(pi.model())).toEqual(registered);
 			let sent = -1;
@@ -457,7 +458,7 @@ describe("a start that took the saved list: the late answer fills what it did no
 				sent = await pi.warmAll(() => ({ row: l, report: "read" }));
 			});
 			expect(Math.abs(dueAfter - 3_240_000)).toBeLessThan(10);
-			expect(sent).toBe(0);
+			expect(sent).toBe(1);
 			expect(structuredClone(pi.model())).toEqual(registered);
 		} finally {
 			listDelayMs = 0;
