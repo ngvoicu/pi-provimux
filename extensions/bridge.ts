@@ -384,11 +384,13 @@ export class ProvimuxBridgeHost {
 		}
 		const protocol = this.options.gateway.protocol();
 		const keeperPinFormats = protocol.supported ? this.options.gateway.keeperPinFormats() : NO_KEEPER_PIN_FORMATS;
+		const keeperRecord = protocol.supported ? this.options.gateway.keeperRecord() : undefined;
 		return Object.freeze({
 			protocol,
 			rebindPending: false,
 			keeperPinSupported: keeperPinFormats.includes("messages"),
 			keeperPinFormats,
+			...(keeperRecord ? { keeperRecord } : {}),
 			keeperOutcomesSupported: true,
 			sessionRouteSupported: protocol.supported,
 			...keeperUrls,

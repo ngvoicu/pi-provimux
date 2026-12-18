@@ -34,6 +34,12 @@ alone as a `keeper_paid` outcome. Unlike an unpinned one, it is sent once, whate
 gateway that lists no `keeper_pin` pins Messages only, as before; a value other than an array of strings pins
 nothing. Ordinary `/v1/responses` turns send the same bytes as before.
 
+**The bridge says how long the gateway keeps its record of a conversation.** Where a protocol-3 gateway lists
+`keeper_record: "lifetime"` on its model list, `getCapabilities()` gains `keeperRecord: "lifetime"`: the gateway keeps
+its record of a conversation for the cache lifetime the conversation's requests state, where that is longer than its
+affinity TTL. The field is absent from an older gateway, for any other value, without protocol 3, while rebinding, once
+disposed, and on a start from the saved model list until the server's list is read. Nothing else changes.
+
 ## 105.1.7
 
 **`providers.dev` API v3 only.** Readings come from `https://providers.dev/api/v3` (`/meta` and

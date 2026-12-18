@@ -1,5 +1,6 @@
-// The pinned Responses summary: which formats a gateway pins, what the bridge tells Keeper, and how a guarded
-// Responses send is carried — tracked as `keeper_paid`, its receipt reported to Keeper alone, sent exactly once.
+// The pinned Responses summary: which formats a gateway pins, how long it keeps its record of a conversation, what
+// the bridge tells Keeper, and how a guarded Responses send is carried — tracked as `keeper_paid`, its receipt
+// reported to Keeper alone, sent exactly once.
 import { mkdtempSync, rmSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -13,7 +14,13 @@ import { AttemptTracker, type SentAttemptHandle } from "../extensions/attempt-tr
 import { ProvimuxBridgeHost } from "../extensions/bridge.ts";
 import type { ConfirmedTurnOutcomeEvent, KeeperFetchMode, KeeperTurnOutcome } from "../extensions/bridge-contract.ts";
 import { KEEPER_PIN_PATHS, PROVIDER_ID } from "../extensions/config.ts";
-import { fetchGatewaySources, GatewayState, parseKeeperPinFormats } from "../extensions/gateway.ts";
+import {
+	fetchGatewaySources,
+	type GatewaySources,
+	GatewayState,
+	parseKeeperPinFormats,
+	parseKeeperRecord,
+} from "../extensions/gateway.ts";
 import { registerNativeApiWrap } from "../extensions/native-api-wrap.ts";
 import {
 	createProtocol3Fetch,
@@ -53,12 +60,15 @@ const SESSION_ID = "session-responses-pin";
 const REFUSAL_BODY = `{"type":"error","error":{"type":"provimux_keeper_pin_refused","message":"The requested account cannot serve this conversation."}}`;
 
 /** A protocol-3 `GET /v1/models` body, with `keeper_pin` set to `keeperPin` unless that is `"omitted"`. */
-const protocol3List = (keeperPin: unknown) => ({
+const protocol3List = (keeperPin: unknown, topLevel: Record<string, unknown> = {}) => ({
 	object: "list",
 	gateway_protocol: 3,
 	data: [{ id: MODEL_ID, object: "model", owned_by: "openai", accounts: [] }],
 	...(keeperPin === "omitted" ? {} : { keeper_pin: keeperPin }),
+	...topLevel,
 });
+
+const RECORD_LIFETIME = { keeper_record: "lifetime" };
 
 const sourcesFor = (list: unknown) =>
 	fetchGatewaySources("http://gw.invalid/v1/models", "sk-test", 1_000, undefined, (async () =>
@@ -79,8 +89,8 @@ function miniEvents() {
 	};
 }
 
-/** A settled bridge host on `baseUrlInput` whose gateway state the test sets. */
-function bridgeHost(baseUrlInput = "http://gw.invalid") {
+/** A bridge host on `baseUrlInput` whose gateway state the test sets; settled past `session_start` by default. */
+function bridgeHost(baseUrlInput = "http://gw.invalid", { settled = true } = {}) {
 	const dir = makeTempDir("pipmx-responses-pin-");
 	const gateway = new GatewayState();
 	const readingsClient = new ReadingsClient({ agentDir: dir, offline: () => true });
@@ -91,7 +101,7 @@ function bridgeHost(baseUrlInput = "http://gw.invalid") {
 		readingsClient,
 		lifetimes: new CacheLifetimes({ rows: () => undefined, catalog: () => readingsClient.getCatalog() }),
 		hasStartRecord: () => true,
-		isSessionStartSettled: () => true,
+		isSessionStartSettled: () => settled,
 		getConnection: () => ({ baseUrlInput, apiKey: "sk-test" }),
 		getModelById: () => undefined,
 	});
@@ -204,6 +214,95 @@ describe("the bridge tells Keeper each format and its guarded endpoint", () => {
 			keeperMessagesUrl: null,
 			keeperResponsesUrl: null,
 		});
+	});
+});
+
+describe("keeper_record on the protocol-3 model list", () => {
+	it("says lifetime only for the exact value; anything else, or no field, says nothing", () => {
+		expect(parseKeeperRecord(RECORD_LIFETIME)).toBe("lifetime");
+		expect(parseKeeperRecord({})).toBeUndefined();
+		for (const other of [
+			"Lifetime",
+			" lifetime",
+			"lifetime ",
+			"12h",
+			"affinity",
+			"",
+			null,
+			true,
+			1,
+			["lifetime"],
+			{},
+		])
+			expect(parseKeeperRecord({ keeper_record: other }), JSON.stringify(other)).toBeUndefined();
+	});
+
+	it("reads it from the list a protocol-3 gateway serves, beside keeper_pin and whatever that says", async () => {
+		expect((await sourcesFor(protocol3List(["messages", "responses"], RECORD_LIFETIME))).keeperRecord).toBe(
+			"lifetime",
+		);
+		for (const keeperPin of ["omitted", [], "responses"])
+			expect((await sourcesFor(protocol3List(keeperPin, RECORD_LIFETIME))).keeperRecord).toBe("lifetime");
+		const older = await sourcesFor(protocol3List(["messages", "responses"]));
+		expect(older.protocol).toEqual({ supported: true, version: 3 });
+		expect(Object.hasOwn(older, "keeperRecord")).toBe(false);
+		expect((await sourcesFor(protocol3List("omitted", { keeper_record: "12h" }))).keeperRecord).toBeUndefined();
+	});
+
+	it("never reads it from a list without protocol 3, nor after a 406", async () => {
+		const plain = await sourcesFor({ object: "list", data: [{ id: MODEL_ID }], ...RECORD_LIFETIME });
+		expect(plain.protocol).toEqual({ supported: false, reason: "not_protocol_3" });
+		expect(plain.keeperRecord).toBeUndefined();
+		const refused = await fetchGatewaySources("http://gw.invalid/v1/models", "sk-test", 1_000, undefined, (async (
+			_input: unknown,
+			init?: RequestInit,
+		) =>
+			hasProtocol3Header(init?.headers)
+				? new Response("", { status: 406 })
+				: Response.json(protocol3List("omitted", RECORD_LIFETIME))) as unknown as typeof fetch);
+		expect(refused.protocol).toEqual({ supported: false, reason: "http_406" });
+		expect(refused.keeperRecord).toBeUndefined();
+	});
+});
+
+describe("the bridge tells Keeper how long the gateway keeps its record", () => {
+	it("publishes keeperRecord where the protocol-3 list says lifetime, and leaves it out where it does not", async () => {
+		const { gateway, host } = bridgeHost();
+		gateway.set(await sourcesFor(protocol3List([], RECORD_LIFETIME)));
+		expect(host.bridge.getCapabilities()).toMatchObject({
+			protocol: { supported: true, version: 3 },
+			keeperPinFormats: [],
+			keeperRecord: "lifetime",
+		});
+		for (const older of [protocol3List(["messages", "responses"]), protocol3List("omitted", { keeper_record: 1 })]) {
+			gateway.set(await sourcesFor(older));
+			const capabilities = host.bridge.getCapabilities();
+			expect(capabilities.protocol).toEqual({ supported: true, version: 3 });
+			expect(Object.hasOwn(capabilities, "keeperRecord"), JSON.stringify(older)).toBe(false);
+		}
+	});
+
+	it("leaves it out before session_start settles, while rebinding, without protocol 3, and once disposed", async () => {
+		const listed = await sourcesFor(protocol3List(["messages", "responses"], RECORD_LIFETIME));
+		const unsettled = bridgeHost(undefined, { settled: false });
+		unsettled.gateway.set(listed);
+		expect(unsettled.host.bridge.getCapabilities().rebindPending).toBe(true);
+		expect(unsettled.host.bridge.getCapabilities().keeperRecord).toBeUndefined();
+
+		const { gateway, host } = bridgeHost();
+		gateway.set(listed);
+		expect(host.bridge.getCapabilities().keeperRecord).toBe("lifetime");
+		gateway.beginRebind();
+		expect(host.bridge.getCapabilities()).toMatchObject({ rebindPending: true, protocol: { supported: false } });
+		expect(host.bridge.getCapabilities().keeperRecord).toBeUndefined();
+		// The bridge holds the field to protocol 3 itself, whatever sources it is handed.
+		const withoutProtocol3: GatewaySources = { ...listed, protocol: { supported: false, reason: "not_protocol_3" } };
+		gateway.set(withoutProtocol3);
+		expect(host.bridge.getCapabilities().keeperRecord).toBeUndefined();
+		gateway.set(listed);
+		expect(host.bridge.getCapabilities().keeperRecord).toBe("lifetime");
+		host.dispose();
+		expect(host.bridge.getCapabilities().keeperRecord).toBeUndefined();
 	});
 });
 

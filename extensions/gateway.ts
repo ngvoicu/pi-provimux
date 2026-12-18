@@ -50,6 +50,8 @@ export interface GatewaySources {
 	readonly read: boolean;
 	/** The formats the gateway pins for the effective caller key; empty unless protocol 3 succeeded for that key. */
 	readonly keeperPinFormats: readonly KeeperPinFormat[];
+	/** `"lifetime"` where a protocol-3 list says so (`keeper_record`); absent everywhere else. */
+	readonly keeperRecord?: "lifetime";
 	readonly status?: number;
 }
 
@@ -101,6 +103,15 @@ export function parseKeeperPinFormats(list: Readonly<Record<string, unknown>>): 
 	const value = list.keeper_pin;
 	if (!Array.isArray(value) || !value.every((name) => typeof name === "string")) return NO_KEEPER_PIN_FORMATS;
 	return Object.freeze(KEEPER_PIN_FORMATS.filter((format) => value.includes(format)));
+}
+
+/**
+ * The top-level `keeper_record` of a protocol-3 model list: `"lifetime"` when the gateway keeps its record of a
+ * conversation for the cache lifetime the conversation's requests state, where that is longer than its affinity TTL.
+ * Anything else, or no field (a gateway that predates it), says nothing.
+ */
+export function parseKeeperRecord(list: Readonly<Record<string, unknown>>): "lifetime" | undefined {
+	return list.keeper_record === "lifetime" ? "lifetime" : undefined;
 }
 
 function parseAccountKind(value: unknown): GatewayAccountKind | null {
@@ -228,12 +239,14 @@ export async function fetchGatewaySources(
 			const parsed = parseGatewayAccounts(item.accounts, id);
 			if (parsed.length > 0) accounts.set(id, parsed);
 		}
+		const keeperRecord = parseKeeperRecord(body);
 		return {
 			protocol: { supported: true, version: 3 },
 			owners,
 			accounts,
 			read: true,
 			keeperPinFormats: parseKeeperPinFormats(body),
+			...(keeperRecord ? { keeperRecord } : {}),
 			status: response.status,
 		};
 	} catch {
@@ -385,6 +398,10 @@ export class GatewayState {
 
 	keeperPinFormats(): readonly KeeperPinFormat[] {
 		return this.current.keeperPinFormats;
+	}
+
+	keeperRecord(): "lifetime" | undefined {
+		return this.current.keeperRecord;
 	}
 
 	accountsFor(modelId: string): readonly GatewayAccount[] | undefined {
