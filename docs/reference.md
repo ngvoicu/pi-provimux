@@ -53,10 +53,15 @@ Startup, `/login`, and `/provimux-refresh` run two parallel model-list fetches:
 
 | Gateway response | Protocol status | Behavior |
 |---|---|---|
-| HTTP `200`, `object: "list"`, `gateway_protocol: 3`, valid `data[]` | `{ supported: true, version: 3 }` | Parses `accounts[]` (`provider`, `kind`, `priority`, `host`, `forecast`), preserving `forecast: null` rows so undisclosed routes remain ambiguous. Enables protocol-3 inference header and receipt stripping. |
+| HTTP `200`, `object: "list"`, `gateway_protocol: 3`, valid `data[]` | `{ supported: true, version: 3 }` | Parses `accounts[]` (`provider`, `kind`, `priority`, `host`, `forecast`), preserving `forecast: null` rows so undisclosed routes remain ambiguous, and the top-level `keeper_pin` (below). Enables protocol-3 inference header and receipt stripping. |
 | HTTP `406 Not Acceptable` | `{ supported: false, reason: "http_406" }` | Home mode or unsupported revision. Issues one unnegotiated `GET {root}/v1/models` for `owned_by` only, warns once, disables protocol-3 header, sets `keeperPinSupported: false`. |
 | HTTP `200` without `gateway_protocol: 3` | `{ supported: false, reason: "not_protocol_3" }` | Plain CLIProxyAPI or Provimux `< 8.1.15-pmx.2`. Reads `owned_by` only, discards any `accounts`, disables protocol-3 header, sets `keeperPinSupported: false`. |
 | Network error / non-200 | `{ supported: false, reason: "unreachable" }` | Fails closed (`keeperPinSupported: false`); HTTP `401` surfaces via the Codex list request. |
+
+The top-level `keeper_pin` of a protocol-3 list names the formats the gateway pins for Keeper: `"messages"`
+(`/v1/provimux/keeper/messages`) and `"responses"` (`/v1/provimux/keeper/responses`). A list without it comes from a
+gateway that pins Claude Messages only (`["messages"]`); `[]` pins nothing, and so does any value that is not an array
+of strings. Names this version does not know are ignored. Every other row of the table pins nothing.
 
 Live gateway ingress enforces the installation account marker format `/^[as]\.[a-z2-7]{20}$/` on both
 `AccountForecast.account` and `AnsweredAttempt.account`.
@@ -173,15 +178,24 @@ includes canonicalized `agentDir` and optional `instanceScope`; `pi-provimux` re
   - `getReadingsCatalog()` / `ensureReadingsProviders(providers, { force, signal, shouldCommit })` — shared-first, in-flight coalesced shard
     loading per `(canonicalAgentDir, generation)` covering both gateway and direct Pi providers (at most 1 `/meta` and 1
     `/readings/{provider}` per generation across paired extensions).
-  - `getCapabilities()` — `{ protocol, rebindPending, keeperPinSupported, sessionRouteSupported, keeperMessagesUrl,
-    endpoints, getAuthHeaders() }`.
+  - `getCapabilities()` — `{ protocol, rebindPending, keeperPinSupported, keeperPinFormats, keeperOutcomesSupported,
+    sessionRouteSupported, keeperMessagesUrl, keeperResponsesUrl, endpoints, getAuthHeaders() }`. `keeperPinFormats`
+    lists the formats the gateway pins (`"messages"`, `"responses"`; empty while `rebindPending` or without protocol 3);
+    `keeperPinSupported` stays the Messages pin alone (`keeperPinFormats` includes `"messages"`). The keeper URLs are
+    the guarded endpoints on the connected gateway, given whether or not it pins that format.
   - `getModelRoute(modelId)` / `getAllModelRoutes()` — frozen `ModelRouteView` snapshots (`undefined` / empty while
     `rebindPending` or when protocol 3 is not active).
-  - `registerKeeperFetch(fetchFn, mode)` — instance-scoped `WeakMap` marking Keeper's inner fetch:
+  - `registerKeeperFetch(fetchFn, mode, onOutcome?)` — instance-scoped `WeakMap` marking Keeper's inner fetch:
     - `"guarded_messages"` (and any URL ending in `/v1/provimux/keeper/messages` or carrying `X-Provimux-Keeper-Pin`):
       bypasses `createProtocol3Fetch`, `AttemptTracker`, settlement, footer, and `onConfirmedTurnOutcome` so Keeper owns
       the single physical POST, local `412` refusal inspection, and native `message_stop` `provimux_account` check.
+    - `"guarded_responses"`: a pinned Responses summary. Tracked, not bypassed: it carries `X-Provimux-Protocol: 3`,
+      its `provimux_answered_attempt` receipt is stripped and reported to the fetch's `onOutcome` as a `keeper_paid`
+      outcome (never to `onConfirmedTurnOutcome`), and Pi sends it once (`maxRetries: 0`): a `412` refusal or any
+      other failure reaches Keeper's fetch and Pi as the gateway sent it, with no outcome. Register it only when
+      `keeperPinFormats` includes `"responses"`.
     - `"unpinned_responses"`: strips sideband receipts without emitting `"ordinary"` or `"builtin_warm"` turn outcomes.
+      A request to a guarded endpoint or carrying `X-Provimux-Keeper-Pin` passes untracked.
   - `onStartupUpdate(listener)` — fires when startup discovery, late reads, or `--api-key` rebinding settles.
   - `onConfirmedTurnOutcome(listener)` — fires once per completed turn strictly after the 5-gate completion rule passes.
   - `warmGuard` — `{ isAccountMarkedAgainst(account), getDeclaredLifetimes(modelId), setKeeperActive(active) }`.

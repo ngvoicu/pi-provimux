@@ -108,7 +108,7 @@ async function mapAt(at: string, catalog: ReadingsCatalog, fastMode: FastPrefere
 		readSources: async () => ({
 			protocol: { supported: true, version: 3 },
 			read: true,
-			keeperPinSupported: true,
+			keeperPinFormats: ["messages"],
 			owners: new Map(),
 			accounts: new Map([[ID, [account]]]),
 		}),

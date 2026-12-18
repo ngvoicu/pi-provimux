@@ -869,7 +869,7 @@ describe("rebindPending gating, unattributed_ordinary invalidation, and Keeper f
 			owners: new Map([["m", "anthropic"]]),
 			accounts: new Map(),
 			read: true,
-			keeperPinSupported: true,
+			keeperPinFormats: ["messages"],
 		});
 		const lifetimes = new CacheLifetimes({ rows: () => undefined, catalog: () => createReadingsCatalog(null, []) });
 		const mock = createMockPi();
@@ -1052,7 +1052,7 @@ describe("rebindPending gating, unattributed_ordinary invalidation, and Keeper f
 			owners: new Map([["claude-opus-5-5", "anthropic"]]),
 			accounts: new Map(),
 			read: true,
-			keeperPinSupported: true,
+			keeperPinFormats: ["messages"],
 		});
 		const host = new ProvimuxBridgeHost({
 			pi: createMockPi().pi,
@@ -1438,7 +1438,7 @@ describe("keeper_paid outcomes reach the per-fetch onOutcome", () => {
 			owners: new Map(),
 			accounts: new Map(),
 			protocol: { supported: true, version: 3 },
-			keeperPinSupported: true,
+			keeperPinFormats: ["messages"],
 			endpoints: null,
 		} as never);
 		const readingsClient = new ReadingsClient({ agentDir: dir, offline: () => true });

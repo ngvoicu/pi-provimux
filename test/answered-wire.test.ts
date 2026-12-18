@@ -211,7 +211,7 @@ async function setupBridge(protocol3: boolean) {
 						["gpt-6.1-sol", [{ provider: "codex", kind: "oauth", priority: 0, host: null, forecast: null }]],
 					]),
 					read: true,
-					keeperPinSupported: true,
+					keeperPinFormats: ["messages"],
 				}
 			: emptyGatewaySources("not_protocol_3"),
 	);

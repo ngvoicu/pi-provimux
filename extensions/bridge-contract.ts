@@ -4,7 +4,7 @@
  */
 import type { TurnOperationKind, UnattributedReason, UsageCounts } from "./attempt-tracker.ts";
 import type { PROVIDER_ID } from "./config.ts";
-import type { GatewayProtocolStatus } from "./gateway.ts";
+import type { GatewayProtocolStatus, KeeperPinFormat } from "./gateway.ts";
 import type { DeclaredLifetimes } from "./lifetimes.ts";
 import type { KeeperFetchMode } from "./protocol3-transport.ts";
 import type {
@@ -18,7 +18,7 @@ import type {
 	RequestFacts,
 } from "./readings/index.ts";
 
-export type { GatewayProtocolStatus, KeeperFetchMode, TurnOperationKind };
+export type { GatewayProtocolStatus, KeeperFetchMode, KeeperPinFormat, TurnOperationKind };
 
 export const PROVIMUX_BRIDGE_CHANNEL = "provimux:bridge:v4" as const;
 export const PROVIMUX_BRIDGE_VERSION = 4 as const;
@@ -44,15 +44,21 @@ export interface GatewayEndpointsView {
 	readonly responsesBaseUrl: string;
 	readonly inferenceBaseUrl: string;
 	readonly keeperMessagesUrl: string;
+	readonly keeperResponsesUrl: string;
 }
 
 export interface GatewayCapabilities {
 	readonly protocol: GatewayProtocolStatus;
 	readonly rebindPending: boolean;
+	/** The gateway pins Claude Messages: `keeperPinFormats` includes `"messages"`. */
 	readonly keeperPinSupported: boolean;
+	/** Every format the gateway pins; empty while rebinding, without protocol 3, or when the gateway pins none. */
+	readonly keeperPinFormats: readonly KeeperPinFormat[];
 	readonly keeperOutcomesSupported: boolean;
 	readonly sessionRouteSupported: boolean;
+	/** The guarded endpoint of each format, known whenever the gateway address is; whether it pins is `keeperPinFormats`. */
 	readonly keeperMessagesUrl: string | null;
+	readonly keeperResponsesUrl: string | null;
 	readonly endpoints: GatewayEndpointsView | null;
 	getAuthHeaders(): { readonly Authorization: string } | null;
 }

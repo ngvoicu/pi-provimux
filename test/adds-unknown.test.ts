@@ -131,7 +131,7 @@ describe("bridge v3 ModelRouteView account forecasts", () => {
 			owners: new Map([["large", "anthropic"]]),
 			accounts: new Map([["large", [...accounts, undisclosed]]]),
 			read: true,
-			keeperPinSupported: true,
+			keeperPinFormats: ["messages"],
 		});
 		const host = new ProvimuxBridgeHost({
 			pi: { on: vi.fn() } as unknown as ExtensionAPI,

@@ -248,7 +248,7 @@ describe("fetchModelSources / fetchGatewaySources", () => {
 		expect(fetchMock.mock.calls.map((call) => String(call[0]))).toEqual(["http://cpa/v1/models"]);
 		expect(hasProtocol3Header(fetchMock.mock.calls[0]?.[1]?.headers)).toBe(true);
 		expect(sources.protocol).toEqual({ supported: true, version: 3 });
-		expect(sources.keeperPinSupported).toBe(true);
+		expect(sources.keeperPinFormats).toEqual(["messages"]);
 		expect(sources.owners.get("model-a")).toBe("anthropic");
 		expect(sources.owners.get("model-b")).toBe("openai");
 		expect(sources.accounts.get("model-a")).toEqual([
@@ -286,7 +286,7 @@ describe("fetchModelSources / fetchGatewaySources", () => {
 			{ url: "http://gw/v1/models", p3: false },
 		]);
 		expect(sources.protocol).toEqual({ supported: false, reason: "http_406" });
-		expect(sources.keeperPinSupported).toBe(false);
+		expect(sources.keeperPinFormats).toEqual([]);
 		expect(sources.owners.get("opus")).toBe("anthropic");
 		expect(sources.accounts.size).toBe(0);
 	});
@@ -363,7 +363,7 @@ describe("Provimux Protocol 3 model discovery", () => {
 		expect(asked).toEqual(["http://gw/v1/models"]);
 		expect(sources.read).toBe(true);
 		expect(sources.protocol).toEqual({ supported: false, reason: "not_protocol_3" });
-		expect(sources.keeperPinSupported).toBe(false);
+		expect(sources.keeperPinFormats).toEqual([]);
 		expect(sources.owners.get("opus")).toBe("anthropic");
 		expect(sources.accounts.size).toBe(0);
 	});

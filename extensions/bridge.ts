@@ -31,8 +31,8 @@ import {
 	type WarmGuardView,
 } from "./bridge-contract.ts";
 import { PROVIMUX_CODEX_API } from "./codex-stream.ts";
-import { keeperMessagesUrlFor, PROVIDER_ID, resolveEndpoints } from "./config.ts";
-import type { GatewayAccount, GatewayState } from "./gateway.ts";
+import { keeperUrlFor, PROVIDER_ID, resolveEndpoints } from "./config.ts";
+import { type GatewayAccount, type GatewayState, NO_KEEPER_PIN_FORMATS } from "./gateway.ts";
 import type { PiProviderModel } from "./model-map.ts";
 import { resolveBillingRegion } from "./model-prices.ts";
 import {
@@ -86,7 +86,8 @@ function endpointsForConnection(connection: StartConnection | undefined): Gatewa
 			messagesBaseUrl: endpoints.messagesBaseUrl,
 			responsesBaseUrl: endpoints.responsesBaseUrl,
 			inferenceBaseUrl: endpoints.inferenceBaseUrl,
-			keeperMessagesUrl: keeperMessagesUrlFor(endpoints),
+			keeperMessagesUrl: keeperUrlFor(endpoints, "messages"),
+			keeperResponsesUrl: keeperUrlFor(endpoints, "responses"),
 		});
 	} catch {
 		return null;
@@ -117,9 +118,11 @@ const DISPOSED_CAPABILITIES: GatewayCapabilities = Object.freeze({
 	protocol: { supported: false, reason: "not_configured" } as const,
 	rebindPending: false,
 	keeperPinSupported: false,
+	keeperPinFormats: NO_KEEPER_PIN_FORMATS,
 	keeperOutcomesSupported: false,
 	sessionRouteSupported: false,
 	keeperMessagesUrl: null,
+	keeperResponsesUrl: null,
 	endpoints: null,
 	getAuthHeaders: () => null,
 });
@@ -362,27 +365,33 @@ export class ProvimuxBridgeHost {
 	private capabilities(): GatewayCapabilities {
 		if (this.disposed) return DISPOSED_CAPABILITIES;
 		const endpoints = endpointsForConnection(this.options.getConnection());
-		const keeperMessagesUrl = endpoints?.keeperMessagesUrl ?? null;
+		const keeperUrls = {
+			keeperMessagesUrl: endpoints?.keeperMessagesUrl ?? null,
+			keeperResponsesUrl: endpoints?.keeperResponsesUrl ?? null,
+		};
 		if (this.isRebindPending()) {
 			return Object.freeze({
 				protocol: { supported: false, reason: "rebind_pending" } as const,
 				rebindPending: true,
 				keeperPinSupported: false,
+				keeperPinFormats: NO_KEEPER_PIN_FORMATS,
 				keeperOutcomesSupported: false,
 				sessionRouteSupported: false,
-				keeperMessagesUrl,
+				...keeperUrls,
 				endpoints,
 				getAuthHeaders: () => null,
 			});
 		}
 		const protocol = this.options.gateway.protocol();
+		const keeperPinFormats = protocol.supported ? this.options.gateway.keeperPinFormats() : NO_KEEPER_PIN_FORMATS;
 		return Object.freeze({
 			protocol,
 			rebindPending: false,
-			keeperPinSupported: protocol.supported && this.options.gateway.keeperPinSupported(),
+			keeperPinSupported: keeperPinFormats.includes("messages"),
+			keeperPinFormats,
 			keeperOutcomesSupported: true,
 			sessionRouteSupported: protocol.supported,
-			keeperMessagesUrl,
+			...keeperUrls,
 			endpoints,
 			getAuthHeaders: () => {
 				if (this.disposed || this.isRebindPending()) return null;

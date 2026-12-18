@@ -1,8 +1,9 @@
 /**
  * Wrap Pi's native API providers (`anthropic-messages`, `openai-responses`) once per process and dispatch each
- * call to the instance that registered the model, letting guarded Keeper sends through unwrapped.
+ * call to the instance that registered the model, letting guarded Keeper Messages sends through unwrapped.
  */
 import type { TransportModelLike } from "./attempt-tracker.ts";
+import { isGuardedKeeperModel } from "./protocol3-transport.ts";
 import { isObj } from "./readings/validate.ts";
 import {
 	type ApiImplementation,
@@ -22,8 +23,7 @@ function hasAuthorizationHeader(headers: unknown): boolean {
 	return false;
 }
 
-const KEEPER_MESSAGES_PATH_PATTERN = /\/v1\/provimux\/keeper\/messages\/?(?:[?#]|$)/;
-
+/** A guarded Messages send, which Keeper carries itself. A guarded Responses send is tracked, so it is not one. */
 function isGuardedKeeperCall(
 	model: TransportModelLike,
 	callOptions: Record<string, unknown> | undefined,
@@ -33,8 +33,8 @@ function isGuardedKeeperCall(
 	if (callerFetch && binding.isKeeperFetch(callerFetch) === "guarded_messages") return true;
 	const baseUrl = typeof model.baseUrl === "string" ? model.baseUrl.trim() : "";
 	if (!baseUrl) return false;
+	if (isGuardedKeeperModel(model)) return true;
 	const keeperUrl = binding.keeperMessagesUrl();
-	if (KEEPER_MESSAGES_PATH_PATTERN.test(baseUrl)) return true;
 	return keeperUrl !== undefined && baseUrl.replace(/\/+$/, "") === keeperUrl;
 }
 
@@ -120,7 +120,7 @@ export function ensureNativeApiWrap(api: string, getApiProvider: (api: string) =
 
 /**
  * Wrap one of Pi's native API providers (`anthropic-messages`, `openai-responses`) in `runtime.apiWraps`,
- * dispatching strictly by `model[runtime.modelBindingKey]` and bypassing guarded Keeper sends BEFORE
+ * dispatching strictly by `model[runtime.modelBindingKey]` and bypassing guarded Keeper Messages sends BEFORE
  * constructing `AttemptTracker` or `createProtocol3Fetch`.
  */
 export function registerNativeApiWrap(options: {

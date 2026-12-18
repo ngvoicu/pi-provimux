@@ -8,13 +8,7 @@ import {
 	type ProvimuxCodexStreamSimple,
 	wrapStreamForServiceTier,
 } from "./codex-stream.ts";
-import {
-	ANTHROPIC_MESSAGES_API,
-	keeperMessagesUrlFor,
-	OPENAI_RESPONSES_API,
-	PROVIDER_ID,
-	resolveEndpoints,
-} from "./config.ts";
+import { ANTHROPIC_MESSAGES_API, keeperUrlFor, OPENAI_RESPONSES_API, PROVIDER_ID, resolveEndpoints } from "./config.ts";
 import type { FastModeController } from "./fast.ts";
 import type { GatewayState } from "./gateway.ts";
 import { ensureNativeApiWrap, registerNativeApiWrap } from "./native-api-wrap.ts";
@@ -68,7 +62,7 @@ export function createInstanceTransport(options: {
 			const baseUrlInput = options.startState.record?.connection?.baseUrlInput;
 			if (!baseUrlInput) return undefined;
 			try {
-				return keeperMessagesUrlFor(resolveEndpoints(baseUrlInput));
+				return keeperUrlFor(resolveEndpoints(baseUrlInput), "messages");
 			} catch {
 				return undefined;
 			}

@@ -4,6 +4,17 @@ To update an installed pi-provimux to any version below: `pi update --extension 
 `pi update --extension git:github.com/ngvoicu/pi-provimux` for a Git install), then restart each Pi that is open (quit
 it and start it again; `/reload` is not enough). A bare `pi update` updates Pi itself, not this extension.
 
+## Unreleased
+
+**Keeper can pin an OpenAI Responses summary.** Where a protocol-3 gateway lists `keeper_pin: ["messages",
+"responses"]` on its model list, the bridge says so: `getCapabilities()` gains `keeperPinFormats` and
+`keeperResponsesUrl` (`<root>/v1/provimux/keeper/responses`), and `registerKeeperFetch` accepts `"guarded_responses"`.
+Such a summary is tracked like an unpinned one: it carries `X-Provimux-Protocol: 3`, and its receipt goes to Keeper
+alone as a `keeper_paid` outcome. Unlike an unpinned one, it is sent once, whatever retries the caller asked for, so a
+`412` refusal or a failure reaches Keeper as the gateway sent it. `keeperPinSupported` still means the Messages pin. A
+gateway that lists no `keeper_pin` pins Messages only, as before; a value other than an array of strings pins
+nothing. Ordinary `/v1/responses` turns send the same bytes as before.
+
 ## 105.1.7
 
 **`providers.dev` API v3 only.** Readings come from `https://providers.dev/api/v3` (`/meta` and

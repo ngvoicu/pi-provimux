@@ -27,6 +27,13 @@ export type GatewayProtocolStatus =
 
 export type GatewayAccountKind = "oauth" | "apikey" | "unknown";
 
+/** A request format a Provimux keeper pin can guard: Claude Messages or OpenAI Responses. */
+export type KeeperPinFormat = "messages" | "responses";
+
+const KEEPER_PIN_FORMATS: readonly KeeperPinFormat[] = ["messages", "responses"];
+const LEGACY_KEEPER_PIN_FORMATS: readonly KeeperPinFormat[] = Object.freeze(["messages"]);
+export const NO_KEEPER_PIN_FORMATS: readonly KeeperPinFormat[] = Object.freeze([]);
+
 export interface GatewayAccount {
 	readonly provider: string;
 	readonly kind: GatewayAccountKind;
@@ -41,8 +48,8 @@ export interface GatewaySources {
 	readonly owners: Map<string, string>;
 	readonly accounts: Map<string, readonly GatewayAccount[]>;
 	readonly read: boolean;
-	/** True only when protocol 3 succeeded for the effective caller key on a local-account gateway. */
-	readonly keeperPinSupported: boolean;
+	/** The formats the gateway pins for the effective caller key; empty unless protocol 3 succeeded for that key. */
+	readonly keeperPinFormats: readonly KeeperPinFormat[];
 	readonly status?: number;
 }
 
@@ -84,6 +91,18 @@ export function parseLiveAnsweredAttempt(value: unknown): AnsweredAttempt | null
 	}
 }
 
+/**
+ * The formats a protocol-3 model list pins, from its top-level `keeper_pin`. A list without the field comes from a
+ * gateway that pins Claude Messages only. A field other than an array of strings pins nothing; names this version
+ * does not know are ignored.
+ */
+export function parseKeeperPinFormats(list: Readonly<Record<string, unknown>>): readonly KeeperPinFormat[] {
+	if (!Object.hasOwn(list, "keeper_pin")) return LEGACY_KEEPER_PIN_FORMATS;
+	const value = list.keeper_pin;
+	if (!Array.isArray(value) || !value.every((name) => typeof name === "string")) return NO_KEEPER_PIN_FORMATS;
+	return Object.freeze(KEEPER_PIN_FORMATS.filter((format) => value.includes(format)));
+}
+
 function parseAccountKind(value: unknown): GatewayAccountKind | null {
 	return value === "oauth" || value === "apikey" || value === "unknown" ? value : null;
 }
@@ -120,7 +139,7 @@ export function emptyGatewaySources(
 		owners: options?.owners ? new Map(options.owners) : new Map(),
 		accounts: new Map(),
 		read: options?.read ?? false,
-		keeperPinSupported: false,
+		keeperPinFormats: NO_KEEPER_PIN_FORMATS,
 		...(options?.status !== undefined ? { status: options.status } : {}),
 	};
 }
@@ -214,7 +233,7 @@ export async function fetchGatewaySources(
 			owners,
 			accounts,
 			read: true,
-			keeperPinSupported: true,
+			keeperPinFormats: parseKeeperPinFormats(body),
 			status: response.status,
 		};
 	} catch {
@@ -364,8 +383,8 @@ export class GatewayState {
 		return this.current.protocol.supported && this.current.protocol.version === 3;
 	}
 
-	keeperPinSupported(): boolean {
-		return this.current.keeperPinSupported;
+	keeperPinFormats(): readonly KeeperPinFormat[] {
+		return this.current.keeperPinFormats;
 	}
 
 	accountsFor(modelId: string): readonly GatewayAccount[] | undefined {

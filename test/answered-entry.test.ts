@@ -72,7 +72,7 @@ describe("Protocol-3 model discovery", () => {
 		const sources = await fetchGatewaySources("http://gw/v1/models", "k");
 		expect(seen).toEqual([{ url: "http://gw/v1/models", p3: true }]);
 		expect(sources.protocol).toEqual({ supported: true, version: 3 });
-		expect(sources.keeperPinSupported).toBe(true);
+		expect(sources.keeperPinFormats).toEqual(["messages"]);
 		const accounts = sources.accounts.get("claude-fable-5-2")!;
 		expect(accounts).toEqual([
 			{
@@ -123,7 +123,7 @@ describe("Protocol-3 model discovery", () => {
 		const sources = await fetchGatewaySources("http://gw/v1/models", "k");
 		expect(sources.read).toBe(true);
 		expect(sources.protocol).toEqual({ supported: false, reason: "not_protocol_3" });
-		expect(sources.keeperPinSupported).toBe(false);
+		expect(sources.keeperPinFormats).toEqual([]);
 		expect(sources.accounts.size).toBe(0);
 	});
 });
@@ -215,7 +215,7 @@ describe("ProvimuxBridgeHost routes and post-completion outcomes", () => {
 			owners: new Map([["claude-fable-5-2", "anthropic"]]),
 			accounts: new Map([["claude-fable-5-2", loginAcct]]),
 			read: true,
-			keeperPinSupported: true,
+			keeperPinFormats: ["messages"],
 		};
 		const { host, bridge } = setup(sources);
 		expect(bridge.getModelRoute("claude-fable-5-2")?.accounts).toEqual(loginAcct);

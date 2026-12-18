@@ -5,6 +5,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { chmodSync, mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { FastPreference } from "./fast.ts";
+import type { KeeperPinFormat } from "./gateway.ts";
 import { readingsCachePath } from "./readings/cache.ts";
 
 export const OFF_LEVEL = "none";
@@ -196,9 +197,15 @@ export function resolveEndpoints(baseUrlInput: string): ResolvedEndpoints {
 	};
 }
 
-/** Full guarded Keeper messages endpoint URL for resolved gateway endpoints. */
-export function keeperMessagesUrlFor(endpoints: Pick<ResolvedEndpoints, "messagesBaseUrl">): string {
-	return `${endpoints.messagesBaseUrl}/v1/provimux/keeper/messages`;
+/** The gateway path of the guarded Keeper endpoint for each format a keeper pin can guard. */
+export const KEEPER_PIN_PATHS = {
+	messages: "/v1/provimux/keeper/messages",
+	responses: "/v1/provimux/keeper/responses",
+} as const satisfies Record<KeeperPinFormat, string>;
+
+/** Full guarded Keeper endpoint URL of one format for resolved gateway endpoints. */
+export function keeperUrlFor(endpoints: Pick<ResolvedEndpoints, "messagesBaseUrl">, format: KeeperPinFormat): string {
+	return `${endpoints.messagesBaseUrl}${KEEPER_PIN_PATHS[format]}`;
 }
 
 /** Target base URL for a registered model by its Pi adapter API id. */

@@ -111,7 +111,7 @@ async function loadModels(
 			readSources: async () => ({
 				protocol: { supported: true, version: 3 },
 				read: true,
-				keeperPinSupported: true,
+				keeperPinFormats: ["messages"],
 				owners: new Map(entries.flatMap((e) => (e.owned_by ? [[e.id, e.owned_by] as const] : []))),
 				accounts: new Map(entries.map((e) => [e.id, e.accounts])),
 			}),

@@ -121,7 +121,7 @@ describe("GatewayState: Protocol-3 state & rebind_pending", () => {
 		owners: new Map([["m", "anthropic"]]),
 		accounts: new Map([["m", [account(entry)]]]),
 		read: true,
-		keeperPinSupported: true,
+		keeperPinFormats: ["messages"],
 	});
 
 	it("notifies listeners on state change and clears forecasts synchronously into rebind_pending", () => {
@@ -139,7 +139,7 @@ describe("GatewayState: Protocol-3 state & rebind_pending", () => {
 		expect(gateway.isProtocol3()).toBe(false);
 		expect(gateway.sources().protocol).toEqual({ supported: false, reason: "rebind_pending" });
 		expect(gateway.sources().accounts.size).toBe(0);
-		expect(gateway.sources().keeperPinSupported).toBe(false);
+		expect(gateway.sources().keeperPinFormats).toEqual([]);
 		expect(gateway.sources().owners.get("m")).toBe("anthropic");
 	});
 

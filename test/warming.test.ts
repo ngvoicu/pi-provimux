@@ -210,7 +210,7 @@ async function load(
 			readSources: async () => ({
 				protocol: { supported: true, version: 3 },
 				read: true,
-				keeperPinSupported: true,
+				keeperPinFormats: ["messages"],
 				owners: new Map(models.map((one) => [one.id, one.owned_by])),
 				accounts: new Map(models.map((one) => [one.id, one.accounts])),
 			}),

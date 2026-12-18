@@ -69,7 +69,7 @@ async function namesOf(listed: Listed[], catalog = officialCatalog()): Promise<R
 		readSources: async () => ({
 			protocol: { supported: true, version: 3 },
 			read: true,
-			keeperPinSupported: true,
+			keeperPinFormats: ["messages"],
 			owners: new Map(),
 			accounts: new Map(listed.map((model) => [model.slug, model.accounts])),
 		}),

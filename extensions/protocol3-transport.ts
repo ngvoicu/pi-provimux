@@ -9,6 +9,7 @@ import {
 	type TransportModelLike,
 	type TurnOutcomeEvent,
 } from "./attempt-tracker.ts";
+import { KEEPER_PIN_PATHS } from "./config.ts";
 import { PROVIMUX_PROTOCOL_HEADER, PROVIMUX_PROTOCOL_VERSION } from "./gateway.ts";
 import { isObj } from "./readings/validate.ts";
 import { getRuntime } from "./runtime.ts";
@@ -22,9 +23,13 @@ type AdapterResponse = { status: number; headers: Record<string, string> };
 export const PROVIMUX_ANSWERED_ATTEMPT_FIELD = "provimux_answered_attempt" as const;
 export const PROVIMUX_REQUEST_ID_FIELD = "provimux_request_id" as const;
 export const PROVIMUX_KEEPER_PIN_HEADER = "x-provimux-keeper-pin" as const;
-export const PROVIMUX_KEEPER_MESSAGES_PATH = "/v1/provimux/keeper/messages" as const;
 
-export type KeeperFetchMode = "guarded_messages" | "unpinned_responses";
+/**
+ * How a fetch Keeper registered is carried. `guarded_messages` passes untouched: Keeper reads its own receipt.
+ * `guarded_responses` (a pinned Responses summary) and `unpinned_responses` are tracked as `keeper_paid`, with the
+ * protocol-3 receipt reported to Keeper alone.
+ */
+export type KeeperFetchMode = "guarded_messages" | "guarded_responses" | "unpinned_responses";
 export type StreamTransportConfig = {
 	readonly providerId: string;
 	readonly isProtocol3: () => boolean;
@@ -39,7 +44,10 @@ export type StreamTransportConfig = {
 };
 
 const PROTOCOL_3_HEADER_VALUE = String(PROVIMUX_PROTOCOL_VERSION);
-const KEEPER_MESSAGES_PATH_PATTERN = /\/v1\/provimux\/keeper\/messages\/?(?:[?#]|$)/;
+/** A keeper path at the end of a URL's path, before any query or fragment. */
+const keeperPathPattern = (path: string) => new RegExp(`${path}/?(?:[?#]|$)`);
+const KEEPER_MESSAGES_PATH_PATTERN = keeperPathPattern(KEEPER_PIN_PATHS.messages);
+const KEEPER_RESPONSES_PATH_PATTERN = keeperPathPattern(KEEPER_PIN_PATHS.responses);
 
 const urlOf = (input: FetchInput): string => {
 	if (input instanceof Request) return input.url;
@@ -50,13 +58,19 @@ const urlOf = (input: FetchInput): string => {
 export const isGuardedKeeperModel = (model: { baseUrl?: unknown }) =>
 	typeof model.baseUrl === "string" && KEEPER_MESSAGES_PATH_PATTERN.test(model.baseUrl.trim());
 
-export const isGuardedKeeperTarget = (input: FetchInput, init?: RequestInit): boolean =>
-	KEEPER_MESSAGES_PATH_PATTERN.test(urlOf(input)) ||
-	(input instanceof Request && input.headers.has(PROVIMUX_KEEPER_PIN_HEADER)) ||
-	Boolean(init?.headers && new Headers(init.headers).has(PROVIMUX_KEEPER_PIN_HEADER));
+/** A request to either guarded Keeper endpoint, or one carrying a keeper pin. */
+export const isGuardedKeeperTarget = (input: FetchInput, init?: RequestInit): boolean => {
+	const url = urlOf(input);
+	return (
+		KEEPER_MESSAGES_PATH_PATTERN.test(url) ||
+		KEEPER_RESPONSES_PATH_PATTERN.test(url) ||
+		(input instanceof Request && input.headers.has(PROVIMUX_KEEPER_PIN_HEADER)) ||
+		Boolean(init?.headers && new Headers(init.headers).has(PROVIMUX_KEEPER_PIN_HEADER))
+	);
+};
 
 export const classifyOperation = (options?: Record<string, unknown>, mode?: KeeperFetchMode): InternalOperationKind => {
-	if (mode === "unpinned_responses") return "keeper_paid";
+	if (mode === "unpinned_responses" || mode === "guarded_responses") return "keeper_paid";
 	if (options?.maxTokens === 1 && options?.disableContinuation === true) return "builtin_warm";
 	return "ordinary";
 };
@@ -73,14 +87,19 @@ function withProtocol3Header(input: FetchInput, init?: RequestInit): [FetchInput
 	return [new Request(input, { headers }), init ? initWithoutHeaders : undefined];
 }
 
+/**
+ * The fetch a tracked attempt sends through. A guarded Keeper target passes untouched and untracked, except under
+ * `guarded_responses`, whose pinned send is tracked like any other so its receipt reaches Keeper.
+ */
 export function createProtocol3Fetch(
 	baseFetch: typeof fetch | undefined,
 	tracker: AttemptTracker,
-	options: { readonly protocol3Enabled: boolean },
+	options: { readonly protocol3Enabled: boolean; readonly keeperMode?: KeeperFetchMode },
 ): typeof fetch {
 	const send = baseFetch ?? globalThis.fetch;
+	const tracksGuardedTargets = options.keeperMode === "guarded_responses";
 	return (async (input: FetchInput, init?: RequestInit): Promise<Response> => {
-		if (isGuardedKeeperTarget(input, init)) {
+		if (!tracksGuardedTargets && isGuardedKeeperTarget(input, init)) {
 			tracker.markBypassed();
 			return send(input, init);
 		}
@@ -170,7 +189,9 @@ export function wrapStreamWithProtocol3<M extends TransportModelLike, C, O exten
 			...callerOptions,
 			...(startupApiKey !== undefined && { apiKey: startupApiKey }),
 			...(headers !== undefined && { headers }),
-			fetch: createProtocol3Fetch(callerFetch, tracker, { protocol3Enabled: protocol3 }),
+			// A pinned send goes out once: a refusal or failure is the answer, never a cue to send it again.
+			...(keeperMode === "guarded_responses" && { maxRetries: 0 }),
+			fetch: createProtocol3Fetch(callerFetch, tracker, { protocol3Enabled: protocol3, keeperMode }),
 			onPayload: async (payload: unknown, hookModel: unknown) => {
 				const replacement = await (callerOptions.onPayload as CallerHook<unknown>)?.(payload, hookModel);
 				tracker.setSentBody(replacement === undefined ? payload : replacement);

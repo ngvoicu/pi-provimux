@@ -68,7 +68,6 @@ export interface StartRecord {
 	readingsClient: ReadingsClient;
 	listsCredentials?: boolean;
 	protocol?: GatewayProtocolStatus;
-	keeperPinSupported?: boolean;
 }
 
 /** Process startup state scoped strictly to one `(canonicalAgentDir, instanceScope)`. */
@@ -290,7 +289,6 @@ export function recordOf(
 		initialApiKey: connection.apiKey,
 		listsCredentials: hold ? false : loaded.listsCredentials,
 		protocol: effectiveSources.protocol,
-		keeperPinSupported: hold ? false : effectiveSources.keeperPinSupported,
 	};
 }
 
@@ -306,7 +304,6 @@ function finishLateRead(state: ProcessStart, record: StartRecord, late: CatalogR
 		} else {
 			record.sources = adopted;
 			record.protocol = adopted.protocol;
-			record.keeperPinSupported = adopted.keeperPinSupported;
 			if (adopted.accounts.size > 0) record.listsCredentials = true;
 		}
 	}
@@ -331,7 +328,6 @@ export async function loadStart(
 		catalog: initialCatalog,
 		readingsClient,
 		protocol: { supported: false, reason: offline ? "offline_no_protocol_3" : "not_configured" },
-		keeperPinSupported: false,
 	};
 	const holdForRebind = hasCliApiKeyFlag();
 	try {
@@ -432,7 +428,6 @@ function releaseHeldStartup(record: StartRecord, offline: boolean): void {
 		sources: released,
 		startupSources: undefined,
 		protocol: released.protocol,
-		keeperPinSupported: released.keeperPinSupported,
 		listsCredentials: released.accounts.size > 0,
 	});
 }
@@ -477,13 +472,12 @@ export async function settleSessionStartKey(
 			sources: pending,
 			startupSources: undefined,
 			protocol: pending.protocol,
-			keeperPinSupported: false,
 			listsCredentials: false,
 		});
 		notifyStartListeners(state);
 		if (offline) {
 			const failClosed = emptyGatewaySources("offline_key_changed", { owners });
-			Object.assign(record, { sources: failClosed, protocol: failClosed.protocol, keeperPinSupported: false });
+			Object.assign(record, { sources: failClosed, protocol: failClosed.protocol });
 			state.requestKeySettled = true;
 			notifyStartListeners(state);
 			return;
@@ -505,14 +499,12 @@ export async function settleSessionStartKey(
 				catalog: record.readingsClient.getCatalog(),
 				sources: rebound,
 				protocol: rebound.protocol,
-				keeperPinSupported: rebound.keeperPinSupported,
 				listsCredentials: rebound.accounts.size > 0,
 			});
 		} else {
 			Object.assign(record, {
 				sources: rebound,
 				protocol: rebound.protocol,
-				keeperPinSupported: false,
 				listsCredentials: false,
 			});
 		}

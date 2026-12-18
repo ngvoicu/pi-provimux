@@ -42,7 +42,7 @@ import {
 	PROVIMUX_CODEX_API,
 	patchCodexSource,
 } from "../extensions/codex-stream.ts";
-import { CONFIG_FILE_NAME } from "../extensions/config.ts";
+import { CONFIG_FILE_NAME, KEEPER_PIN_PATHS } from "../extensions/config.ts";
 import { fetchGatewaySources, parseLiveAccountForecast, parseLiveAnsweredAttempt } from "../extensions/gateway.ts";
 import providerExtension from "../extensions/index.ts";
 import { CLIENT_PATH } from "../extensions/lifetimes.ts";
@@ -50,7 +50,6 @@ import type { PiProviderModel } from "../extensions/model-map.ts";
 import {
 	createProtocol3Fetch,
 	type KeeperFetchMode,
-	PROVIMUX_KEEPER_MESSAGES_PATH,
 	PROVIMUX_KEEPER_PIN_HEADER,
 	wrapStreamWithProtocol3,
 } from "../extensions/protocol3-transport.ts";
@@ -198,7 +197,7 @@ describe("1. Gateway Protocol 3 discovery & live ingress boundary", () => {
 			{ url: "http://gw.invalid/v1/models", p3: false },
 		]);
 		expect(res406.protocol).toEqual({ supported: false, reason: "http_406" });
-		expect(res406.keeperPinSupported).toBe(false);
+		expect(res406.keeperPinFormats).toEqual([]);
 		expect(res406.owners.get("m1")).toBe("anthropic");
 		expect(res406.accounts.size).toBe(0);
 
@@ -211,7 +210,7 @@ describe("1. Gateway Protocol 3 discovery & live ingress boundary", () => {
 		);
 		const resLegacy = await fetchGatewaySources("http://gw.invalid/v1/models", "sk-1");
 		expect(resLegacy.protocol).toEqual({ supported: false, reason: "not_protocol_3" });
-		expect(resLegacy.keeperPinSupported).toBe(false);
+		expect(resLegacy.keeperPinFormats).toEqual([]);
 		expect(resLegacy.owners.get("m1")).toBe("openai");
 		expect(resLegacy.accounts.size).toBe(0);
 	});
@@ -289,7 +288,7 @@ describe("1. Gateway Protocol 3 discovery & live ingress boundary", () => {
 		// Before session_start: keyA's forecasts MUST be held behind rebind_pending (zero leak!).
 		const before = startRecord(dir1)!;
 		expect(before.protocol).toEqual({ supported: false, reason: "rebind_pending" });
-		expect(before.keeperPinSupported).toBe(false);
+		expect(before.sources?.keeperPinFormats).toEqual([]);
 		expect(before.sources?.accounts.size).toBe(0);
 
 		const ctxKeyB = {
@@ -305,7 +304,7 @@ describe("1. Gateway Protocol 3 discovery & live ingress boundary", () => {
 		const after = startRecord(dir1)!;
 		expect(after.connection?.apiKey).toBe("sk-key-b");
 		expect(after.protocol).toEqual({ supported: true, version: 3 });
-		expect(after.keeperPinSupported).toBe(true);
+		expect(after.sources?.keeperPinFormats).toEqual(["messages"]);
 		expect(after.sources?.accounts.get("m1")?.[0]?.forecast?.account).toBe(acctB);
 		expect(after.sources?.accounts.get("m1")?.[0]?.forecast?.answered).toEqual(["acme-plan/acme-large"]);
 		// New provider shard (`acme-plan`) was loaded into the catalog on rebind!
@@ -347,7 +346,7 @@ describe("1. Gateway Protocol 3 discovery & live ingress boundary", () => {
 		const after406 = startRecord(dir2)!;
 		expect(after406.connection?.apiKey).toBe("sk-key-b");
 		expect(after406.protocol).toEqual({ supported: false, reason: "http_406" });
-		expect(after406.keeperPinSupported).toBe(false);
+		expect(after406.sources?.keeperPinFormats).toEqual([]);
 		expect(after406.sources?.accounts.size).toBe(0);
 
 		// Case 3: PI_OFFLINE=1 + runtime key differs from initialKey -> fail closed (`offline_key_changed`)!
@@ -369,7 +368,7 @@ describe("1. Gateway Protocol 3 discovery & live ingress boundary", () => {
 		const afterOffline = startRecord(dir3)!;
 		expect(afterOffline.connection?.apiKey).toBe("sk-key-b");
 		expect(afterOffline.protocol).toEqual({ supported: false, reason: "offline_key_changed" });
-		expect(afterOffline.keeperPinSupported).toBe(false);
+		expect(afterOffline.sources?.keeperPinFormats).toEqual([]);
 		expect(afterOffline.sources?.accounts.size).toBe(0);
 	});
 });
@@ -594,7 +593,7 @@ describe("2. Protocol-3 transport stripping, header gating, and guarded Keeper p
 			onOutcome: (e) => outcomes.push(e),
 		});
 		const f1 = createProtocol3Fetch(baseFetch, t1, { protocol3Enabled: true });
-		await f1(`http://gw.invalid${PROVIMUX_KEEPER_MESSAGES_PATH}`, { method: "POST" });
+		await f1(`http://gw.invalid${KEEPER_PIN_PATHS.messages}`, { method: "POST" });
 		expect(t1.isBypassed()).toBe(true);
 		expect(t1.finalize({ ok: true, message: { role: "assistant", stopReason: "stop" } })).toBeNull();
 
@@ -664,7 +663,7 @@ describe("2. Protocol-3 transport stripping, header gating, and guarded Keeper p
 		expect((unpinnedMsg as { body: Record<string, unknown> }).body).not.toHaveProperty("provimux_answered_attempt");
 
 		expect(sent).toEqual([
-			{ url: `http://gw.invalid${PROVIMUX_KEEPER_MESSAGES_PATH}`, p3: false, pin: null },
+			{ url: `http://gw.invalid${KEEPER_PIN_PATHS.messages}`, p3: false, pin: null },
 			{ url: "http://gw.invalid/v1/messages", p3: false, pin: "pin-abc" },
 			{ url: "http://gw.invalid/v1/responses", p3: false, pin: null },
 			{ url: "http://gw.invalid/v1/responses", p3: true, pin: null },
