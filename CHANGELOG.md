@@ -18,8 +18,12 @@ turned off, and is sent as `thinking.type: "disabled"`; Claude models that take 
 whatever Pi's catalog says; a route that mixes the Claude executor with another (such as an OpenAI-compatible key to
 Anthropic's host) now stays on Codex Responses; OpenAI keys that name no entry stay on Codex Responses; keys on several
 OpenAI models whose facts agree go to `openai-responses`; and an ID's spelling, vendor prefix included, decides nothing.
-Decisions classifiers still use Pi's OpenAI handler, read on the first classification. A model list saved by an earlier
-version is read again from the gateway at the next online start (new `formats` marker).
+With `PI_CACHE_RETENTION=long`, the long tier (`1h` on Claude Messages; `30m`, else `24h`, on OpenAI Responses) is asked
+only where every entry the gateway names publishes it, so a model whose entries publish no retention tier, such as one
+read only from a provider's listing, is no longer asked one. `allowedFallbackModels` is no longer copied from Pi's
+catalog: `claude-fable-5` and `claude-fable-5-2` no longer send Anthropic's server-side `fallbacks` list or its beta
+header. Decisions classifiers still use Pi's OpenAI handler, read on the first classification. A model list saved by an
+earlier version is read again from the gateway at the next online start (new `formats` marker).
 
 **Keeper can pin an OpenAI Responses summary.** Where a protocol-3 gateway lists `keeper_pin: ["messages",
 "responses"]` on its model list, the bridge says so: `getCapabilities()` gains `keeperPinFormats` and

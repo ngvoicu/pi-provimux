@@ -147,6 +147,13 @@ async function registeredInPi(
 	return { registry, config };
 }
 
+/**
+ * A read of Pi's catalog in a line of source: its catalog modules and `models` entry, and its lookups, including the
+ * `getModel`, `getModels` and `getProviders` of the `compat` entry that `@earendil-works/pi-ai` imports resolve to.
+ */
+const CATALOG_READ =
+	/providers\/(all|anthropic|openai)|pi-ai\/models|getBuiltinModel|builtinProviders|\bget(Model|Models|Providers)\(/;
+
 /** Pi's catalog modules: none may be imported to register, route or choose a format. */
 const PI_CATALOG = [
 	"@earendil-works/pi-ai/providers/all",
@@ -161,7 +168,7 @@ describe("1. static guard: nothing under extensions/ reads Pi's catalog", () => 
 		const hits = files.flatMap((file) =>
 			readFileSync(new URL(file, root), "utf8")
 				.split("\n")
-				.filter((line) => /providers\/(all|anthropic|openai)|getBuiltinModel|builtinProviders/.test(line))
+				.filter((line) => CATALOG_READ.test(line))
 				.map((line) => [file, line.trim()]),
 		);
 		expect(hits).toEqual([
