@@ -234,11 +234,18 @@ export function servedByOpenAIKeysOnly(accounts: readonly GatewayAccount[] | und
 	return accounts.every((account) => account.provider === "codex" && account.kind === "apikey");
 }
 
+/** A key sent to OpenAI's own API host (`api.openai.com` or a regional `*.api.openai.com`), or to a host not stated. */
+function onOpenAIHost(account: GatewayAccount): boolean {
+	const host = account.host?.trim().toLowerCase();
+	return host === undefined || host === "api.openai.com" || host.endsWith(".api.openai.com");
+}
+
 /**
- * The OpenAI Responses format of a model every account of which is an OpenAI API key, else undefined. The gateway's
- * account rows decide: where they name one `openai` model behind every account, that is the model, whether or not
- * Pi's OpenAI catalog lists it. Pi's catalog only adds its switches (`compat`, `thinkingLevelMap`) to a model it has,
- * and is the evidence only where the gateway names no model (an exact id). A vendor-prefixed id is never this format.
+ * The OpenAI Responses format of a model every account of which is an OpenAI API key, else undefined. Where any
+ * account names the entry it answers as, the gateway's rows decide alone: they must name one `openai` model behind
+ * every account, listed in Pi's OpenAI catalog or not, and Pi's switches (`compat`, `thinkingLevelMap`) are that
+ * model's where the catalog has it. Where no account names one, the keys must be on OpenAI's own host and Pi's catalog
+ * must list the exact id. A vendor-prefixed id is never this format.
  */
 export function openaiFormatFor(
 	modelId: string,
@@ -246,12 +253,13 @@ export function openaiFormatFor(
 	catalog: ClaudeFormatCatalog,
 ): ClaudeFormatEntry | undefined {
 	const trimmed = modelId.trim();
-	if (!servedByOpenAIKeysOnly(accounts) || trimmed.includes("/")) return undefined;
-	const upstream = uniqueExpectedModel(accounts, OPENAI_FORMAT_PROVIDERS);
-	const entry =
-		findClaudeFormatEntry(trimmed, catalog) ?? (upstream ? findClaudeFormatEntry(upstream, catalog) : undefined);
-	if (!entry && !upstream) return undefined;
-	return { ...entry, api: OPENAI_RESPONSES_API };
+	if (!accounts || !servedByOpenAIKeysOnly(accounts) || trimmed.includes("/")) return undefined;
+	if (accounts.some((account) => accountEntries(account).length > 0)) {
+		const upstream = uniqueExpectedModel(accounts, OPENAI_FORMAT_PROVIDERS);
+		return upstream ? { ...findClaudeFormatEntry(upstream, catalog), api: OPENAI_RESPONSES_API } : undefined;
+	}
+	const exact = accounts.every(onOpenAIHost) ? findClaudeFormatEntry(trimmed, catalog) : undefined;
+	return exact ? { ...exact, api: OPENAI_RESPONSES_API } : undefined;
 }
 
 /**

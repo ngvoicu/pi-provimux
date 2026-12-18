@@ -21,11 +21,14 @@ Technical reference for `pi-provimux` internals and extension integrations. For 
   - `/fast` and `/ultrafast` do not apply (standard price is kept).
 - **OpenAI Responses (`openai-responses` → `{root}/v1/responses`):** selected automatically when every protocol-3
   account for the model is an OpenAI API key (`provider: "codex"`, `kind: "apikey"`) and the accounts name one
-  `openai/<model>` entry, whether or not Pi's built-in OpenAI catalog lists that model. Where the accounts name no
-  entry, Pi's catalog must contain the exact model ID. Pi's catalog entry, where there is one (by the exact ID or the
-  named model), adds its adapter switches (`compat`, thinking levels); a model it lacks runs on Pi's adapter defaults
-  with the effort levels `providers.dev` lists. A key that answers as another provider (a Codex key sent to
-  `openrouter.ai`, say), keys on different models, and vendor-prefixed IDs (`openai/…`) stay on the Codex format.
+  `openai/<model>` entry, whether or not Pi's built-in OpenAI catalog lists that model. Where any account names an
+  entry, those rows alone decide, also for an ID Pi's catalog lists. Where none does, every key must be on OpenAI's own
+  host (`api.openai.com`, a regional `*.api.openai.com`, or no stated host) and Pi's catalog must contain the exact
+  model ID. Pi's catalog entry for the named model (or, where none is named, for the exact ID) adds its adapter
+  switches (`compat`, thinking levels); a model it lacks runs on Pi's adapter defaults with the effort levels
+  `providers.dev` lists. A key that answers as another provider (a Codex key sent to `openrouter.ai`, say), keys on
+  different models, a named key beside an unnamed one, an unnamed key on another host, and vendor-prefixed IDs
+  (`openai/…`) stay on the Codex format.
   - Sends the full serialized conversation on each turn (keeping OpenAI's prompt cache stable across idle periods) and
     carries Pi's session ID in `session-id`.
   - `/fast` and `/ultrafast` do not apply.

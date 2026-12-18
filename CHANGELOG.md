@@ -15,15 +15,18 @@ alone as a `keeper_paid` outcome. Unlike an unpinned one, it is sent once, whate
 gateway that lists no `keeper_pin` pins Messages only, as before; a value other than an array of strings pins
 nothing. Ordinary `/v1/responses` turns send the same bytes as before.
 
-**An OpenAI API-key model goes to `openai-responses` whether or not Pi lists it.** Where every account of a model is
-an OpenAI API key and the gateway names one `openai/<model>` entry behind them, the model now uses Pi's
-`openai-responses` adapter even when Pi's built-in OpenAI catalog lacks the id (such as `gpt-6.3-astra` or the
-`-healthcare` models): the gateway's account rows decide, and Pi's catalog only adds its switches to a model it has.
-Such a model leaves Codex Responses, so `/fast` and `/ultrafast` no longer apply to it, as for every `openai-responses`
-model. A login in the pool, a key answering as another provider, keys on different models and vendor-prefixed ids stay
-on Codex Responses. Claude models keep needing Pi's catalog: only its entry says whether a model takes adaptive or
-budget thinking, and current Claude models refuse budget thinking. A model list saved by an earlier version is read
-again from the gateway at the next online start (new `formats` marker).
+**An OpenAI API-key model goes to `openai-responses` whether or not Pi lists it.** Where every account of a model is an
+OpenAI API key and the gateway names one `openai/<model>` entry behind them, the model now uses Pi's `openai-responses`
+adapter even when Pi's built-in OpenAI catalog lacks the id (such as `gpt-6.3-astra` or the `-healthcare` models). Where
+any account names an entry, the gateway's rows alone decide, also for an id Pi lists: a login in the pool, a key
+answering as another provider, keys on different models or a named key beside an unnamed one keep a model on Codex
+Responses, and Pi's switches (`compat`, thinking levels) are those of the model the keys name. Keys that name no entry
+still need the exact id in Pi's catalog, and now also OpenAI's own host (`api.openai.com`, a regional
+`*.api.openai.com`, or none stated): a key on another relay stays on Codex Responses. Vendor-prefixed ids stay there
+too. A model that leaves Codex Responses loses `/fast` and `/ultrafast`, as every `openai-responses` model does. Claude
+models keep needing Pi's catalog: only its entry says whether a model takes adaptive or budget thinking, and current
+Claude models refuse budget thinking. A model list saved by an earlier version is read again from the gateway at the
+next online start (new `formats` marker).
 
 ## 105.1.7
 

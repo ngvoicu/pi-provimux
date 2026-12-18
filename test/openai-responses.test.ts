@@ -116,6 +116,54 @@ describe("servedByOpenAIKeysOnly and openaiFormatFor", () => {
 		expect(openaiFormatFor("openai/gpt-6.3-astra", [naming(key(), astra)], catalog)).toBeUndefined();
 	});
 
+	describe("a model Pi's catalog lists: the gateway's rows still decide where they name an entry", () => {
+		const listed = buildClaudeFormatCatalog([
+			{ id: "gpt-6.1-sol", compat: { supportsStrictMode: true }, thinkingLevelMap: { xhigh: null } },
+			{ id: "gpt-6.2-sol", compat: { supportsOpenAIGrammarTools: true }, thinkingLevelMap: { xhigh: "xhigh" } },
+		]);
+
+		it("a key answering as another provider, keys on two models, or a named key beside an unnamed one: the Codex format", () => {
+			expect(
+				openaiFormatFor("gpt-6.1-sol", [naming(key("openrouter.ai"), "openrouter/openai/gpt-6.1-sol")], listed),
+			).toBeUndefined();
+			expect(
+				openaiFormatFor(
+					"gpt-6.1-sol",
+					[naming(key(), "openai/gpt-6.1-sol"), naming(key(), "openai/gpt-6.2-sol")],
+					listed,
+				),
+			).toBeUndefined();
+			expect(openaiFormatFor("gpt-6.1-sol", [naming(key(), "openai/gpt-6.1-sol"), key()], listed)).toBeUndefined();
+		});
+
+		it("an id the keys name another model behind takes that model's switches, not the id's", () => {
+			expect(openaiFormatFor("gpt-6.1-sol", [naming(key(), "openai/gpt-6.2-sol")], listed)).toEqual({
+				api: OPENAI_RESPONSES_API,
+				compat: { supportsOpenAIGrammarTools: true },
+				thinkingLevelMap: { xhigh: "xhigh" },
+			});
+			// A model Pi does not list behind a listed id: Pi's defaults, never the id's switches.
+			expect(openaiFormatFor("gpt-6.1-sol", [naming(key(), "openai/gpt-6.3-astra")], listed)).toEqual({
+				api: OPENAI_RESPONSES_API,
+			});
+		});
+
+		it("keys that name nothing: openai-responses only on OpenAI's own host or no stated host", () => {
+			const exact = {
+				api: OPENAI_RESPONSES_API,
+				compat: { supportsStrictMode: true },
+				thinkingLevelMap: { xhigh: null },
+			};
+			for (const host of ["api.openai.com", "eu.api.openai.com", " EU.API.OpenAI.com ", null]) {
+				expect(openaiFormatFor("gpt-6.1-sol", [{ ...key(), host }], listed), String(host)).toEqual(exact);
+			}
+			for (const host of ["relay.example", "api.openai.com.relay.example", "notapi.openai.com"]) {
+				expect(openaiFormatFor("gpt-6.1-sol", [key(host)], listed), host).toBeUndefined();
+			}
+			expect(openaiFormatFor("gpt-6.1-sol", [key(), key("relay.example")], listed)).toBeUndefined();
+		});
+	});
+
 	it("reads Pi's built-in OpenAI models, as openai-responses entries", async () => {
 		const builtin = await loadBuiltinOpenAIFormatCatalog();
 		expect(openaiFormatFor("gpt-6.1-sol", [key()], builtin)).toMatchObject({

@@ -219,8 +219,9 @@ multiplied by fallback constants.
     adaptive or budget thinking, so a model it does not list stays on Codex Responses. Carries `x-session-affinity` and
     supports 1-hour cache writes with `PI_CACHE_RETENTION=long`.
   - **OpenAI Responses (`/v1/responses`):** auto-selected when every account is an OpenAI API key (`codex`, `apikey`)
-    and the gateway names one OpenAI model behind them, listed in Pi's OpenAI catalog or not (where the gateway names
-    none, the ID must match Pi's catalog), keeping full-conversation prompt caches stable across idle reconnects.
+    and the gateway names one OpenAI model behind them, listed in Pi's OpenAI catalog or not (where it names none, the
+    keys must be on OpenAI's own host and the ID must match Pi's catalog), keeping full-conversation prompt caches
+    stable across idle reconnects.
   - **Codex Responses (`/backend-api/codex/responses`):** default for all other chat models (WebSocket with SSE
     fallback, GPT leading developer message preservation, and cache-preserving mid-session effort updates).
   - **Long-wait refreshes:** built-in `model.promptCache` lifetimes are declared only when every top-priority account
