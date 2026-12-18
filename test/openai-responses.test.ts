@@ -12,6 +12,7 @@ import {
 	openaiFormatFor,
 	servedByOpenAIKeysOnly,
 } from "../extensions/model-map.ts";
+import type { Ref } from "../extensions/readings/index.ts";
 import { exampleDataset, providersDevAnswer, withEntry } from "./providers-dev-fixture.ts";
 import { hasProtocol3Header, served } from "./provimux-fixture.ts";
 
@@ -34,6 +35,19 @@ const key = (host = "api.openai.com"): GatewayAccount => ({
 	forecast: null,
 });
 const login: GatewayAccount = { provider: "codex", kind: "oauth", priority: 0, host: null, forecast: null };
+/** The account as a protocol-3 gateway lists it, naming the providers.dev entry it answers as. */
+const naming = (account: GatewayAccount, entry: Ref): GatewayAccount => ({
+	...account,
+	forecast: {
+		gateway_protocol: 3,
+		account: "acct-1",
+		model: "m",
+		answered: [entry],
+		expected: null,
+		adds: null,
+		billing_mode: null,
+	},
+});
 
 describe("servedByOpenAIKeysOnly and openaiFormatFor", () => {
 	const catalog = buildClaudeFormatCatalog([{ id: "gpt-6.1-sol", compat: { supportsStrictMode: true } }]);
@@ -46,7 +60,7 @@ describe("servedByOpenAIKeysOnly and openaiFormatFor", () => {
 		});
 	});
 
-	it("anything else stays on the Codex format: a login, a mix, another provider's key, no accounts, an id Pi lacks", () => {
+	it("anything else stays on the Codex format: a login, a mix, another provider's key, no accounts, an id Pi lacks on keys that name no model", () => {
 		expect(servedByOpenAIKeysOnly([login])).toBe(false);
 		expect(servedByOpenAIKeysOnly([key(), login])).toBe(false);
 		expect(
@@ -60,6 +74,46 @@ describe("servedByOpenAIKeysOnly and openaiFormatFor", () => {
 		expect(openaiFormatFor("gpt-unknown-9", [key()], catalog)).toBeUndefined();
 		// No namespace taken off: an exact id only.
 		expect(openaiFormatFor("openai/gpt-6.1-sol", [key()], catalog)).toBeUndefined();
+	});
+
+	it("a model Pi's catalog lacks, where every key names the same OpenAI model: openai-responses with Pi's defaults", () => {
+		for (const id of ["gpt-6.3-astra", "gpt-6.2-sol-healthcare", "gpt-unknown-9"]) {
+			const keys = [naming(key(), `openai/${id}`), naming(key(), `openai/${id}`)];
+			expect(servedByOpenAIKeysOnly(keys)).toBe(true);
+			expect(openaiFormatFor(id, keys, catalog)).toEqual({ api: OPENAI_RESPONSES_API });
+		}
+		// A renamed model takes Pi's switches from the OpenAI model its keys name, where Pi's catalog has that model.
+		expect(openaiFormatFor("sol", [naming(key(), "openai/gpt-6.1-sol")], catalog)).toEqual({
+			api: OPENAI_RESPONSES_API,
+			compat: { supportsStrictMode: true },
+		});
+		expect(openaiFormatFor("astra", [naming(key(), "openai/gpt-6.3-astra")], catalog)).toEqual({
+			api: OPENAI_RESPONSES_API,
+		});
+	});
+
+	it("the gateway's rows keep the rest on the Codex format: a login, a key answering as another provider, keys on two models, a prefixed id", () => {
+		const astra: Ref = "openai/gpt-6.3-astra";
+		expect(openaiFormatFor("gpt-6.3-astra", [naming(key(), astra), naming(login, astra)], catalog)).toBeUndefined();
+		expect(openaiFormatFor("gpt-6.3-astra", [naming(login, "openai-codex/gpt-6.3-astra")], catalog)).toBeUndefined();
+		// A Codex key sent to another host answers as that host's provider, not as OpenAI.
+		expect(
+			openaiFormatFor("qwen4-max", [naming(key("openrouter.ai"), "openrouter/qwen/qwen4-max")], catalog),
+		).toBeUndefined();
+		const openRouterKey: GatewayAccount = {
+			provider: "openai-compatible-or",
+			kind: "apikey",
+			priority: 0,
+			host: "openrouter.ai",
+			forecast: null,
+		};
+		expect(
+			openaiFormatFor("gpt-6.3-astra", [naming(openRouterKey, "openrouter/openai/gpt-6.3-astra")], catalog),
+		).toBeUndefined();
+		expect(
+			openaiFormatFor("astra", [naming(key(), astra), naming(key(), "openai/gpt-6.2-astra")], catalog),
+		).toBeUndefined();
+		expect(openaiFormatFor("openai/gpt-6.3-astra", [naming(key(), astra)], catalog)).toBeUndefined();
 	});
 
 	it("reads Pi's built-in OpenAI models, as openai-responses entries", async () => {
@@ -96,7 +150,7 @@ describe("the route table: which format each kind of model gets", () => {
 				account({ provider: "openai-compatible-or", kind: "apikey", host: "openrouter.ai" }, "openai/gpt-5.5"),
 			],
 		},
-		// An OpenAI key, but Pi's catalog has no such id: the Codex format.
+		// Only an OpenAI key, which names the model; Pi's catalog has no such id: openai-responses all the same.
 		"gpt-unknown-9": { owned_by: "openai", accounts: [account(key(), "openai/gpt-unknown-9")] },
 		// Claude: on its Messages format where that is on, else kept on the Codex format.
 		"claude-opus-5-5": {
@@ -142,18 +196,22 @@ describe("the route table: which format each kind of model gets", () => {
 			"gpt-6.2-sol": "codex",
 			"gpt-6-luna": "codex",
 			"gpt-5.5": "codex",
-			"gpt-unknown-9": "codex",
+			"gpt-unknown-9": OPENAI_RESPONSES_API,
 			"claude-opus-5-5": ANTHROPIC_MESSAGES_API,
 			"gpt-6-sol": "codex",
 		});
 		// Fast is lost on openai-responses, as on anthropic-messages; the Codex-format models keep it.
-		expect(loaded.fastModelIds.sort()).toEqual(["gpt-5.5", "gpt-6-luna", "gpt-6.2-sol", "gpt-unknown-9"]);
+		expect(loaded.fastModelIds.sort()).toEqual(["gpt-5.5", "gpt-6-luna", "gpt-6.2-sol"]);
 		const sol = loaded.models.find((model) => model.id === "gpt-6.1-sol")!;
 		expect(sol).not.toHaveProperty("serviceTiers");
 		expect(sol).not.toHaveProperty("serviceTiersUnknown");
 		// Pi's own adapter switches, by its catalog.
 		expect(sol.compat).toMatchObject({ supportsStrictMode: true, supportsOpenAIGrammarTools: true });
 		expect(sol.compat).not.toHaveProperty("sendSessionAffinityHeaders");
+		// A model Pi does not list gets none of its catalog's switches: Pi's adapter defaults apply.
+		const unlisted = loaded.models.find((model) => model.id === "gpt-unknown-9")!;
+		expect(unlisted.compat ?? {}).not.toHaveProperty("supportsStrictMode");
+		expect(unlisted).not.toHaveProperty("serviceTiers");
 		expect(loaded.formats).toBe(MODEL_FORMATS);
 		// A ChatGPT-login model is as before: the Codex format, its tier, no switch of Pi's OpenAI catalog.
 		const chatgpt = loaded.models.find((model) => model.id === "gpt-6.2-sol")!;

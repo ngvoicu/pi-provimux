@@ -1,4 +1,4 @@
-/** Built-in Pi adapter format catalogs (Claude Messages / OpenAI Responses) and Codex `/v1/models` fetching. */
+/** Pi adapter format selection (Claude Messages / OpenAI Responses), Pi's built-in format catalogs, Codex `/v1/models`. */
 import { MODELS_REQUEST_TIMEOUT_MS, OPENAI_RESPONSES_API } from "./config.ts";
 import { accountEntries, type GatewayAccount } from "./gateway.ts";
 import { splitRef } from "./readings/index.ts";
@@ -234,21 +234,33 @@ export function servedByOpenAIKeysOnly(accounts: readonly GatewayAccount[] | und
 	return accounts.every((account) => account.provider === "codex" && account.kind === "apikey");
 }
 
+/**
+ * The OpenAI Responses format of a model every account of which is an OpenAI API key, else undefined. The gateway's
+ * account rows decide: where they name one `openai` model behind every account, that is the model, whether or not
+ * Pi's OpenAI catalog lists it. Pi's catalog only adds its switches (`compat`, `thinkingLevelMap`) to a model it has,
+ * and is the evidence only where the gateway names no model (an exact id). A vendor-prefixed id is never this format.
+ */
 export function openaiFormatFor(
 	modelId: string,
 	accounts: readonly GatewayAccount[] | undefined,
 	catalog: ClaudeFormatCatalog,
 ): ClaudeFormatEntry | undefined {
-	if (!servedByOpenAIKeysOnly(accounts)) return undefined;
 	const trimmed = modelId.trim();
-	let entry = findClaudeFormatEntry(trimmed, catalog);
-	if (!entry && !trimmed.includes("/")) {
-		const upstream = uniqueExpectedModel(accounts, OPENAI_FORMAT_PROVIDERS);
-		if (upstream) entry = findClaudeFormatEntry(upstream, catalog);
-	}
-	return entry ? { ...entry, api: OPENAI_RESPONSES_API } : undefined;
+	if (!servedByOpenAIKeysOnly(accounts) || trimmed.includes("/")) return undefined;
+	const upstream = uniqueExpectedModel(accounts, OPENAI_FORMAT_PROVIDERS);
+	const entry =
+		findClaudeFormatEntry(trimmed, catalog) ?? (upstream ? findClaudeFormatEntry(upstream, catalog) : undefined);
+	if (!entry && !upstream) return undefined;
+	return { ...entry, api: OPENAI_RESPONSES_API };
 }
 
+/**
+ * The Claude Messages format of a Claude model Pi's Anthropic catalog has, by its exact id or the one upstream model
+ * the gateway names; else undefined. Unlike OpenAI's, this format needs Pi's entry: only the catalog says whether a
+ * model thinks adaptively (`forceAdaptiveThinking`), and no gateway or providers.dev field does. Without it Pi sends
+ * budget thinking, which current Claude models refuse with a 400 (older ones refuse adaptive thinking instead), so a
+ * Claude model Pi does not list stays on the Codex format, where the gateway shapes its thinking.
+ */
 export function claudeFormatFor(
 	modelId: string,
 	owners: Map<string, string>,

@@ -215,10 +215,12 @@ multiplied by fallback constants.
   order to at most one `GET /api/v3/meta` and one `GET /api/v3/readings/{provider}` per generation.
 - **Request formats & long-wait cache refreshes:**
   - **Claude Messages (`/v1/messages`):** auto-selected for `owned_by: "anthropic"` models matching Pi's catalog with a
-    known output limit (`claudeMessages: false` disables it). Carries `x-session-affinity` and supports 1-hour cache
-    writes with `PI_CACHE_RETENTION=long`.
+    known output limit (`claudeMessages: false` disables it). Only Pi's catalog says whether a Claude model takes
+    adaptive or budget thinking, so a model it does not list stays on Codex Responses. Carries `x-session-affinity` and
+    supports 1-hour cache writes with `PI_CACHE_RETENTION=long`.
   - **OpenAI Responses (`/v1/responses`):** auto-selected when every account is an OpenAI API key (`codex`, `apikey`)
-    and the ID matches Pi's OpenAI catalog, keeping full-conversation prompt caches stable across idle reconnects.
+    and the gateway names one OpenAI model behind them, listed in Pi's OpenAI catalog or not (where the gateway names
+    none, the ID must match Pi's catalog), keeping full-conversation prompt caches stable across idle reconnects.
   - **Codex Responses (`/backend-api/codex/responses`):** default for all other chat models (WebSocket with SSE
     fallback, GPT leading developer message preservation, and cache-preserving mid-session effort updates).
   - **Long-wait refreshes:** built-in `model.promptCache` lifetimes are declared only when every top-priority account

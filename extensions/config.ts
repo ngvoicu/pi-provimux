@@ -16,7 +16,7 @@ export const ANTHROPIC_MESSAGES_API = "anthropic-messages";
 /** pi API id used for OpenAI models served only by OpenAI API keys (`codex`, `apikey`). */
 export const OPENAI_RESPONSES_API = "openai-responses";
 /** Saved model-list format marker; a list saved without it is re-read when online. */
-export const MODEL_FORMATS = "openai-responses for API-key OpenAI models";
+export const MODEL_FORMATS = "openai-responses for API-key OpenAI models, 2";
 /** Saved model-list values-source marker (`MappedModels.values`). */
 export const VALUES_SOURCE = "providers.dev readings v3, 1";
 

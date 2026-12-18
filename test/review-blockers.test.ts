@@ -447,12 +447,13 @@ describe("8. Fast pricing offline", () => {
 		// providers.dev: openai/gpt-x at $2 in, $4 in the priority tier it publishes (acme/acme-fast's prices).
 		const data = withEntry(exampleDataset(), "openai/gpt-x", "acme/acme-fast");
 		const tiered = { ...codexModel("gpt-x"), service_tiers: [{ id: "priority", name: "Fast" }] };
+		// A ChatGPT login keeps gpt-x on the Codex format, where Fast applies (an OpenAI key would use openai-responses).
 		const listed = {
 			data: [
 				{
 					id: "gpt-x",
 					accounts: [
-						{ provider: "codex", kind: "apikey", answered: [{ entry: "openai/gpt-x", on: "2026-12-01" }] },
+						{ provider: "codex", kind: "oauth", answered: [{ entry: "openai/gpt-x", on: "2026-12-01" }] },
 					],
 				},
 			],

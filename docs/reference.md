@@ -10,20 +10,28 @@ Technical reference for `pi-provimux` internals and extension integrations. For 
 
 - **Claude Messages (`anthropic-messages` → `{root}/v1/messages`):** selected automatically when `claudeMessages` is
   `"auto"` (or `true`), the gateway's plain `/v1/models` reports `owned_by: "anthropic"`, Pi's built-in catalog contains
-  the exact model ID, and `providers.dev` publishes a known output limit (`max_output !== null`). Claude's format always
-  sends `max_tokens`, so models with an unknown output limit stay on the Codex format.
+  the exact model ID (or the one upstream model the gateway names behind Claude-only accounts), and `providers.dev`
+  publishes a known output limit (`max_output !== null`). Claude's format always sends `max_tokens`, so models with an
+  unknown output limit stay on the Codex format. Pi's catalog is required: only its entry says whether a model takes
+  adaptive thinking (`forceAdaptiveThinking`); without it Pi sends budget thinking, which current Claude models refuse
+  with a 400. A Claude model Pi does not list therefore stays on the Codex format, where the gateway shapes thinking.
   - Sends Pi's session ID in `x-session-affinity` (omitted on compaction summary requests) so Provimux binds the
     conversation without inspecting message content; Provimux strips the header before forwarding upstream.
   - Supports Anthropic 1-hour prompt caching when `PI_CACHE_RETENTION=long`.
   - `/fast` and `/ultrafast` do not apply (standard price is kept).
 - **OpenAI Responses (`openai-responses` → `{root}/v1/responses`):** selected automatically when every protocol-3
-  account for the model is an OpenAI API key (`provider: "codex"`, `kind: "apikey"`) and Pi's built-in OpenAI catalog
-  contains the exact model ID.
+  account for the model is an OpenAI API key (`provider: "codex"`, `kind: "apikey"`) and the accounts name one
+  `openai/<model>` entry, whether or not Pi's built-in OpenAI catalog lists that model. Where the accounts name no
+  entry, Pi's catalog must contain the exact model ID. Pi's catalog entry, where there is one (by the exact ID or the
+  named model), adds its adapter switches (`compat`, thinking levels); a model it lacks runs on Pi's adapter defaults
+  with the effort levels `providers.dev` lists. A key that answers as another provider (a Codex key sent to
+  `openrouter.ai`, say), keys on different models, and vendor-prefixed IDs (`openai/…`) stay on the Codex format.
   - Sends the full serialized conversation on each turn (keeping OpenAI's prompt cache stable across idle periods) and
     carries Pi's session ID in `session-id`.
   - `/fast` and `/ultrafast` do not apply.
 - **Codex Responses (`provimux-codex-responses` → `{root}/backend-api/codex/responses`):** used for all other chat
-  models (ChatGPT logins, mixed login + API key routes, non-OpenAI providers, or `claudeMessages: false`).
+  models (ChatGPT logins, mixed login + API key routes, non-OpenAI providers, Claude models Pi does not list, or
+  `claudeMessages: false`).
   - Uses a patched copy of Pi's `openai-codex-responses` adapter with WebSocket transport and SSE fallback.
   - **Optional Codex transport env overrides:** `PROVIMUX_TRANSPORT` (default `"auto"`, e.g. `"sse"` or `"websocket"`)
     and `PROVIMUX_WS_IDLE_TTL_MS` (idle socket cache TTL in ms, integer `1..2147483647`, default `1800000` / 30 min).

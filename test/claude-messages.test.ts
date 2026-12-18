@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { getSupportedThinkingLevels } from "@earendil-works/pi-ai";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ANTHROPIC_MESSAGES_API, claudeMessagesMode, resolveClaudeMessagesDefault } from "../extensions/config.ts";
-import { fetchGatewaySources as fetchModelSources } from "../extensions/gateway.ts";
+import { fetchGatewaySources as fetchModelSources, type GatewayAccount } from "../extensions/gateway.ts";
 import {
 	buildClaudeFormatCatalog,
 	type CodexClientModel,
@@ -14,7 +14,7 @@ import {
 	toPiModel,
 	UNKNOWN_VALUES,
 } from "../extensions/model-map.ts";
-import type { RouteEstimate } from "../extensions/readings/index.ts";
+import type { Ref, RouteEstimate } from "../extensions/readings/index.ts";
 import { exampleDataset, providersDevAnswer, readingOf, withEntry } from "./providers-dev-fixture.ts";
 import { hasProtocol3Header, served } from "./provimux-fixture.ts";
 
@@ -97,6 +97,35 @@ describe("claudeFormatFor", () => {
 		expect(claudeFormatFor("claude-opus-5-5", new Map(), CATALOG)).toBeUndefined();
 		// No namespace taken off, no name normalised: an exact id only.
 		expect(claudeFormatFor("anthropic/claude-opus-5.5", owners, CATALOG)).toBeUndefined();
+	});
+
+	it("keeps a Claude model Pi does not list on the Codex format even where its Claude logins name it: only Pi's entry says how it thinks", () => {
+		const login = (entry: Ref): GatewayAccount => ({
+			provider: "claude",
+			kind: "oauth",
+			priority: 0,
+			host: "api.anthropic.com",
+			forecast: {
+				gateway_protocol: 3,
+				account: "acct-1",
+				model: "m",
+				answered: [entry],
+				expected: null,
+				adds: null,
+				billing_mode: null,
+			},
+		});
+		const named = new Map([
+			["claude-opus-6", "anthropic"],
+			["opus", "anthropic"],
+		]);
+		expect(
+			claudeFormatFor("claude-opus-6", named, CATALOG, [login("claude-subscription/claude-opus-6")]),
+		).toBeUndefined();
+		// The same rows naming a model Pi lists select it, with its switches.
+		expect(
+			claudeFormatFor("opus", named, CATALOG, [login("claude-subscription/claude-opus-5-5")])?.compat,
+		).toMatchObject({ forceAdaptiveThinking: true });
 	});
 });
 
