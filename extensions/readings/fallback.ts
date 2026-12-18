@@ -1,11 +1,11 @@
 /**
- * Readings through the Provimux gateway when providers.dev cannot be reached from here. Direct stays first: with a
- * gateway, a round asks providers.dev on a quick clock and, only when it cannot be reached, runs again, whole, against
- * the gateway's held copy. Each round has one source, so direct and mirror answers never mix in one generation.
+ * Readings through the Provimux gateway alone. Every round asks the gateway's held copy of the providers.dev dataset,
+ * at `/v1/provimux/readings/v3/`, and nothing in this package ever asks providers.dev: without a gateway that speaks
+ * Protocol 3, or while a failing one is left alone, a round asks nobody and the client keeps the readings it holds.
  */
 import { resolveEndpoints } from "../config.ts";
-import { PROVIDERS_DEV_V3_API, READINGS_MAX_BYTES } from "./cache.ts";
-import { RefreshFailure, type RoundAsk, type RoundOutcome, type RoundRouter } from "./client.ts";
+import { READINGS_MAX_BYTES } from "./cache.ts";
+import { ReadingsClient, type ReadingsClientOptions, RefreshFailure, type RoundRouter } from "./client.ts";
 import { isObj } from "./guards.ts";
 import {
 	answerOf,
@@ -24,44 +24,38 @@ export interface ReadingsMirror {
 	readonly origin: string;
 	readonly apiKey: string;
 }
-export type ReadingsEvent = { kind: "committed" | "stale_suppressed"; baseUrl: string };
-export type ReadingsFallbackOptions = {
+export type ReadingsEvent = { kind: "stale_suppressed"; baseUrl: string };
+export type GatewayReadingsOptions = Omit<
+	ReadingsClientOptions,
+	"baseUrl" | "fetch" | "route" | "timeoutMs" | "maxBytes"
+> & {
+	/** The gateway to read, asked at each round; `null` when there is none that speaks Protocol 3. */
 	mirror: () => ReadingsMirror | null;
-	fetch: typeof fetch;
-	now: () => number;
-	onEvent: (event: ReadingsEvent) => void;
+	/** Sends the gateway requests; by default `globalThis.fetch` as it is at each request. */
+	fetch?: typeof fetch;
+	onEvent?: (event: ReadingsEvent) => void;
 };
-type RunRound = Parameters<RoundRouter>[0];
-type Deadlines = { headersMs: number; bodyMs?: number; totalMs?: number };
 /** Shard paths a gateway said it holds none of, and how many times the set has been cleared. */
 type AbsentShards = { readonly paths: Set<string>; epoch: number };
 /** What this process knows of one gateway's readings, for one URL and key. */
 type MirrorRecord = {
 	readonly target: ReadingsMirror;
 	readonly source: ReadingsSource;
-	/** Shards not asked for again until the gateway's `/meta` answers 200, a round is forced, or direct succeeds. */
+	/** Shards not asked for again until the gateway's `/meta` answers 200 or a round is forced. */
 	readonly absent: AbsentShards;
 	suppressedUntil: number;
 	staleWarned: boolean;
 };
 
-const DIRECT_FALLBACK_TTFB_MS = 1_500;
-const DIRECT_FALLBACK_BODY_MS = 15_000;
-const FALLBACK_TTFB_MS = 3_000;
-const FALLBACK_TOTAL_MS = 5_000;
-const QUICK_DIRECT: Deadlines = { headersMs: DIRECT_FALLBACK_TTFB_MS, bodyMs: DIRECT_FALLBACK_BODY_MS };
-const MIRROR: Deadlines = { headersMs: FALLBACK_TTFB_MS, totalMs: FALLBACK_TOTAL_MS };
-const DIRECT_COOLDOWN_MS = 15 * 60 * 1000;
+const HEADERS_MS = 3_000;
+const TOTAL_MS = 5_000;
 const SHORT_SUPPRESSION_MS = 30_000;
 const LONG_SUPPRESSION_MS = 15 * 60 * 1000;
 const MIRROR_PATH = "v1/provimux/readings/v3";
 const ERROR_BODY_MAX_BYTES = 64 * 1024;
 
-/** providers.dev cannot be reached from here: the only direct failure that moves a round to the gateway. */
-export class UnreachableError extends Error {}
-
 /** The gateway answered a readings GET with an error status; `code` is its JSON `error.code`. */
-export class MirrorRefusal extends Error {
+class MirrorRefusal extends Error {
 	readonly status: number;
 	readonly code: string | undefined;
 	readonly meta: boolean;
@@ -84,72 +78,38 @@ export function mirrorOf(baseUrlInput: string, apiKey: string): ReadingsMirror |
 	}
 }
 
-/** A request that failed before any answer came: network, DNS, TLS, proxy, or a refused redirect. */
-const unreachable = (error: unknown): never => {
-	throw new UnreachableError(error instanceof Error ? error.message : String(error), { cause: error });
-};
+/** The gateway gave no answer: network, DNS, TLS, proxy, a refused redirect, or its clock ran out. */
+const unreachable = (reason: unknown) =>
+	new Error(`Provimux readings unreachable: ${reason instanceof Error ? reason.message : String(reason)}`, {
+		cause: reason,
+	});
 
 /**
- * One GET on its own clock: `headersMs` until the headers arrive, then `bodyMs` to read the answer, all within
- * `totalMs`. No caller's signal reaches it, it follows no redirect, and its timers end with it. A request that never
- * answers, or runs out of time, fails as unreachable.
+ * One GET on its own clock: 3 s until the headers arrive, 5 s in all. No caller's signal reaches it, it follows no
+ * redirect, and its timers end with it.
  */
 async function timedGet(
 	fetchImpl: typeof fetch,
 	url: URL,
 	headers: Record<string, string>,
-	deadlines: Deadlines,
 	read: (response: Response) => Promise<JsonAnswer>,
 ): Promise<JsonAnswer> {
 	const controller = new AbortController();
-	const timers: ReturnType<typeof setTimeout>[] = [];
-	const arm = (ms: number, what: string) => {
-		const timer = setTimeout(() => controller.abort(new UnreachableError(`${what} within ${ms} ms`)), ms);
-		timers.push(timer);
-		return timer;
-	};
-	if (deadlines.totalMs !== undefined) arm(deadlines.totalMs, "no answer");
-	const headersTimer = arm(deadlines.headersMs, "no headers");
+	const arm = (ms: number, what: string) =>
+		setTimeout(() => controller.abort(unreachable(`${what} within ${ms} ms`)), ms);
+	const totalTimer = arm(TOTAL_MS, "no answer");
+	const headersTimer = arm(HEADERS_MS, "no headers");
 	try {
-		const sent = fetchImpl(url, { headers, redirect: "error", signal: controller.signal }).catch(unreachable);
+		const sent = fetchImpl(url, { headers, redirect: "error", signal: controller.signal }).catch((error) => {
+			throw unreachable(error);
+		});
 		const response = await raceAbort(sent, controller.signal);
 		clearTimeout(headersTimer);
-		if (deadlines.bodyMs !== undefined) arm(deadlines.bodyMs, "no body");
 		return await raceAbort(read(response), controller.signal);
 	} finally {
-		for (const timer of timers) clearTimeout(timer);
+		clearTimeout(headersTimer);
+		clearTimeout(totalTimer);
 	}
-}
-
-/** Why a direct response shows providers.dev cannot be reached from here, or `null` for a real answer. */
-function outageOf(response: Response, path: string, sentEtag: string | null): string | null {
-	const { status } = response;
-	if (response.redirected) return "redirected";
-	if (status === 304) return sentEtag ? null : "304 without If-None-Match";
-	if (status === 200 || status === 400 || status === 410) return null;
-	if (status === 404 && path !== "/meta") return null;
-	return `HTTP ${status}`;
-}
-
-/** providers.dev on the quick clock, telling a failure to reach it from every other failure. */
-function quickDirectTransport(fetchImpl: typeof fetch): ReadingsTransport {
-	const read = async (response: Response, path: string, etag: string | null): Promise<JsonAnswer> => {
-		const outage = outageOf(response, path, etag);
-		if (outage) {
-			await response.body?.cancel();
-			throw new UnreachableError(outage);
-		}
-		try {
-			return await answerOf(response, etag, READINGS_MAX_BYTES);
-		} catch (error) {
-			if (error instanceof SyntaxError) throw new UnreachableError(`invalid JSON: ${error.message}`);
-			throw error;
-		}
-	};
-	return (path, etag) => {
-		const url = new URL(`${PROVIDERS_DEV_V3_API}${path}`);
-		return timedGet(fetchImpl, url, readingsHeaders(etag), QUICK_DIRECT, (response) => read(response, path, etag));
-	};
 }
 
 /** A gateway error status, with the `error.code` of its JSON body when there is one. */
@@ -168,7 +128,7 @@ function clearAbsent(absent: AbsentShards): void {
 	absent.epoch++;
 }
 
-/** The gateway's held readings on the mirror clock. A shard it holds none of is remembered in `absent`. */
+/** The gateway's held readings, each GET on its clock. A shard it holds none of is remembered in `absent`. */
 function mirrorTransport(fetchImpl: typeof fetch, target: ReadingsMirror, absent: AbsentShards): ReadingsTransport {
 	const read = async (response: Response, path: string, etag: string | null, epoch: number): Promise<JsonAnswer> => {
 		if (response.redirected) {
@@ -193,20 +153,30 @@ function mirrorTransport(fetchImpl: typeof fetch, target: ReadingsMirror, absent
 		const apiKey = target.apiKey.trim();
 		if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
 		const epoch = absent.epoch;
-		return timedGet(fetchImpl, url, headers, MIRROR, (response) => read(response, path, etag, epoch));
+		return timedGet(fetchImpl, url, headers, (response) => read(response, path, etag, epoch));
 	};
 }
 
-const isUnreachable = (failure: unknown) =>
-	failure instanceof RefreshFailure && failure.cause instanceof UnreachableError;
+/**
+ * How long a round that failed for `cause` leaves the gateway alone: 15 min when it holds an older or conflicting
+ * generation than the one held here, has no readings mirror (`/meta` 404), or has its readings turned off; 30 s after
+ * any other failure.
+ */
+function suppressionOf(cause: unknown): number {
+	if (cause instanceof StaleGenerationError) return LONG_SUPPRESSION_MS;
+	if (!(cause instanceof MirrorRefusal)) return SHORT_SUPPRESSION_MS;
+	const noMirror = cause.meta && cause.status === 404;
+	const disabled = cause.status === 503 && cause.code === "readings_disabled";
+	return noMirror || disabled ? LONG_SUPPRESSION_MS : SHORT_SUPPRESSION_MS;
+}
 
 /**
- * The round router for a process with a Provimux gateway. Without one (`mirror()` is `null`) every round asks
- * providers.dev directly on the client's patient clock, as without a router.
+ * Each round, whole, against the gateway `mirror()` names, or no round (`null`) when it names none or the gateway is
+ * left alone after a failure. A forced round is never held back.
  */
-export function createReadingsFallback(options: ReadingsFallbackOptions): RoundRouter {
-	const quickDirect = new ReadingsSource(quickDirectTransport(options.fetch));
-	let directCooldownUntil = 0;
+function createGatewayReadingsRouter(
+	options: Required<Pick<GatewayReadingsOptions, "mirror" | "fetch" | "now" | "onEvent">>,
+): RoundRouter {
 	let record: MirrorRecord | null = null;
 
 	/** The one mirror record, built afresh when the gateway's URL or key changes. */
@@ -218,69 +188,50 @@ export function createReadingsFallback(options: ReadingsFallbackOptions): RoundR
 		return record;
 	};
 
-	/** What a failed mirror round says about the gateway: how long to leave it alone. */
+	/** Leaves a failed gateway alone; an older or conflicting copy is said once while it is left alone for it. */
 	const suppress = (mirror: MirrorRecord, failure: unknown): void => {
 		const cause = failure instanceof RefreshFailure ? failure.cause : failure;
+		const stale = cause instanceof StaleGenerationError;
 		const now = options.now();
-		if (cause instanceof StaleGenerationError) {
-			const warned = mirror.staleWarned && now < mirror.suppressedUntil;
-			mirror.suppressedUntil = now + LONG_SUPPRESSION_MS;
-			mirror.staleWarned = true;
-			if (!warned) options.onEvent({ kind: "stale_suppressed", baseUrl: mirror.target.baseUrl });
-			return;
-		}
-		mirror.staleWarned = false;
-		if (cause instanceof MirrorRefusal && cause.meta && cause.status === 404) {
-			mirror.suppressedUntil = Number.POSITIVE_INFINITY;
-			directCooldownUntil = 0;
-			return;
-		}
-		const disabled = cause instanceof MirrorRefusal && cause.status === 503 && cause.code === "readings_disabled";
-		mirror.suppressedUntil = now + (disabled ? LONG_SUPPRESSION_MS : SHORT_SUPPRESSION_MS);
+		const warned = mirror.staleWarned && now < mirror.suppressedUntil;
+		mirror.suppressedUntil = now + suppressionOf(cause);
+		mirror.staleWarned = stale;
+		if (stale && !warned) options.onEvent({ kind: "stale_suppressed", baseUrl: mirror.target.baseUrl });
 	};
 
-	/**
-	 * The round, whole, against the gateway; only a round the gateway supplied counts as its success. When it fails,
-	 * the direct failure that led here is what is thrown.
-	 */
-	const viaMirror = async (
-		run: RunRound,
-		mirror: MirrorRecord,
-		ask: RoundAsk,
-		directFailure?: unknown,
-	): Promise<RoundOutcome> => {
+	return async (run, ask) => {
+		const target = options.mirror();
+		if (!target) return null;
+		const mirror = stateFor(target);
+		if (ask.force) clearAbsent(mirror.absent);
+		else if (options.now() < mirror.suppressedUntil) return null;
 		try {
 			const outcome = await run(mirror.source);
 			if (outcome.supplied) {
 				mirror.suppressedUntil = 0;
 				mirror.staleWarned = false;
-				options.onEvent({ kind: "committed", baseUrl: mirror.target.baseUrl });
 			}
 			return outcome;
 		} catch (failure) {
 			if (!ask.signal?.aborted) suppress(mirror, failure);
-			throw directFailure ?? failure;
+			throw failure;
 		}
 	};
+}
 
-	return async (run, ask) => {
-		const target = options.mirror();
-		if (!target) return run(ask.direct);
-		const mirror = stateFor(target);
-		if (ask.force) clearAbsent(mirror.absent);
-		const now = options.now();
-		const cooling = !ask.force && now < directCooldownUntil;
-		const suppressed = !ask.force && now < mirror.suppressedUntil;
-		if (suppressed) return cooling ? null : run(ask.direct);
-		if (cooling) return viaMirror(run, mirror, ask);
-		try {
-			const outcome = await run(quickDirect);
-			clearAbsent(mirror.absent);
-			return outcome;
-		} catch (failure) {
-			if (ask.signal?.aborted || !isUnreachable(failure)) throw failure;
-			directCooldownUntil = options.now() + DIRECT_COOLDOWN_MS;
-			return viaMirror(run, mirror, ask, failure);
-		}
-	};
+const lateFetch: typeof fetch = (input, init) => globalThis.fetch(input, init);
+/** The client's own direct source, which the gateway router never picks, could not send a request if it did. */
+const noDirectFetch: typeof fetch = () =>
+	Promise.reject(new Error("pi-provimux reads readings through the Provimux gateway alone"));
+
+/** A readings client that reads through the Provimux gateway `mirror()` names, and never asks providers.dev. */
+export function createGatewayReadingsClient(options: GatewayReadingsOptions): ReadingsClient {
+	const { mirror, fetch: fetchImpl = lateFetch, onEvent = () => {}, ...client } = options;
+	const now = client.now ?? Date.now;
+	return new ReadingsClient({
+		...client,
+		now,
+		fetch: noDirectFetch,
+		route: createGatewayReadingsRouter({ mirror, fetch: fetchImpl, now, onEvent }),
+	});
 }

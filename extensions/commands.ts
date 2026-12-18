@@ -255,7 +255,7 @@ export function registerRefreshCommand(options: {
 	const { pi, agentDir, onRefresh } = options;
 	pi.registerCommand(REFRESH_COMMAND, {
 		description:
-			"Read the model list from your Provimux server now, with every value from providers.dev, save it for the next start, and say what changed against the models in use",
+			"Read the model list from your Provimux server now, with every value from the providers.dev readings it holds, save it for the next start, and say what changed against the models in use",
 		handler: async (args: string, ctx: ExtensionContext): Promise<void> => {
 			if (args.trim()) {
 				ctx.ui.notify(

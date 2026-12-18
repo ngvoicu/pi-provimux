@@ -42,7 +42,7 @@ import { type ClaudeTtl, type Reading, type Ref, readingsCachePath } from "../ex
 import { resetStartRecords } from "../extensions/start.ts";
 import {
 	exampleDataset,
-	providersDevAnswer,
+	gatewayReadingsAnswer,
 	readingOf,
 	withEntry as withExampleEntry,
 } from "./providers-dev-fixture.ts";
@@ -621,12 +621,12 @@ async function startPi(options: StartOptions = {}): Promise<Harness> {
 				providers: { [PROVIDER]: { modelOverrides: { [CLAUDE]: { promptCache: { short: 11 } } } } },
 			}),
 		);
-	// Nothing leaves the machine: providers.dev answers from the fixture, the owner's proxy is never reached.
+	// Nothing leaves the machine: the gateway's readings answer from the fixture, the owner's proxy is never reached.
 	globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
 		const url = new URL(input instanceof Request ? input.url : String(input));
 		if (FORBIDDEN_PORTS.has(url.port)) throw new Error(`refused: ${url.href}`);
-		if (url.hostname === "providers.dev")
-			return providersDevAnswer(PROVIDERS_DEV, url.href) ?? Response.json({}, { status: 404 });
+		const readings = gatewayReadingsAnswer(PROVIDERS_DEV, url.href, init);
+		if (readings) return readings;
 		if (url.hostname !== "127.0.0.1") throw new Error(`refused: ${url.href}`);
 		return realFetch(input, init);
 	}) as typeof fetch;
@@ -1870,7 +1870,7 @@ describe("each answer settled from what its request sent and the data held", { t
 		}
 	});
 
-	it("an expired held copy and providers.dev unreachable: each answer settles at once from what is held, no request", async () => {
+	it("an expired held copy and the gateway's readings not answering: each answer settles at once from what is held, no request", async () => {
 		const pi = await startPi({ ask: false, transport: "sse" });
 		const fixtureFetch = globalThis.fetch;
 		try {
@@ -1879,9 +1879,9 @@ describe("each answer settled from what its request sent and the data held", { t
 			held.checked_at = "2020-01-01T00:00:00.000Z";
 			writeFileSync(path, JSON.stringify(held));
 			let asked = 0;
-			// providers.dev hangs until the request gives up.
+			// The gateway's readings hang until the request gives up.
 			globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
-				if (String(input).includes("providers.dev/")) {
+				if (String(input).includes("/v1/provimux/readings/v3/")) {
 					asked++;
 					await new Promise<void>((resolve) => init?.signal?.addEventListener("abort", () => resolve()));
 					return Response.json({}, { status: 503 });

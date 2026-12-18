@@ -290,6 +290,7 @@ export async function readAndSaveList(options: {
 		claudeMessages: resolveClaudeMessagesDefault(options.agentDir),
 		signal: read.signal,
 		shouldCommit: isCurrent,
+		forceReadings: true,
 	});
 	if (!isCurrent()) return undefined;
 	options.startState.saves++;

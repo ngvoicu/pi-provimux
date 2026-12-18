@@ -73,7 +73,7 @@ import {
 import { attachModelBinding, getRuntime, type ModelBinding, modelBindingOf } from "../extensions/runtime.ts";
 import { processStart, resetStartRecords, startRecord } from "../extensions/start.ts";
 import { CacheLifetimes } from "../extensions/warm-guard.ts";
-import { exampleDataset, providersDevAnswer } from "./providers-dev-fixture.ts";
+import { exampleDataset, gatewayReadingsAnswer, gatewayReadingsClient } from "./providers-dev-fixture.ts";
 import { answeredAttempt, hasProtocol3Header, marker, provimuxList, sseAnsweredFrame } from "./provimux-fixture.ts";
 
 const tempDirs: string[] = [];
@@ -294,7 +294,7 @@ describe("Per-SDK-instance multi-folder isolation & fixed PI_CODING_AGENT_DIR", 
 		const realFetch = globalThis.fetch;
 		vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
 			const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
-			const pd = providersDevAnswer(data, url, undefined, 200, init);
+			const pd = gatewayReadingsAnswer(data, url, init);
 			if (pd) return pd;
 			return realFetch(input, init);
 		});
@@ -493,37 +493,33 @@ describe("provimux:bridge:v4 shard coalescing in both load orders", () => {
 	it.each([
 		"provimux-first",
 		"keeper-first",
-	] as const)("%s: coalesces overlapping openai shard to 1 /meta and 1 /readings/openai per source; direct-only google adds 0 /meta", async (order) => {
+	] as const)("%s: coalesces overlapping openai shard to 1 /meta and 1 /readings/openai at the gateway; google adds 0 /meta", async (order) => {
 		const agentDir = makeTempDir(`pi-provimux-coal-${order}-`);
 		writeConfig(agentDir, "http://127.0.0.1:19201", "sk-coal");
 		const data = exampleDataset();
 		const openaiRef = `openai/${data.providers.get("openai")!.readings[0]!.model}` as Ref;
-		// The keeper asks before the gateway has answered, so its round asks providers.dev on the client's own (patient)
-		// source; pi-provimux's start round comes after the gateway answered, on the fallback's quick direct source.
-		// Each source shares its requests in flight with every caller on it.
-		const counts = { patient: { meta: 0, openai: 0 }, quick: { meta: 0, openai: 0 }, google: 0 };
-		const sourceOf = (init?: RequestInit) => (init?.redirect === "error" ? counts.quick : counts.patient);
+		// The keeper asks before the gateway has answered: there is no gateway to read yet, so its round sends nothing
+		// and it gets the held readings. pi-provimux's start round reads the gateway that answered; a keeper request while
+		// that round is in flight shares its requests.
+		const counts = { meta: 0, openai: 0, google: 0 };
 		const gateMeta = deferred<void>();
 		const gateOpenai = deferred<void>();
 		let metaStarted = false;
 
 		vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
 			const url = String(input);
-			if (url.endsWith("/api/v3/meta")) {
-				sourceOf(init).meta++;
+			if (url.endsWith("/v1/provimux/readings/v3/meta")) {
+				counts.meta++;
 				metaStarted = true;
 				await gateMeta.promise;
-				return providersDevAnswer(data, url, undefined, 200, init)!;
 			}
-			if (url.endsWith("/api/v3/readings/openai")) {
-				sourceOf(init).openai++;
+			if (url.endsWith("/v1/provimux/readings/v3/readings/openai")) {
+				counts.openai++;
 				await gateOpenai.promise;
-				return providersDevAnswer(data, url, undefined, 200, init)!;
 			}
-			if (url.endsWith("/api/v3/readings/google")) {
-				counts.google++;
-				return providersDevAnswer(data, url, undefined, 200, init)!;
-			}
+			if (url.endsWith("/v1/provimux/readings/v3/readings/google")) counts.google++;
+			const readings = gatewayReadingsAnswer(data, url, init);
+			if (readings) return readings;
 			if (url.includes("client_version")) {
 				return Response.json({ models: [{ slug: "gpt-shared", display_name: "GPT Shared" }] });
 			}
@@ -545,7 +541,7 @@ describe("provimux:bridge:v4 shard coalescing in both load orders", () => {
 		const keeper = createKeeperMock({
 			agentDir,
 			onReady: (bridge) => {
-				// Simulate cold concurrent direct-route request for overlapping `openai` shard.
+				// Simulate a cold concurrent Keeper request for the overlapping `openai` shard.
 				keeperLoadPromise = bridge.ensureReadingsProviders(["openai"]);
 			},
 		});
@@ -563,7 +559,7 @@ describe("provimux:bridge:v4 shard coalescing in both load orders", () => {
 		await vi.waitFor(() => expect(metaStarted).toBe(true));
 		// Release /meta first while /readings/openai stays blocked to exercise activeRound coalescing too.
 		gateMeta.resolve();
-		await vi.waitFor(() => expect(counts.quick.openai).toBe(1));
+		await vi.waitFor(() => expect(counts.openai).toBe(1));
 		// Trigger a second concurrent Keeper request while /readings/openai is still in flight.
 		const extraConcurrent = keeper.getBridge()!.ensureReadingsProviders(["openai"]);
 		gateOpenai.resolve();
@@ -571,18 +567,18 @@ describe("provimux:bridge:v4 shard coalescing in both load orders", () => {
 
 		const firstStat = statSync(cacheFile);
 		expect(firstStat.mode & 0o777).toBe(0o600);
-		const coalesced = { patient: { meta: 1, openai: 1 }, quick: { meta: 1, openai: 1 } };
-		expect(counts).toEqual({ ...coalesced, google: 0 });
+		expect(counts).toEqual({ meta: 1, openai: 1, google: 0 });
+		expect(((await extraConcurrent) as { hasProvider: (id: string) => boolean }).hasProvider("openai")).toBe(true);
 		expect(existsSync(join(canonicalDir(agentDir), "tmp", "cache-keeper-readings.json"))).toBe(false);
 
 		// Calling again on warm catalog writes nothing (inode unchanged) and fetches nothing.
 		await keeper.getBridge()!.ensureReadingsProviders(["openai"]);
 		expect(statSync(cacheFile).ino).toBe(firstStat.ino);
-		expect(counts).toEqual({ ...coalesced, google: 0 });
+		expect(counts).toEqual({ meta: 1, openai: 1, google: 0 });
 
-		// Requesting direct-only shard `google` fetches ONLY /readings/google with 0 extra /meta.
+		// Requesting the `google` shard fetches ONLY /readings/google from the gateway, with 0 extra /meta.
 		const cat = await keeper.getBridge()!.ensureReadingsProviders(["google"]);
-		expect(counts).toEqual({ ...coalesced, google: 1 });
+		expect(counts).toEqual({ meta: 1, openai: 1, google: 1 });
 		expect(cat.hasProvider("openai")).toBe(true);
 		expect(cat.hasProvider("google")).toBe(true);
 
@@ -596,7 +592,7 @@ describe("provimux:bridge:v4 shard coalescing in both load orders", () => {
 		let openaiCount = 0;
 		const gateMeta = deferred<void>();
 		const gateShard = deferred<void>();
-		const client = new ReadingsClient({
+		const client = gatewayReadingsClient({
 			agentDir,
 			fetch: (async (input: string | URL | Request, init?: RequestInit) => {
 				const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
@@ -608,7 +604,7 @@ describe("provimux:bridge:v4 shard coalescing in both load orders", () => {
 					openaiCount++;
 					await gateShard.promise;
 				}
-				return providersDevAnswer(data, url, undefined, 200, init)!;
+				return gatewayReadingsAnswer(data, url, init)!;
 			}) as typeof fetch,
 		});
 
@@ -644,14 +640,14 @@ describe("provimux:bridge:v4 shard coalescing in both load orders", () => {
 		let clock = Date.parse("2026-12-05T12:00:00.000Z");
 		const calls: string[] = [];
 
-		const readingsClient = new ReadingsClient({
+		const readingsClient = gatewayReadingsClient({
 			agentDir,
 			now: () => clock,
 			offline: () => false,
 			fetch: (async (input: string | URL | Request, init?: RequestInit) => {
 				const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
 				calls.push(url.replace(/^https?:\/\/[^/]+/, ""));
-				return providersDevAnswer(current, url, undefined, 200, init)!;
+				return gatewayReadingsAnswer(current, url, init)!;
 			}) as typeof fetch,
 		});
 		const onCatalogUpdated = vi.fn();
@@ -686,7 +682,7 @@ describe("provimux:bridge:v4 shard coalescing in both load orders", () => {
 		clock += 60_000;
 		const shouldCommitFalse = vi.fn(() => false);
 		await host.bridge.ensureReadingsProviders(["openai"], { force: true, shouldCommit: shouldCommitFalse });
-		expect(calls).toEqual(["/api/v3/meta", "/api/v3/readings/openai"]);
+		expect(calls).toEqual(["/v1/provimux/readings/v3/meta", "/v1/provimux/readings/v3/readings/openai"]);
 		expect(shouldCommitFalse).toHaveBeenCalled();
 		expect(JSON.parse(readFileSync(readingsClient.cachePath, "utf8")).checked_at).toBe(initialCheckedAt);
 		expect(onCatalogUpdated).toHaveBeenCalledTimes(1);
@@ -699,7 +695,11 @@ describe("provimux:bridge:v4 shard coalescing in both load orders", () => {
 			force: true,
 			shouldCommit: () => true,
 		});
-		expect(calls).toEqual(["/api/v3/meta", "/api/v3/readings/anthropic", "/api/v3/readings/openai"]);
+		expect(calls).toEqual([
+			"/v1/provimux/readings/v3/meta",
+			"/v1/provimux/readings/v3/readings/anthropic",
+			"/v1/provimux/readings/v3/readings/openai",
+		]);
 		expect(cat2.snapshot?.dataset_version).toBe("gen-2");
 		expect(cat2.hasProvider("anthropic")).toBe(true);
 		expect(cat2.hasProvider("openai")).toBe(true);

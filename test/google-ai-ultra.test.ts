@@ -13,7 +13,7 @@ import { loadMappedModels, type MappedModels, type PiProviderModel } from "../ex
 import { combineRoute, type Ref } from "../extensions/readings/index.ts";
 import { routeLabel } from "../extensions/route-format.ts";
 import { settleConfirmedAttempt } from "../extensions/settle.ts";
-import { catalogOf, exampleDataset, providersDevAnswer } from "./providers-dev-fixture.ts";
+import { catalogOf, exampleDataset, gatewayReadingsAnswer } from "./providers-dev-fixture.ts";
 import { answeredAttempt, hasProtocol3Header, marker, served } from "./provimux-fixture.ts";
 
 // After the examples' generated_at, and before 2027-01-12, from which providers.dev publishes no Gemini 4 input rate.
@@ -121,7 +121,7 @@ async function load(
 	const asked: string[] = [];
 	vi.stubGlobal("fetch", async (input: unknown, init?: { headers?: unknown }) => {
 		const url = String(input);
-		const answer = providersDevAnswer(data, url, asked, 200, init);
+		const answer = gatewayReadingsAnswer(data, url, init, asked);
 		if (answer) return answer;
 		if (url.includes("client_version")) return Response.json(CODEX_LIST);
 		if (hasProtocol3Header(init?.headers) || url.endsWith("/v1/models")) {
@@ -153,7 +153,7 @@ async function load(
 	return {
 		loaded,
 		models: Object.fromEntries(loaded.models.map((model) => [model.id, model])),
-		asked: asked.map((url) => new URL(url.split(" ")[0]!).pathname),
+		asked: asked.map((path) => path.split(" ")[0]!),
 	};
 }
 
@@ -190,8 +190,8 @@ describe("once the gateway names the login's entry: google-ai-ultra/<model>", ()
 	it("each model: the entry's name with the login's label and kinds of input; window and output limit unknown, as published", async () => {
 		const { loaded, models, asked } = await load(true);
 		expect(loaded.namesEntries).toBe(true);
-		// The reference's rates come with the entry: providers.dev is asked for google-ai-ultra alone.
-		expect(asked.filter((path) => path.includes("/readings/"))).toEqual(["/api/v3/readings/google-ai-ultra"]);
+		// The reference's rates come with the entry: the gateway's readings are asked for google-ai-ultra alone.
+		expect(asked.filter((path) => path.includes("/readings/"))).toEqual(["/readings/google-ai-ultra"]);
 		expect(Object.keys(models).sort()).toEqual([...IDS].sort());
 		for (const id of IDS) {
 			const model = models[id]!;

@@ -1,6 +1,6 @@
 // A running Pi's models never change after its start (start.ts): what a later call of the extension registers, what a
 // list read later changes, and how /provimux-refresh says what a restart would bring.
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { getApiProvider } from "@earendil-works/pi-ai/compat";
@@ -23,7 +23,13 @@ import providerExtension from "../extensions/index.ts";
 import type { PiProviderModel } from "../extensions/model-map.ts";
 import { loadModelsCache, saveModelsCache } from "../extensions/models-cache.ts";
 import { readAndSaveList } from "../extensions/oauth.ts";
-import { ReadingsClient, type Ref } from "../extensions/readings/index.ts";
+import {
+	READINGS_CACHE_FORMAT,
+	ReadingsClient,
+	type Ref,
+	readingsCachePath,
+	writeDiskCacheAtomic,
+} from "../extensions/readings/index.ts";
 import { scopeKey } from "../extensions/runtime.ts";
 import { settleConfirmedAttempt } from "../extensions/settle.ts";
 import {
@@ -37,7 +43,14 @@ import {
 	startRecord,
 } from "../extensions/start.ts";
 import { sameRoute } from "../extensions/start-diff.ts";
-import { exampleDataset, providersDevAnswer, withEntry, withServiceTiers } from "./providers-dev-fixture.ts";
+import {
+	exampleDataset,
+	gatewayReadingsAnswer,
+	gatewayReadingsClient,
+	readingOf,
+	withEntry,
+	withServiceTiers,
+} from "./providers-dev-fixture.ts";
 import { answeredAttempt, hasProtocol3Header, marker, provimuxList, sseAnsweredFrame } from "./provimux-fixture.ts";
 
 const BASE = "http://127.0.0.1:18541";
@@ -420,7 +433,7 @@ describe("one Pi process: the extension called again (a new session, /reload) re
 		const data = exampleDataset();
 		vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
 			const url = String(input);
-			const published = providersDevAnswer(data, url, undefined, 200, init);
+			const published = gatewayReadingsAnswer(data, url, init);
 			if (published) return published;
 			await new Promise((resolve) => setTimeout(resolve, 4_500));
 			if (url.includes("client_version")) return Response.json({ models: [{ slug: "late", display_name: "late" }] });
@@ -462,9 +475,9 @@ describe("one Pi process: the extension called again (a new session, /reload) re
 		let published = v1;
 		vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
 			const url = String(input);
-			if (published === v1) return providersDevAnswer(v1, url, undefined, 200, init)!;
+			if (published === v1) return gatewayReadingsAnswer(v1, url, init)!;
 			await late.promise;
-			const answer = providersDevAnswer(next, url, undefined, 200, init);
+			const answer = gatewayReadingsAnswer(next, url, init);
 			if (answer) return answer;
 			if (url.includes("client_version")) return Response.json({ models: [{ slug: "c", display_name: "c" }] });
 			return Response.json(
@@ -477,7 +490,7 @@ describe("one Pi process: the extension called again (a new session, /reload) re
 				]),
 			);
 		});
-		const preSeed = new ReadingsClient({ agentDir, now: () => Date.now() - 172_800_000 });
+		const preSeed = gatewayReadingsClient({ agentDir, now: () => Date.now() - 172_800_000 });
 		await preSeed.ensureProviders(["acme"]);
 		published = next;
 		const endpoints = resolveEndpoints(BASE);
@@ -550,7 +563,7 @@ describe("one Pi process: the extension called again (a new session, /reload) re
 		let blockGateway = false;
 		vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
 			const url = String(input);
-			const pd = providersDevAnswer(data, url, undefined, 200, init);
+			const pd = gatewayReadingsAnswer(data, url, init);
 			if (pd) return pd;
 			if (blockGateway) await late.promise;
 			if (url.includes("client_version")) {
@@ -586,7 +599,7 @@ describe("one Pi process: the extension called again (a new session, /reload) re
 			Object.assign(list.data[0]!.accounts[0]!, { keeper_pin: ["messages"] });
 			return Response.json({ ...list, keeper_pin: ["messages", "responses"] });
 		});
-		await new ReadingsClient({ agentDir }).ensureProviders(["acme"]);
+		await gatewayReadingsClient({ agentDir }).ensureProviders(["acme"]);
 		blockGateway = true;
 
 		const endpoints = resolveEndpoints(BASE);
@@ -770,7 +783,7 @@ describe("one Pi process: the extension called again (a new session, /reload) re
 			let phase: "seed" | "late" = "seed";
 			vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
 				const url = String(input);
-				const published = providersDevAnswer(data, url, undefined, 200, init);
+				const published = gatewayReadingsAnswer(data, url, init);
 				if (published) return published;
 				const key = new Headers(init?.headers).get("authorization")?.replace(/^Bearer /, "") ?? "";
 				if (url.includes("client_version")) {
@@ -1007,42 +1020,58 @@ describe("one Pi process: the extension called again (a new session, /reload) re
 		expect(reads.length).toBe(sent);
 	});
 
-	describe("the readings fallback's gateway and its notices", () => {
+	describe("the gateway's readings, the only ones read: where, when, and never from providers.dev", () => {
 		const entry = "acme/acme-small" as Ref;
-		const NOTICE = "providers.dev is unreachable; using Provimux readings from http://127.0.0.1:18541/.";
+		const GATEWAY_ROOT = `${BASE}/`;
+		const STALE_NOTICE = `Provimux readings at ${GATEWAY_ROOT} are older than the local cache; keeping local readings for 15 min.`;
+		type ReadingsAnswer = "served" | "unavailable" | "disabled" | "no-mirror" | "refused";
+		/** Every request a test sent anywhere but a local gateway: none may be, providers.dev least of all. */
+		const strays: string[] = [];
+		afterEach(() => {
+			expect(strays.splice(0)).toEqual([]);
+		});
 
 		/**
-		 * A Provimux gateway at any local address, holding providers.dev's readings, and providers.dev refused (or never
-		 * answering) while `blocked`. A key in `withRoutes` lists one account priced by `acme`, so its read asks readings.
+		 * A Provimux gateway at any local address, holding `data` as its readings and answering them as `readings` says.
+		 * A key in `withRoutes` lists one account priced by `acme`, so its read asks readings.
 		 */
 		function serveGateway(options: {
-			blocked?: "refused" | "silent";
+			readings?: ReadingsAnswer;
+			data?: ReturnType<typeof exampleDataset>;
 			list?: "protocol3" | "plain" | "down";
 			withRoutes?: string[];
+			/** Holds the refusal of a key's Protocol-3 list until it settles; its Codex list is refused at once. */
+			refusalHeld?: Promise<void>;
 		}) {
-			const data = exampleDataset();
-			const seen = { direct: 0, mirror: [] as string[], lists: [] as string[] };
+			const seen = { mirror: [] as string[], lists: [] as string[] };
 			const keyOf = (init?: RequestInit) =>
 				new Headers(init?.headers).get("authorization")?.replace(/^Bearer /, "") ?? "";
 			vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
-				const url = String(input);
-				if (url.startsWith("https://providers.dev/")) {
-					seen.direct++;
-					if (options.blocked === "refused") throw new TypeError("fetch failed");
-					if (options.blocked === "silent") {
-						return new Promise<Response>((_resolve, reject) =>
-							init?.signal?.addEventListener("abort", () => reject(init.signal?.reason)),
-						);
-					}
-					return providersDevAnswer(data, url, undefined, 200, init)!;
+				const url = new URL(String(input));
+				if (url.hostname !== "127.0.0.1" && !url.hostname.endsWith(".invalid")) {
+					strays.push(url.href);
+					throw new Error(`a request outside the gateway: ${url.href}`);
 				}
-				const mirrored = url.match(/\/v1\/provimux\/readings\/v3(\/.+)$/);
+				const mirrored = url.pathname.match(/\/v1\/provimux\/readings\/v3(\/.+)$/);
 				if (mirrored) {
-					seen.mirror.push(`${keyOf(init)} ${mirrored[1]}`);
-					return providersDevAnswer(data, `https://providers.dev/api/v3${mirrored[1]}`, undefined, 200, init)!;
+					const revalidated = new Headers(init?.headers).has("if-none-match") ? " (If-None-Match)" : "";
+					seen.mirror.push(`${keyOf(init)} ${mirrored[1]}${revalidated}`);
+					const readings = options.readings ?? "served";
+					if (readings === "refused") throw new TypeError("fetch failed");
+					if (readings === "unavailable") return errorJson(503, "readings_unavailable");
+					if (readings === "disabled") return errorJson(503, "readings_disabled");
+					if (readings === "no-mirror") return errorJson(404, "not_found");
+					return gatewayReadingsAnswer(options.data ?? exampleDataset(), url.href, init)!;
 				}
-				if (url.includes("client_version")) return Response.json({ models: [{ slug: "m", display_name: "m" }] });
-				seen.lists.push(`${new URL(url).origin} ${keyOf(init)}`);
+				// A key starting sk-bad is one the gateway refuses.
+				if (keyOf(init).startsWith("sk-bad")) {
+					if (hasProtocol3Header(init?.headers)) await options.refusalHeld;
+					return new Response("unauthorized", { status: 401 });
+				}
+				if (url.searchParams.has("client_version")) {
+					return Response.json({ models: [{ slug: "m", display_name: "m" }] });
+				}
+				seen.lists.push(`${url.origin} ${keyOf(init)}`);
 				if (options.list === "down") return new Response("down", { status: 503 });
 				const routed = (options.withRoutes ?? ["sk"]).includes(keyOf(init));
 				const accounts = routed
@@ -1053,6 +1082,29 @@ describe("one Pi process: the extension called again (a new session, /reload) re
 			});
 			return seen;
 		}
+		const errorJson = (status: number, code: string) => Response.json({ error: { code, message: code } }, { status });
+
+		/** Holds `data`'s generation on disk, last checked `checkedAt`, with the acme shard. */
+		function hold(data: ReturnType<typeof exampleDataset>, checkedAt: string): void {
+			const { contract_version, dataset_version, generated_at } = data.meta;
+			const snapshot = { contract_version, dataset_version, generated_at };
+			writeDiskCacheAtomic(readingsCachePath(agentDir), {
+				format: READINGS_CACHE_FORMAT,
+				checked_at: checkedAt,
+				snapshot,
+				meta: { etag: `"held-${dataset_version}"`, body: data.meta },
+				providers: { acme: { etag: '"held-acme"', body: { meta: snapshot, data: data.providers.get("acme")! } } },
+			});
+		}
+		/** A dataset of its own generation, the window of acme-small `inputWindow`. */
+		function generation(version: string, generatedAt: string, inputWindow = 120_000) {
+			const data = exampleDataset();
+			data.meta = { ...data.meta, dataset_version: version, generated_at: generatedAt };
+			(readingOf(data, entry) as { limits: { input_window: { value: number } } }).limits.input_window.value =
+				inputWindow;
+			return data;
+		}
+		const DAYS_AGO = new Date(Date.now() - 3 * 24 * 60 * 60 * 1000).toISOString();
 
 		const stateOf = () => processStart(agentDir, () => {});
 		const runtimeKeyContext = (apiKey: string, notify = vi.fn()) =>
@@ -1074,9 +1126,53 @@ describe("one Pi process: the extension called again (a new session, /reload) re
 			)?.[1] as { handler: (args: string, ctx: unknown) => Promise<void> };
 			return () => command.handler("", { hasUI: true, ui: { notify: vi.fn() } });
 		};
+		/** `/login` with this address and key, as the login dialog runs it. */
+		const login = (baseUrlInput: string, apiKey: string) =>
+			readAndSaveList({
+				agentDir,
+				startState: stateOf(),
+				listReads: new ListReadCoordinator(),
+				fastMode: new FastModeController(false),
+				connection: { baseUrlInput, apiKey },
+				login: true,
+			});
 		const readingsNotices = (notify: ReturnType<typeof vi.fn>) =>
 			notify.mock.calls.filter(([message]) => String(message).includes("Provimux readings"));
+		const plainRound = () => stateOf().readingsClient.ensureProviders(["acme"]);
 		const forcedRound = () => stateOf().readingsClient.ensureProviders(["acme"], { force: true });
+
+		it("a start reads /meta and the shards its accounts name from the gateway, pi.dev values as served, into provimux-readings.json", async () => {
+			const data = exampleDataset();
+			(readingOf(data, entry) as { limits: { input_window: unknown } }).limits.input_window = {
+				value: 150_000,
+				source: "pi.dev",
+				date: "2026-12-04",
+			};
+			// A copy providers.dev's API gave an earlier version: neither read nor touched.
+			mkdirSync(join(agentDir, "tmp"), { recursive: true });
+			writeFileSync(join(agentDir, "tmp", "providers-dev-readings.json"), "earlier\n");
+			const seen = serveGateway({ data });
+			const start = piMock();
+			await providerExtension(start.pi);
+			expect(seen.mirror).toEqual(["sk /meta", "sk /readings/acme"]);
+			expect(startRecord(agentDir)?.catalog.lookup(entry)?.limits.input_window).toEqual({
+				value: 150_000,
+				source: "pi.dev",
+				date: "2026-12-04",
+			});
+			expect(start.registered()[0]?.find((m) => m.id === "m")?.contextWindow).toBe(150_000);
+			expect(
+				readdirSync(join(agentDir, "tmp"))
+					.filter((file) => file.endsWith("readings.json"))
+					.sort(),
+			).toEqual(["providers-dev-readings.json", "provimux-readings.json"]);
+			expect(readFileSync(join(agentDir, "tmp", "providers-dev-readings.json"), "utf8")).toBe("earlier\n");
+
+			// A second start within the day reads its copy: no readings request.
+			resetStartRecords();
+			await providerExtension(piMock().pi);
+			expect(seen.mirror).toHaveLength(2);
+		});
 
 		it("the start read points it at the gateway that answered, as an immutable copy; no Protocol 3, no mirror", async () => {
 			const gateway: Parameters<typeof serveGateway>[0] = { list: "protocol3" };
@@ -1084,7 +1180,7 @@ describe("one Pi process: the extension called again (a new session, /reload) re
 			const start = piMock();
 			await providerExtension(start.pi);
 			const mirror = stateOf().readingsMirror;
-			expect(mirror).toEqual({ baseUrl: `${BASE}/`, origin: BASE, apiKey: "sk" });
+			expect(mirror).toEqual({ baseUrl: GATEWAY_ROOT, origin: BASE, apiKey: "sk" });
 			expect(Object.isFrozen(mirror)).toBe(true);
 
 			const refresh = refreshCommand(start);
@@ -1097,6 +1193,18 @@ describe("one Pi process: the extension called again (a new session, /reload) re
 				await refresh();
 				expect(stateOf().readingsMirror).toEqual(expected);
 			}
+		});
+
+		it.each<[string, Parameters<typeof serveGateway>[0]]>([
+			["a gateway without Protocol 3 (plain CLIProxyAPI)", { list: "plain" }],
+			["a gateway that is down", { list: "down" }],
+		])("%s: no mirror, and no readings request, forced or not", async (_name, gateway) => {
+			const seen = serveGateway(gateway);
+			await providerExtension(piMock().pi);
+			expect(stateOf().readingsMirror).toBeNull();
+			await plainRound();
+			await forcedRound();
+			expect(seen.mirror).toEqual([]);
 		});
 
 		it("/provimux-refresh and /login repoint it; a superseded read writes nothing", async () => {
@@ -1136,32 +1244,120 @@ describe("one Pi process: the extension called again (a new session, /reload) re
 			const superseded = read("http://127.0.0.1:18543", "sk-old");
 			await vi.waitFor(() => expect(held).toHaveLength(1));
 			await read("gw.local.invalid:18544/gw/v1", "sk-login");
-			const login = { baseUrl: "http://gw.local.invalid:18544/gw/", origin: "http://gw.local.invalid:18544" };
-			expect(stateOf().readingsMirror).toEqual({ ...login, apiKey: "sk-login" });
+			const loggedIn = { baseUrl: "http://gw.local.invalid:18544/gw/", origin: "http://gw.local.invalid:18544" };
+			expect(stateOf().readingsMirror).toEqual({ ...loggedIn, apiKey: "sk-login" });
 			gate.resolve();
 			await superseded;
 			expect(seen.lists.at(-1)).toBe("http://127.0.0.1:18543 sk-old");
-			expect(stateOf().readingsMirror).toEqual({ ...login, apiKey: "sk-login" });
+			expect(stateOf().readingsMirror).toEqual({ ...loggedIn, apiKey: "sk-login" });
+		});
+
+		it("/provimux-refresh asks the gateway again while a failure leaves it alone and within the day, and takes its newer readings", async () => {
+			const gateway: Parameters<typeof serveGateway>[0] = { readings: "unavailable" };
+			const seen = serveGateway(gateway);
+			const start = piMock();
+			await providerExtension(start.pi);
+			expect(seen.mirror).toEqual(["sk /meta"]);
+			expect(stateOf().readingsClient.getCatalog().snapshot).toBeNull();
+			// Left alone for 30 s after its 503: a plain round asks nothing.
+			await plainRound();
+			expect(seen.mirror).toHaveLength(1);
+
+			gateway.readings = "served";
+			await refreshCommand(start)();
+			expect(seen.mirror.slice(1)).toEqual(["sk /meta", "sk /readings/acme"]);
+			expect(stateOf().readingsClient.getCatalog().hasProvider("acme")).toBe(true);
+
+			// Within the day: a plain round asks nothing, a refresh asks again and takes a newer generation.
+			await plainRound();
+			expect(seen.mirror).toHaveLength(3);
+			gateway.data = generation("refreshed", "2026-12-06T00:00:00.000Z", 160_000);
+			await refreshCommand(start)();
+			expect(seen.mirror.slice(3)).toEqual(["sk /meta (If-None-Match)", "sk /readings/acme"]);
+			expect(stateOf().readingsClient.getCatalog().snapshot?.dataset_version).toBe("refreshed");
+			expect(stateOf().readingsClient.getCatalog().lookup(entry)?.limits.input_window?.value).toBe(160_000);
+		});
+
+		it("/login asks the gateway's readings again, however fresh or recently failed", async () => {
+			const gateway: Parameters<typeof serveGateway>[0] = { readings: "disabled" };
+			const seen = serveGateway(gateway);
+			await providerExtension(piMock().pi);
+			expect(seen.mirror).toEqual(["sk /meta"]);
+			// readings_disabled leaves the gateway alone for 15 min; /login does not wait.
+			gateway.readings = "served";
+			await login(BASE, "sk");
+			expect(seen.mirror.slice(1)).toEqual(["sk /meta", "sk /readings/acme"]);
+			await login(BASE, "sk");
+			expect(seen.mirror.slice(3)).toEqual(["sk /meta (If-None-Match)", "sk /readings/acme (If-None-Match)"]);
+		});
+
+		it.each([
+			["its Protocol-3 list refused first", false],
+			["its Codex model list refused first", true],
+		])("a /login whose key the gateway refuses (%s) leaves the readings where they were read", async (_name, held) => {
+			const refusal = deferred<void>();
+			if (!held) refusal.resolve();
+			const seen = serveGateway({ refusalHeld: refusal.promise });
+			await providerExtension(piMock().pi);
+			const mirror = stateOf().readingsMirror;
+			expect(mirror?.apiKey).toBe("sk");
+			await expect(login(BASE, "sk-bad")).rejects.toThrow();
+			refusal.resolve();
+			await new Promise((resolve) => setTimeout(resolve, 20));
+			expect(stateOf().readingsMirror).toBe(mirror);
+			expect(seen.mirror).toEqual(["sk /meta", "sk /readings/acme"]);
+			await forcedRound();
+			expect(seen.mirror.slice(2)).toEqual(["sk /meta (If-None-Match)", "sk /readings/acme (If-None-Match)"]);
+		});
+
+		it.each<ReadingsAnswer>([
+			"unavailable",
+			"disabled",
+			"no-mirror",
+			"refused",
+		])("readings %s at the start: the copy held is kept, the gateway left alone, providers.dev never asked", async (readings) => {
+			hold(generation("held", "2026-12-04T00:00:00.000Z", 110_000), DAYS_AGO);
+			const seen = serveGateway({ readings });
+			const start = piMock();
+			await providerExtension(start.pi);
+			expect(seen.mirror).toEqual(["sk /meta (If-None-Match)"]);
+			expect(startRecord(agentDir)?.catalog.snapshot?.dataset_version).toBe("held");
+			expect(start.registered()[0]?.find((m) => m.id === "m")?.contextWindow).toBe(110_000);
+			await plainRound();
+			expect(seen.mirror).toHaveLength(1);
+		});
+
+		it("a shard the gateway does not hold (404 reading_not_cached): unknown, and asked nowhere else", async () => {
+			const data = exampleDataset();
+			data.providers.delete("acme");
+			const seen = serveGateway({ data });
+			const start = piMock();
+			await providerExtension(start.pi);
+			expect(seen.mirror).toEqual(["sk /meta", "sk /readings/acme"]);
+			expect(startRecord(agentDir)?.catalog.hasProvider("acme")).toBe(false);
+			expect(start.registered()[0]?.find((m) => m.id === "m")?.contextWindow).toBe(0);
+			// Not asked again until the gateway's /meta answers or a round is forced.
+			await plainRound();
+			expect(seen.mirror).toHaveLength(2);
+			await forcedRound();
+			expect(seen.mirror.slice(2)).toEqual(["sk /meta (If-None-Match)", "sk /readings/acme"]);
 		});
 
 		it("an --api-key rebind repoints it with the runtime key; the start's copy keeps its key", async () => {
-			const seen = serveGateway({ blocked: "silent", withRoutes: ["sk-runtime"] });
+			const seen = serveGateway({ withRoutes: ["sk-runtime"] });
 			const start = piMock();
 			await providerExtension(start.pi);
 			const startMirror = stateOf().readingsMirror;
-			expect(seen.direct).toBe(0);
+			expect(seen.mirror).toEqual([]);
 
-			const begun = Date.now();
 			await start.emit("session_start", { reason: "startup" }, runtimeKeyContext("sk-runtime"));
-			// providers.dev never answers: the post-rebind round reads the gateway after 1.5 s, not 30 s.
-			expect(Date.now() - begun).toBeLessThan(4_000);
 			expect(startRecord(agentDir)?.connection?.apiKey).toBe("sk-runtime");
-			expect(startMirror).toEqual({ baseUrl: `${BASE}/`, origin: BASE, apiKey: "sk" });
-			expect(stateOf().readingsMirror).toEqual({ baseUrl: `${BASE}/`, origin: BASE, apiKey: "sk-runtime" });
+			expect(startMirror).toEqual({ baseUrl: GATEWAY_ROOT, origin: BASE, apiKey: "sk" });
+			expect(stateOf().readingsMirror).toEqual({ baseUrl: GATEWAY_ROOT, origin: BASE, apiKey: "sk-runtime" });
 			expect(seen.mirror).toEqual(["sk-runtime /meta", "sk-runtime /readings/acme"]);
 			expect(startRecord(agentDir)?.catalog.hasProvider("acme")).toBe(true);
 			await start.emit("session_shutdown", { reason: "quit" });
-		}, 10_000);
+		});
 
 		it.each([
 			["no model registry", { hasUI: false, ui: { notify: vi.fn() } }],
@@ -1176,108 +1372,115 @@ describe("one Pi process: the extension called again (a new session, /reload) re
 			expect(startMirror?.apiKey).toBe("sk");
 		});
 
-		it("a fallback during the start is shown once, by the first session; each later session may show its own", async () => {
-			const seen = serveGateway({ blocked: "refused" });
-			const start = piMock();
-			await providerExtension(start.pi);
-			expect(seen.mirror).toEqual(["sk /meta", "sk /readings/acme"]);
+		describe("a gateway copy older than the one held (a stale sheet)", () => {
+			/** Holds a newer generation than the gateway's, due to be checked, before the start. */
+			const holdNewer = () => {
+				hold(generation("newer", "2027-01-01T00:00:00.000Z", 110_000), DAYS_AGO);
+				return serveGateway({});
+			};
 
-			const notify = vi.fn();
-			const tui = { hasUI: true, ui: { notify } };
-			await start.emit("session_start", { reason: "startup" }, tui);
-			expect(readingsNotices(notify)).toEqual([[NOTICE, "warning"]]);
-			await forcedRound();
-			expect(readingsNotices(notify)).toHaveLength(1);
+			it("the copy held is kept, the gateway left alone 15 min, and only a forced round asks it then", async () => {
+				const seen = holdNewer();
+				const start = piMock();
+				await providerExtension(start.pi);
+				expect(seen.mirror).toEqual(["sk /meta (If-None-Match)"]);
+				expect(startRecord(agentDir)?.catalog.snapshot?.dataset_version).toBe("newer");
+				expect(start.registered()[0]?.find((m) => m.id === "m")?.contextWindow).toBe(110_000);
+				await plainRound();
+				expect(seen.mirror).toHaveLength(1);
+				await forcedRound();
+				expect(seen.mirror).toHaveLength(2);
+				expect(stateOf().readingsClient.getCatalog().snapshot?.dataset_version).toBe("newer");
+			});
 
-			// The next session takes the place of this extension's last one.
-			await start.emit("session_start", { reason: "new" }, tui);
-			expect(stateOf().readingsNotices.bindings.size).toBe(1);
-			expect(readingsNotices(notify)).toHaveLength(1);
-			await forcedRound();
-			await forcedRound();
-			expect(readingsNotices(notify)).toEqual([
-				[NOTICE, "warning"],
-				[NOTICE, "warning"],
-			]);
-			await start.emit("session_shutdown", { reason: "quit" });
-		});
+			it("said once, by the first session; a later window's notice by each session bound then", async () => {
+				holdNewer();
+				const start = piMock();
+				await providerExtension(start.pi);
+				const notify = vi.fn();
+				const tui = { hasUI: true, ui: { notify } };
+				await start.emit("session_start", { reason: "startup" }, tui);
+				expect(readingsNotices(notify)).toEqual([[STALE_NOTICE, "warning"]]);
+				// Forced inside the window: no second notice.
+				await forcedRound();
+				expect(readingsNotices(notify)).toHaveLength(1);
 
-		it("two sessions on one start: each shows its own notice, and one ending leaves the other's", async () => {
-			serveGateway({ blocked: "refused" });
-			const [a, b, c] = [piMock(), piMock(), piMock()];
-			const [notifyA, notifyB, notifyC] = [vi.fn(), vi.fn(), vi.fn()];
-			const shown = () => [notifyA, notifyB, notifyC].map((notify) => readingsNotices(notify).length);
-			await providerExtension(a.pi);
-			await providerExtension(b.pi);
-			await a.emit("session_start", { reason: "startup" }, { hasUI: true, ui: { notify: notifyA } });
-			await b.emit("session_start", { reason: "startup" }, { hasUI: true, ui: { notify: notifyB } });
-			// The start's fallback is shown once, by the first session.
-			expect(shown()).toEqual([1, 0, 0]);
+				// The next session takes the place of this extension's last one.
+				await start.emit("session_start", { reason: "new" }, tui);
+				expect(stateOf().readingsNotices.bindings.size).toBe(1);
+				expect(readingsNotices(notify)).toHaveLength(1);
+				await start.emit("session_shutdown", { reason: "quit" });
+			});
 
-			await a.emit("session_shutdown", { reason: "new" });
-			await forcedRound();
-			expect(shown()).toEqual([1, 1, 0]);
-			expect(readingsNotices(notifyB)).toEqual([[NOTICE, "warning"]]);
-			expect(stateOf().readingsNotices.bindings.size).toBe(1);
+			it("two sessions on one start: each bound session shows it; one ending leaves the other's", async () => {
+				holdNewer();
+				const [a, b] = [piMock(), piMock()];
+				const [notifyA, notifyB] = [vi.fn(), vi.fn()];
+				const shown = () => [notifyA, notifyB].map((notify) => readingsNotices(notify).length);
+				await providerExtension(a.pi);
+				await providerExtension(b.pi);
+				await a.emit("session_start", { reason: "startup" }, { hasUI: true, ui: { notify: notifyA } });
+				await b.emit("session_start", { reason: "startup" }, { hasUI: true, ui: { notify: notifyB } });
+				// The start's notice was kept for the first session.
+				expect(shown()).toEqual([1, 0]);
+				expect(stateOf().readingsNotices.bindings.size).toBe(2);
 
-			// A third joins: only the session that has not shown its notice shows one.
-			await providerExtension(c.pi);
-			await c.emit("session_start", { reason: "startup" }, { hasUI: true, ui: { notify: notifyC } });
-			await forcedRound();
-			expect(shown()).toEqual([1, 1, 1]);
+				await a.emit("session_shutdown", { reason: "new" });
+				expect(stateOf().readingsNotices.bindings.size).toBe(1);
+				await b.emit("session_shutdown", { reason: "quit" });
+				expect(stateOf().readingsNotices.bindings.size).toBe(0);
+			});
 
-			// Ending twice, or after the others, unbinds only its own.
-			await a.emit("session_shutdown", { reason: "new" });
-			expect(stateOf().readingsNotices.bindings.size).toBe(2);
-			await b.emit("session_shutdown", { reason: "new" });
-			await c.emit("session_shutdown", { reason: "quit" });
-			expect(stateOf().readingsNotices.bindings.size).toBe(0);
-		});
+			it("a reload: a notice while no session is bound waits for the next one, which shows it once", async () => {
+				holdNewer();
+				vi.useFakeTimers({ toFake: ["Date"] });
+				try {
+					const [before, after] = [piMock(), piMock()];
+					const [notifyBefore, notifyAfter] = [vi.fn(), vi.fn()];
+					await providerExtension(before.pi);
+					await before.emit("session_start", { reason: "startup" }, { hasUI: true, ui: { notify: notifyBefore } });
+					await before.emit("session_shutdown", { reason: "reload" });
+					expect(stateOf().readingsNotices.bindings.size).toBe(0);
+					// The window over, the gateway is asked again and its copy is still older.
+					vi.setSystemTime(Date.now() + 16 * 60_000);
+					await plainRound();
 
-		it("a reload: a fallback between two sessions waits for the next one, which shows it once", async () => {
-			serveGateway({ blocked: "refused" });
-			const [before, after] = [piMock(), piMock()];
-			const [notifyBefore, notifyAfter] = [vi.fn(), vi.fn()];
-			await providerExtension(before.pi);
-			await before.emit("session_start", { reason: "startup" }, { hasUI: true, ui: { notify: notifyBefore } });
-			await before.emit("session_shutdown", { reason: "reload" });
-			expect(stateOf().readingsNotices.bindings.size).toBe(0);
-			await forcedRound();
-			await forcedRound();
+					await providerExtension(after.pi);
+					await after.emit("session_start", { reason: "reload" }, { hasUI: true, ui: { notify: notifyAfter } });
+					expect(readingsNotices(notifyBefore)).toEqual([[STALE_NOTICE, "warning"]]);
+					expect(readingsNotices(notifyAfter)).toEqual([[STALE_NOTICE, "warning"]]);
+					await after.emit("session_shutdown", { reason: "quit" });
+				} finally {
+					vi.useRealTimers();
+				}
+			});
 
-			await providerExtension(after.pi);
-			await after.emit("session_start", { reason: "reload" }, { hasUI: true, ui: { notify: notifyAfter } });
-			await forcedRound();
-			expect(readingsNotices(notifyBefore)).toHaveLength(1);
-			expect(readingsNotices(notifyAfter)).toEqual([[NOTICE, "warning"]]);
-			await after.emit("session_shutdown", { reason: "quit" });
-		});
-
-		it.each([
-			["without a UI", { hasUI: false, ui: { notify: vi.fn() } }],
-			[
-				"when the UI's notify throws",
-				{
-					hasUI: true,
-					ui: {
-						notify: vi.fn(() => {
-							throw new Error("no UI");
-						}),
+			it.each([
+				["without a UI", { hasUI: false, ui: { notify: vi.fn() } }],
+				[
+					"when the UI's notify throws",
+					{
+						hasUI: true,
+						ui: {
+							notify: vi.fn(() => {
+								throw new Error("no UI");
+							}),
+						},
 					},
-				},
-			],
-		])("%s, the notice goes to the log", async (_name, ctx) => {
-			serveGateway({ blocked: "refused" });
-			const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-			const start = piMock();
-			await providerExtension(start.pi);
-			await start.emit("session_start", { reason: "startup" }, ctx);
-			expect(warn.mock.calls.filter(([text]) => String(text).includes("Provimux readings"))).toEqual([
-				[`[pi-provimux] ${NOTICE}`],
-			]);
+				],
+			])("%s, the notice goes to the log", async (_name, ctx) => {
+				holdNewer();
+				const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+				const start = piMock();
+				await providerExtension(start.pi);
+				await start.emit("session_start", { reason: "startup" }, ctx);
+				expect(warn.mock.calls.filter(([text]) => String(text).includes("older than the local cache"))).toEqual([
+					[`[pi-provimux] ${STALE_NOTICE}`],
+				]);
+			});
 		});
 
-		it("PI_OFFLINE: no request on either leg, and no mirror", async () => {
+		it("PI_OFFLINE: no request at all, and no mirror", async () => {
 			const endpoints = resolveEndpoints(BASE);
 			saveModelsCache(
 				agentDir,
@@ -1298,7 +1501,7 @@ describe("one Pi process: the extension called again (a new session, /reload) re
 			const start = piMock();
 			await providerExtension(start.pi);
 			await start.emit("session_start", { reason: "startup" }, { hasUI: true, ui: { notify: vi.fn() } });
-			await stateOf().readingsClient.ensureProviders(["acme"], { force: true });
+			await forcedRound();
 			expect(stateOf().readingsMirror).toBeNull();
 			expect(fetch).not.toHaveBeenCalled();
 		});

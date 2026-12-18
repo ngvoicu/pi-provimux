@@ -575,7 +575,7 @@ interface Run {
 
 /**
  * providers.dev's answers for the fixture's entries (`fixture/<slug>`), fresh on disk as the extension keeps them: an
- * online Pi has no reason to ask providers.dev. Each entry: a window of 160,000, an output limit of 2,000, no price, the
+ * online Pi has no reason to ask the gateway's readings. Each entry: a window of 160,000, an output limit of 2,000, no price, the
  * fixture's levels as its listing's, and its effort switch (`effortUpdates`) as its summary's `effort.updates` (API
  * 1.28.0), with no default effort published. A Claude model also states the Messages request facts of its model.
  */

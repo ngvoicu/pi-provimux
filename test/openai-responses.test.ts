@@ -10,7 +10,7 @@ import { piSwitchesFor } from "../extensions/pi-switches.ts";
 import type { RouteEstimate } from "../extensions/readings/index.ts";
 import {
 	exampleDataset,
-	providersDevAnswer,
+	gatewayReadingsAnswer,
 	readingOf,
 	requestFacts,
 	setRequest,
@@ -159,7 +159,7 @@ describe("the route table: which format each kind of model gets", () => {
 		setRequest(readingOf(data, "openai/gpt-6.3-astra")!, "responses", undefined);
 		return vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
 			const url = String(input);
-			const answer = providersDevAnswer(data, url, undefined, 200, init);
+			const answer = gatewayReadingsAnswer(data, url, init);
 			if (answer) return answer;
 			if (url.includes("client_version"))
 				return Response.json({ models: Object.keys(rows).map((slug) => ({ slug, service_tiers: ["priority"] })) });

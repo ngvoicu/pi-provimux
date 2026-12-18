@@ -103,8 +103,9 @@ process, `settleSessionStartKey` checks `ctx.modelRegistry.getProviderAuthStatus
   never leaks to another caller key.
 - If a different runtime key is supplied, `connection.apiKey` switches to it for chat adapters, `oauth.getApiKey()`,
   `openai-decisions` classifiers, and the bridge. Initial forecasts are cleared synchronously, and one bounded
-  protocol-3 `GET {root}/v1/models` runs under the runtime key (fetching any newly referenced `providers.dev` shards
-  via `ensureProviders`). Offline, `406`, non-protocol-3, or unreachable responses stay fail-closed.
+  protocol-3 `GET {root}/v1/models` runs under the runtime key (fetching any newly referenced shards from the gateway's
+  readings, with the runtime key, via `ensureProviders`). Offline, `406`, non-protocol-3, or unreachable responses stay
+  fail-closed.
 
 ### Receipt stripping, fail-closed correlation & 5-gate completion
 
@@ -139,17 +140,37 @@ Outcomes:
   eligibility without advancing its cache clock.
 - **Any of gates 2–5 fails:** drops the provisional receipt and emits nothing.
 
-## `providers.dev` `/api/v3/` readings & regime settlement
+## `providers.dev` v3 readings & regime settlement
 
-`extensions/readings/` consumes only two endpoints under `https://providers.dev/api/v3`:
+`extensions/readings/` reads the `providers.dev` v3 readings only from the connected Protocol-3 Provimux gateway's
+held copy (Provimux `>= 8.1.25-pmx.3`), through two endpoints under `<root>/v1/provimux/readings/v3`:
 
-- `GET /api/v3/meta` (`contract_version: 3`, `dataset_version`, `generated_at`, `directory: { providers, pi_routes }`)
-- `GET /api/v3/readings/{provider}` (per-provider shard; no request names a model)
+- `GET .../meta` (`contract_version: 3`, `dataset_version`, `generated_at`, `directory: { providers, pi_routes }`)
+- `GET .../readings/{provider}` (per-provider shard; no request names a model)
 
-Shards are cached atomically (`0600`) for 24 hours in `<agentDir>/tmp/providers-dev-readings.json` with per-URL ETags
-(`If-None-Match` / `304`), 30 s timeout, and 16 MiB cap. Legacy `providers-dev-data.json` is never read or modified.
-If a shard returns a different `(dataset_version, generated_at)` than `/meta`, the round retries once from `/meta`; if
-skew or an error persists, the previous complete snapshot stays untouched (`latest: false`).
+`pi-provimux` never sends a request to `providers.dev`: the process `ReadingsClient` is built by
+`createGatewayReadingsClient` (`extensions/readings/fallback.ts`), whose round router asks only the gateway the last
+list read answered with Protocol 3 (`ProcessStart.readingsMirror`), and whose own direct source cannot send. With no
+such gateway, a round sends nothing and the held catalog stays. `loadMappedModels` called without the process's client
+builds its own the same way, on the gateway it lists from.
+
+- **Requests:** `3,000 ms` to headers, `5,000 ms` in all; no redirect followed; the gateway key (`Authorization:
+  Bearer`, omitted when blank) goes only to the gateway's origin. A valid provider the gateway holds none of
+  (`404 reading_not_cached`) is left out of the round, and not asked again until the gateway's `/meta` answers `200`, a
+  round is forced, or the gateway URL or key changes.
+- **Backoff (one record per gateway URL and key):** a failed round leaves the gateway alone, the held catalog kept and
+  no request sent, for `15 min` after a stale or conflicting generation (`StaleGenerationError`, one
+  `stale_suppressed` notice per window), `503 readings_disabled`, or a `/meta` `404`; for `30 s` after
+  `503 readings_unavailable` and any other failure (`401`, `403`, `500`, network, timeout, invalid JSON or schema). A
+  caller's abort leaves no backoff. A forced round (`/login` and `/provimux-refresh` pass `forceReadings: true`; Keeper's
+  `ensureReadingsProviders({ force: true })`) is never held back.
+- **`/login` probes:** a list read that fails (such as a refused key) leaves `readingsMirror` as it was before it began.
+
+Shards are cached atomically (`0600`) for 24 hours in `<agentDir>/tmp/provimux-readings.json` with per-URL ETags
+(`If-None-Match` / `304`) and a 16 MiB cap. `providers-dev-readings.json` (direct copies of earlier versions) and legacy
+`providers-dev-data.json` are never read, modified, or deleted. If a shard returns a different
+`(dataset_version, generated_at)` than `/meta`, the round retries once from `/meta`; if skew or an error persists, the
+previous complete snapshot stays untouched (`latest: false`).
 
 - **Multi-account startup mapping (`combineRoute`):**
   - Unknown/undisclosed rows (`forecast: null` or no `answered`/`expected` ref) stay in the candidate list as unknown
@@ -203,8 +224,9 @@ includes canonicalized `agentDir` and optional `instanceScope`; `pi-provimux` re
   agentDir, instanceScope, reply }`.
 - **Key `ProvimuxBridgeV4` members:**
   - `getReadingsCatalog()` / `ensureReadingsProviders(providers, { force, signal, shouldCommit })` — shared-first, in-flight coalesced shard
-    loading per `(canonicalAgentDir, generation)` covering both gateway and direct Pi providers (at most 1 `/meta` and 1
-    `/readings/{provider}` per generation across paired extensions).
+    loading per `(canonicalAgentDir, generation)` from the gateway's readings alone (at most 1 `/meta` and 1
+    `/readings/{provider}` per generation across paired extensions). A provider the gateway holds no shard of, such as a
+    direct Pi provider's, stays absent from this catalog; without a Protocol-3 gateway, nothing is read.
   - `getCapabilities()` — `{ protocol, rebindPending, keeperPinFormats, keeperOutcomesSupported, sessionRouteSupported,
     keeperMessagesUrl, keeperResponsesUrl, keeperFetchSupportedApis, endpoints, getAuthHeaders() }`. `keeperPinFormats`
     alone says what the gateway pins (`"messages"`, `"responses"`): empty when it pins none, without protocol 3, while
@@ -254,7 +276,7 @@ rather than `<agentDir>`):
 |---|---|
 | `provimux.json` | Saved `baseUrl`, `apiKey`, `apiKeyFor`, and user preferences (`fast`, `pause`, `tps`, `answered`, `claudeMessages`). |
 | `provimux-models.json` | Cached mapped models, tier costs, derived endpoint URLs, `fetchedAt`, one-way `keyId` SHA-256 prefix (never stores raw API keys), and `values` / `formats` markers. Live reads replace the saved list (`replaceCache: true`); `mergeModelsWithExistingCache` supports up to 7-day stale retention when `replaceCache` is false. |
-| `tmp/providers-dev-readings.json` | Single-generation `providers.dev` snapshot (`format: 2`, `checked_at`, ETags, `meta`, and per-provider shards). |
+| `tmp/provimux-readings.json` | Single-generation snapshot of the gateway's `providers.dev` readings (`format: 2`, `checked_at`, ETags, `meta`, and per-provider shards). |
 
 `pi-provimux` never reads or writes `auth.json` directly (Pi writes the OAuth credential returned by `/login`). In-process
 shared state uses a single global symbol: `Symbol.for("pi-provimux.runtime.v4")` in `extensions/runtime.ts`.

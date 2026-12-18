@@ -2,7 +2,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, st
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { createReadingsFallback, mirrorOf } from "../extensions/readings/fallback.ts";
+import { createGatewayReadingsClient, mirrorOf } from "../extensions/readings/fallback.ts";
 import {
 	createReadingsCatalog,
 	type Meta,
@@ -119,9 +119,9 @@ describe("ReadingsClient HTTP/ETag/skew/coalescing/disk-cache lifecycle", () => 
 			"https://providers.dev/api/v3/readings/openai",
 		]);
 
-		// Disk file exists at <agentDir>/tmp/providers-dev-readings.json with 0600 permissions, in format 2
+		// Disk file exists at <agentDir>/tmp/provimux-readings.json with 0600 permissions, in format 2
 		const path = readingsCachePath(agentDir);
-		expect(basename(path)).toBe("providers-dev-readings.json");
+		expect(basename(path)).toBe("provimux-readings.json");
 		expect(statSync(path).mode & 0o777).toBe(0o600);
 		expect(JSON.parse(readFileSync(path, "utf8")).format).toBe(2);
 		expect(parseDiskCache(JSON.parse(readFileSync(path, "utf8")))).not.toBeNull();
@@ -972,34 +972,23 @@ describe("one source a round: the RoundRouter seam", () => {
 		expect(Object.keys(onDisk(agentDir)!.providers)).toEqual(["openai"]);
 	});
 
-	it("a fill within the day moves to the gateway when providers.dev cannot be reached", async () => {
+	it("a fill within the day, through pi-provimux's gateway client, asks the gateway alone", async () => {
 		const agentDir = makeTempDir();
 		seed(agentDir, gen1, "2026-12-05T11:00:00.000Z");
 		const asked: string[] = [];
 		const fetchImpl = (async (input: string | URL | Request) => {
 			const url = new URL(String(input));
 			asked.push(`${url.host}${url.pathname}`);
-			if (url.host === "providers.dev") throw new TypeError("fetch failed");
 			return jsonResponse(makeEnvelope(gen1, anthropicShard), 200, { etag: '"gw-anthropic"' });
 		}) as typeof fetch;
-		const events: string[] = [];
-		const client = new ReadingsClient({
+		const client = createGatewayReadingsClient({
 			agentDir,
 			now: () => T,
 			fetch: fetchImpl,
-			route: createReadingsFallback({
-				mirror: () => mirrorOf("http://127.0.0.1:8317/gw", "sk"),
-				fetch: fetchImpl,
-				now: () => T,
-				onEvent: (event) => events.push(event.kind),
-			}),
+			mirror: () => mirrorOf("http://127.0.0.1:8317/gw", "sk"),
 		});
 		const catalog = await client.ensureProviders(["openai", "anthropic"]);
 		expect(catalog.hasProvider("anthropic")).toBe(true);
-		expect(asked).toEqual([
-			"providers.dev/api/v3/readings/anthropic",
-			"127.0.0.1:8317/gw/v1/provimux/readings/v3/readings/anthropic",
-		]);
-		expect(events).toEqual(["committed"]);
+		expect(asked).toEqual(["127.0.0.1:8317/gw/v1/provimux/readings/v3/readings/anthropic"]);
 	});
 });

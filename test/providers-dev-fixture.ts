@@ -3,17 +3,18 @@
  * providers (`acme`, `acme-plan`), all as `/api/v3` sends them. The request facts (`request` blocks) are this fixture's
  * own, whatever the snapshot carries: `publishedRequest` gives them for a reading by its ref.
  *
- * Serves `https://providers.dev/api/v3/meta` and `https://providers.dev/api/v3/readings/{provider}` with contract-3
- * envelopes, ETags, and 304 Not Modified responses.
+ * Served as the Provimux gateway holds it, at `<gateway>/v1/provimux/readings/v3/meta` and
+ * `<gateway>/v1/provimux/readings/v3/readings/{provider}`, with contract-3 envelopes, ETags, and 304 Not Modified
+ * responses. pi-provimux reads nothing from providers.dev itself: a test whose fetch is asked for it fails.
  */
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
+import { createGatewayReadingsClient, type GatewayReadingsOptions, mirrorOf } from "../extensions/readings/fallback.ts";
 import {
 	type Card,
 	createReadingsCatalog,
 	decodeReading,
 	type Meta,
-	PROVIDERS_DEV_V3_API,
 	type ProviderReadings,
 	parseProviderReadings,
 	type Reading,
@@ -473,37 +474,56 @@ export function setEffort(
 	}
 }
 
+/** Every providers.dev URL a test's fetch was asked for, which test/setup.ts fails the test on. */
+const directRequests: string[] = [];
+
+/** The providers.dev URLs asked for since the last call. */
+export const takeDirectRequests = (): string[] => directRequests.splice(0);
+
 /**
- * Serve `https://providers.dev/api/v3/meta` and `https://providers.dev/api/v3/readings/{provider}` from `data`,
- * with ETag and 304 Not Modified handling. Returns undefined for other URLs.
+ * Serve `<gateway>/v1/provimux/readings/v3/meta` and `<gateway>/v1/provimux/readings/v3/readings/{provider}` from
+ * `data`, at any gateway, with ETag and 304 Not Modified handling; a provider it does not hold is `404
+ * reading_not_cached`, as Provimux answers. Returns undefined for other URLs, and refuses (and records) any request to
+ * providers.dev.
  */
-export function providersDevAnswer(
+export function gatewayReadingsAnswer(
 	data: ReadingsDataset,
 	url: string,
-	asked?: string[],
-	_unused = 200,
 	init?: { headers?: unknown },
+	asked?: string[],
 ): Response | undefined {
-	if (!url.startsWith(PROVIDERS_DEV_V3_API)) return undefined;
+	const parsed = new URL(url);
+	if (parsed.hostname === "providers.dev") {
+		directRequests.push(url);
+		throw new Error(`pi-provimux asked providers.dev directly: ${url}`);
+	}
+	const path = parsed.pathname.match(/\/v1\/provimux\/readings\/v3(\/.*)$/)?.[1];
+	if (path === undefined) return undefined;
 	const ifNoneMatch = new Headers(init?.headers as ConstructorParameters<typeof Headers>[0]).get("if-none-match");
-	asked?.push(ifNoneMatch ? `${url} (If-None-Match)` : url);
-	const respond = (body: unknown, status = 200) => {
+	asked?.push(ifNoneMatch ? `${path} (If-None-Match)` : path);
+	const respond = (body: unknown) => {
 		const json = JSON.stringify(body);
 		const etag = `"${createHash("sha256").update(json).digest("hex").slice(0, 16)}"`;
 		if (ifNoneMatch === etag) return new Response(null, { status: 304, headers: { ETag: etag } });
-		return new Response(json, { status, headers: { "Content-Type": "application/json", ETag: etag } });
+		return new Response(json, { status: 200, headers: { "Content-Type": "application/json", ETag: etag } });
 	};
-	const path = url.slice(PROVIDERS_DEV_V3_API.length);
+	const refuse = (code: string) => Response.json({ error: { code, message: code } }, { status: 404 });
 	if (path === "/meta") return respond(data.meta);
 	const match = path.match(/^\/readings\/([^/]+)$/);
-	if (match) {
-		const shard = data.providers.get(decodeURIComponent(match[1]!));
-		if (!shard) return respond({ error: "not_found" }, 404);
-		const { contract_version, dataset_version, generated_at } = data.meta;
-		return respond({ meta: { contract_version, dataset_version, generated_at }, data: shard });
-	}
-	return respond({ error: "not_found" }, 404);
+	if (!match) return refuse("not_found");
+	const shard = data.providers.get(decodeURIComponent(match[1]!));
+	if (!shard) return refuse("reading_not_cached");
+	const { contract_version, dataset_version, generated_at } = data.meta;
+	return respond({ meta: { contract_version, dataset_version, generated_at }, data: shard });
 }
+
+/** A readings client as pi-provimux makes them, reading the gateway at `gateway` (any, by default) alone. */
+export const gatewayReadingsClient = (
+	options: Omit<GatewayReadingsOptions, "mirror"> & { gateway?: string; apiKey?: string } = {},
+) => {
+	const { gateway = "http://gateway.invalid", apiKey = "sk", ...client } = options;
+	return createGatewayReadingsClient({ ...client, mirror: () => mirrorOf(gateway, apiKey) });
+};
 
 /** A hand-built reading for `ref`: flat per-use text rates and one short cache profile, with wire overrides. */
 export function makeReading(ref: Ref, overrides: Partial<ReadingJSON> = {}): Reading {

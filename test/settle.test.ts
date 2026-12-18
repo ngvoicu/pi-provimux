@@ -18,7 +18,13 @@ import {
 } from "../extensions/readings/index.ts";
 import { settleConfirmedAttempt } from "../extensions/settle.ts";
 import { CacheLifetimes } from "../extensions/warm-guard.ts";
-import { catalogOf, exampleDataset, makeReading, providersDevAnswer } from "./providers-dev-fixture.ts";
+import {
+	catalogOf,
+	exampleDataset,
+	gatewayReadingsAnswer,
+	gatewayReadingsClient,
+	makeReading,
+} from "./providers-dev-fixture.ts";
 import { accountRow, answeredAttempt, marker } from "./provimux-fixture.ts";
 
 afterEach(() => {
@@ -191,9 +197,9 @@ describe("an introductory date_range price: Gemini 3.8 Flash, $0.75/$3.75 before
 		const dir = mkdtempSync(join(tmpdir(), "provimux-introductory-"));
 		const data = exampleDataset();
 		vi.stubGlobal("fetch", async (input: unknown, init?: { headers?: unknown }) =>
-			providersDevAnswer(data, String(input), [], 200, init),
+			gatewayReadingsAnswer(data, String(input), init),
 		);
-		const client = new ReadingsClient({ agentDir: dir, now: () => Date.UTC(2026, 11, 10, 12) });
+		const client = gatewayReadingsClient({ agentDir: dir, now: () => Date.UTC(2026, 11, 10, 12) });
 		await client.ensureProviders(["google"]);
 		vi.unstubAllGlobals();
 		// Read back from disk offline with a fresh ReadingsClient.

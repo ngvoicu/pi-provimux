@@ -28,7 +28,7 @@ import {
 	TERRA_KEY,
 	TERRA_LOGIN,
 } from "./item-by-item-fixture.ts";
-import { catalogOf, providersDevAnswer } from "./providers-dev-fixture.ts";
+import { catalogOf, gatewayReadingsAnswer } from "./providers-dev-fixture.ts";
 import { answeredAttempt, hasProtocol3Header, marker, provimuxList } from "./provimux-fixture.ts";
 
 type Mode = "off" | "fast" | "ultrafast";
@@ -149,7 +149,7 @@ async function load(mode: Mode, tied = false) {
 		tied ? accounts.map((row) => ({ ...row, priority: 0 })) : accounts;
 	vi.stubGlobal("fetch", async (input: unknown, init?: { headers?: unknown }) => {
 		const url = String(input);
-		const answer = providersDevAnswer(data, url, [], 200, init);
+		const answer = gatewayReadingsAnswer(data, url, init);
 		if (answer) return answer;
 		if (url.includes("client_version")) return Response.json(SHAPES_CODEX_LIST);
 		if (hasProtocol3Header(init?.headers))

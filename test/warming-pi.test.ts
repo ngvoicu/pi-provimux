@@ -19,7 +19,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import providerExtension from "../extensions/index.ts";
 import type { Ref } from "../extensions/readings/index.ts";
 import { resetStartRecords } from "../extensions/start.ts";
-import { exampleDataset, providersDevAnswer, readingOf } from "./providers-dev-fixture.ts";
+import { exampleDataset, gatewayReadingsAnswer, readingOf } from "./providers-dev-fixture.ts";
 import { answeredAttempt, served, sseAnsweredFrame } from "./provimux-fixture.ts";
 
 const ID = "claude-opus-5-5";
@@ -93,10 +93,8 @@ async function standIn(input: string | URL | Request, init?: RequestInit): Promi
 
 function answer(input: string | URL | Request, init?: RequestInit): Promise<Response> {
 	const url = new URL(input instanceof Request ? input.url : String(input));
-	if (url.hostname === "providers.dev")
-		return Promise.resolve(
-			providersDevAnswer(PUBLISHED, url.href, undefined, 200, init) ?? Response.json({}, { status: 404 }),
-		);
+	const readings = gatewayReadingsAnswer(PUBLISHED, url.href, init);
+	if (readings) return Promise.resolve(readings);
 	if (url.origin !== GATEWAY) return Promise.reject(new Error(`refused: ${url.href}`));
 	if (url.pathname === "/v1/models") {
 		if (url.searchParams.has("client_version"))

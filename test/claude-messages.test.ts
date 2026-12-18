@@ -19,7 +19,7 @@ import {
 } from "../extensions/model-map.ts";
 import { piSwitchesFor } from "../extensions/pi-switches.ts";
 import type { RouteEstimate } from "../extensions/readings/index.ts";
-import { exampleDataset, providersDevAnswer, readingOf, requestFacts, withEntry } from "./providers-dev-fixture.ts";
+import { exampleDataset, gatewayReadingsAnswer, readingOf, requestFacts, withEntry } from "./providers-dev-fixture.ts";
 import { hasProtocol3Header, served } from "./provimux-fixture.ts";
 
 /** Claude Opus 5.5's Messages facts, decoded: adaptive thinking only, no temperature, strict tools. */
@@ -177,7 +177,7 @@ describe("loadMappedModels with claudeMessages", () => {
 		const data = dataset(withOutputLimit);
 		return vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
 			const url = String(input);
-			const answer = providersDevAnswer(data, url, undefined, 200, init);
+			const answer = gatewayReadingsAnswer(data, url, init);
 			if (answer) return answer;
 			if (url.includes("client_version")) {
 				return new Response(

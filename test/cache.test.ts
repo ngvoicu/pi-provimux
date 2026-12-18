@@ -28,7 +28,7 @@ import {
 } from "../extensions/models-cache.ts";
 import {
 	exampleDataset,
-	providersDevAnswer,
+	gatewayReadingsAnswer,
 	readingOf,
 	setEffort,
 	withEntry,
@@ -544,9 +544,9 @@ describe("provider startup cache behavior", () => {
 			const remoteResponse = new Promise<Response>((resolve) => {
 				releaseRemote = resolve;
 			});
-			// The startup's two requests (the catalog and the list with its accounts; providers.dev is asked only for the
-			// entries the list names, here none), however long the extension takes to send them: a fixed wait failed under
-			// a parallel run.
+			// The startup's two requests (the catalog and the list with its accounts; the gateway's readings are asked only
+			// for the entries the list names, here none), however long the extension takes to send them: a fixed wait
+			// failed under a parallel run.
 			let sent = 0;
 			let allSent!: () => void;
 			const bothSent = new Promise<void>((resolve) => {
@@ -598,7 +598,7 @@ describe("provider startup cache behavior", () => {
 			delete (readingOf(dataset, entry) as { limits: { input_window?: unknown } }).limits.input_window;
 			const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
 				const url = String(input);
-				const answer = providersDevAnswer(dataset, url, undefined, 200, init);
+				const answer = gatewayReadingsAnswer(dataset, url, init);
 				if (answer) return answer;
 				if (url.includes("client_version")) return Response.json({ models });
 				return Response.json(
@@ -640,7 +640,7 @@ describe("provider startup cache behavior", () => {
 			const data = withEntry(exampleDataset(), "anthropic/claude-haiku-4-5");
 			const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
 				const url = String(input);
-				const answer = providersDevAnswer(data, url, undefined, 200, init);
+				const answer = gatewayReadingsAnswer(data, url, init);
 				if (answer) return answer;
 				if (url.includes("client_version")) {
 					return new Response(
@@ -687,7 +687,7 @@ describe("provider startup cache behavior", () => {
 			const answered = (entry: string) => [{ entry, on: "2026-12-01" }];
 			const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
 				const url = String(input);
-				const answer = providersDevAnswer(data, url, undefined, 200, init);
+				const answer = gatewayReadingsAnswer(data, url, init);
 				if (answer) return answer;
 				if (url.includes("client_version")) {
 					return new Response(
@@ -749,7 +749,7 @@ describe("provider startup cache behavior", () => {
 				.max_output;
 			const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
 				const url = String(input);
-				const answer = providersDevAnswer(data, url, undefined, 200, init);
+				const answer = gatewayReadingsAnswer(data, url, init);
 				if (answer) return answer;
 				if (url.includes("client_version")) {
 					return new Response(
@@ -1339,7 +1339,7 @@ describe("what providers.dev does not publish of the effort: in /provimux-refres
 			const data = withEntry(exampleDataset(), "openai/gpt-reasoner");
 			const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
 				const url = String(input);
-				const answer = providersDevAnswer(data, url, undefined, 200, init);
+				const answer = gatewayReadingsAnswer(data, url, init);
 				if (answer) return answer;
 				if (url.includes("client_version")) return Response.json({ models: [createCodexModel("gpt-reasoner")] });
 				return Response.json(
@@ -1384,7 +1384,7 @@ describe("what providers.dev does not publish of the effort: in /provimux-refres
 			setEffort(readingOf(data, "openai/gpt-reasoner")!, { updates: true, default: "medium" });
 			const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
 				const url = String(input);
-				const answer = providersDevAnswer(data, url, undefined, 200, init);
+				const answer = gatewayReadingsAnswer(data, url, init);
 				if (answer) return answer;
 				if (url.includes("client_version")) return Response.json({ models: [createCodexModel("gpt-reasoner")] });
 				return Response.json(

@@ -6,6 +6,21 @@ it and start it again; `/reload` is not enough). A bare `pi update` updates Pi i
 
 ## Unreleased
 
+**The readings come from your Provimux gateway alone.** pi-provimux no longer sends any request to providers.dev:
+every value is read from the copy of the providers.dev v3 readings your Protocol-3 Provimux gateway holds
+(`/v1/provimux/readings/v3/meta` and `/v1/provimux/readings/v3/readings/{provider}`), at startup, on `/login`,
+`/provimux-refresh`, an `--api-key` rebind, and for a paired pi-cache-keeper, whatever fails. That needs Provimux
+8.1.25-pmx.3 or later; through an earlier one (whose v3 readings answer `404`), plain CLIProxyAPI, or with no gateway
+configured, nothing is read, and values not already held stay unknown (`0`). A failing gateway's readings are left
+alone, the held copy kept: 15 min after `503 readings_disabled`, a `/meta` `404`, or a copy older than the one held, 30 s
+after `503 readings_unavailable` or any other failure; `/login` and `/provimux-refresh` now ask them again at once,
+however fresh the held copy and whatever the backoff. A `/login` whose address or key fails leaves the readings where
+they were read. The copy is kept in `<agentDir>/tmp/provimux-readings.json`, so the first online start reads the
+gateway's readings afresh; `providers-dev-readings.json`, read directly by earlier versions, is left as it was. The
+"providers.dev is unreachable; using Provimux readings" notice is gone. A paired pi-cache-keeper reading through the
+bridge gets the gateway's readings too, so a provider the gateway holds no shard of (such as a direct Pi provider's)
+stays unknown there until Keeper reads those itself.
+
 **Native formats come from providers.dev's request facts, not Pi's catalog.** Whether a model goes on Claude Messages or
 OpenAI Responses, and every switch Pi's adapter gets there (thinking, temperature, tools, cache), is now read from the
 request facts providers.dev publishes for the entries the gateway names. Pi's built-in model catalog is no longer read,

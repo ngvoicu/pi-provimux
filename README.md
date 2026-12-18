@@ -70,15 +70,15 @@ Versions encode the upstream `pi-cliproxyapi-provider` base plus the fork count:
    startup key's forecasts and rebinds protocol-3 model routes once under the runtime key—staying fail-closed if the
    server returns `406`, is non-protocol-3, is unreachable, or Pi is offline.
 4. **Offline mode (`pi --offline` or `PI_OFFLINE=1`):** sends zero startup or background HTTP requests and registers the
-   matching saved `provimux-models.json` with on-disk `providers.dev` v3 readings. Commands you explicitly invoke
-   (`/login`, `/provimux-refresh`, `/provimux-route`) and your prompts still contact the server.
+   matching saved `provimux-models.json` with the on-disk copy of the gateway's `providers.dev` v3 readings. Commands
+   you explicitly invoke (`/login`, `/provimux-refresh`, `/provimux-route`) and your prompts still contact the server.
 
 ## Slash commands & UI footers
 
 | Command | Description |
 | --- | --- |
 | `/login Provimux` | Prompts for server URL and client key, verifies `/v1/models?client_version=pi`, and saves to `provimux.json` + `provimux-models.json`. Registers immediately only when no Provimux models are loaded yet. |
-| `/provimux-refresh` | Fetches the live model list, protocol-3 accounts, and `providers.dev` v3 readings, saves them for the next start, reports added/removed/changed values, and lists thinking models missing published effort defaults or switches. Does not mutate live models. |
+| `/provimux-refresh` | Fetches the live model list, protocol-3 accounts, and the gateway's `providers.dev` v3 readings (asked again however fresh the copy held), saves them for the next start, reports added/removed/changed values, and lists thinking models missing published effort defaults or switches. Does not mutate live models. |
 | `/fast` | Toggles Fast mode (`service_tier: "priority"`, persisted as `fast: true`). Applies immediately to Codex-format models whose `providers.dev` entry offers `priority` across every candidate account. |
 | `/ultrafast` | Toggles Ultra Fast mode (`service_tier: "ultrafast"`, persisted as `fast: "ultrafast"`). Mutually exclusive with `/fast`. |
 | `/pause` | Holds every new model request through Pi's request hook (any provider) across all Pi windows sharing `<agentDir>` until `/continue`. Does not cancel an active stream; polls `provimux.json` every 200 ms. |
@@ -188,16 +188,18 @@ Claude Messages models target `{root}/v1/messages`, OpenAI Responses models targ
 models target `{root}/backend-api/codex/responses`, and Codemode classifier models (`supports_decisions: true`) use
 Pi's `openai-decisions` handler.
 
-## How `providers.dev` `/api/v3/` readings & pricing work
+## How `providers.dev` v3 readings & pricing work
 
 Every registered model's context window, output limit, pricing, input kinds, thinking levels, effort switches, and cache
-regimes come strictly from [providers.dev](https://providers.dev) API v3 (`GET /api/v3/meta` and per-provider
-`GET /api/v3/readings/{provider}`—no request ever names a model). Values are never guessed from model names or
-multiplied by fallback constants.
+regimes come strictly from the [providers.dev](https://providers.dev) v3 readings, read from your Provimux gateway's
+held copy of them (`GET <baseUrl>/v1/provimux/readings/v3/meta` and per-provider
+`GET <baseUrl>/v1/provimux/readings/v3/readings/{provider}`—no request ever names a model). `pi-provimux` never sends a
+request to `providers.dev` itself. Values are never guessed from model names or multiplied by fallback constants.
 
-- **Single-generation disk cache:** cached atomically (`0600`) for 24 hours at
-  `<agentDir>/tmp/providers-dev-readings.json` with ETag/`304` validation and a single skew retry if a dataset rolls
-  mid-fetch. Two snapshots are never mixed, and legacy `providers-dev-data.json` is never read or modified.
+- **Single-generation disk cache:** cached atomically (`0600`) for 24 hours at `<agentDir>/tmp/provimux-readings.json`
+  with ETag/`304` validation and a single skew retry if a dataset rolls mid-fetch. Two snapshots are never mixed. Copies
+  earlier versions read from `providers.dev` directly (`providers-dev-readings.json`) and legacy
+  `providers-dev-data.json` are never read, modified, or deleted.
 - **Conditional pricing & cache regimes:** rules evaluate ordered `when` predicates—prompt size brackets
   (`context_tokens_gt`), UTC windows, dated price transitions, service tiers (`priority`, `ultrafast`), billing modes
   (`per_use` vs `included` with optional API-equivalent `reference`), and observed request cache options.
@@ -211,9 +213,10 @@ multiplied by fallback constants.
   multi-bucket (`5m` / `1h`) write split using the held catalog. Prices are published list prices, not your gateway's or
   subscription's bill.
 - **Shared coalescing with `pi-cache-keeper`:** over the typed `provimux:bridge:v4` event-bus contract, paired
-  `pi-cache-keeper` instances resolve both gateway and direct Pi provider shards through `pi-provimux`'s
-  `ReadingsClient` (`getReadingsCatalog()` / `ensureReadingsProviders()`). Cold reads coalesce in either extension load
-  order to at most one `GET /api/v3/meta` and one `GET /api/v3/readings/{provider}` per generation.
+  `pi-cache-keeper` instances read shards through `pi-provimux`'s `ReadingsClient` (`getReadingsCatalog()` /
+  `ensureReadingsProviders()`), so from the gateway alone: a shard the gateway does not hold (such as a direct Pi
+  provider's) stays unknown there. Cold reads coalesce in either extension load order to at most one
+  `GET .../readings/v3/meta` and one `GET .../readings/v3/readings/{provider}` per generation.
 - **Request formats & long-wait cache refreshes:**
   - **Claude Messages (`/v1/messages`):** auto-selected when every top-priority account is on the gateway's Claude
     executor, every entry they name states its Messages request facts on providers.dev, and the output limit is known
@@ -233,52 +236,35 @@ multiplied by fallback constants.
   - **Long-wait refreshes:** built-in `model.promptCache` lifetimes are declared only when every top-priority account
     adds the same `cache.retention`, and are guarded before and after using confirmed receipts.
 
-### Automatic Provimux readings fallback
+### Readings from your Provimux gateway alone
 
-When `https://providers.dev/api/v3` cannot be reached from your machine, `pi-provimux` automatically falls back to your
-Protocol-3 Provimux gateway's held copy of the v3 readings—with zero extra configuration.
+`pi-provimux` reads the v3 readings only from the Protocol-3 Provimux gateway it is connected to (Provimux
+`>= 8.1.25-pmx.3`), which refreshes its held copy from `providers.dev` itself. There are no new `provimux.json` keys or
+environment variables.
 
-- **Direct-first, zero-config:** `https://providers.dev/api/v3` stays primary so non-default direct Pi providers keep
-  their coverage. There are no new `provimux.json` keys or environment variables. Once a Protocol-3 Provimux gateway has
-  answered, any round where direct access is unreachable (network, DNS, TLS, or proxy error, redirect, quick-direct
-  timeout, unexpected HTTP status other than `400`, `410`, or shard `404`, an unsolicited `304`, or invalid JSON on
-  `200`) falls back atomically as a whole round to the gateway's authenticated read-only mirror
-  (`GET <baseUrl>/v1/provimux/readings/v3/meta` and `GET <baseUrl>/v1/provimux/readings/v3/readings/:provider`),
-  preserving gateway base paths (for example `https://host/gw`). Redirects are never followed, gateway credentials are
-  sent only to the asserted gateway origin (omitted when the key is empty or whitespace, and never sent to
-  `providers.dev`), and caller aborts detach only that caller without triggering fallback.
-- **Gateway scope & Home-mode bypass:** the mirror serves the gateway's held snapshot locally with zero outbound HTTP
-  (covering the fixed default provider set; valid providers absent from the snapshot return `404 reading_not_cached` and
-  are omitted for that round without mixing direct and mirror answers inside one generation). On Provimux gateways
-  running in Home mode (`home.enabled: true`), these read-only readings routes bypass the Home-heartbeat gate so requests
-  reach `/v1` auth and answer locally (`401` when unauthenticated, `503 readings_disabled` JSON with
-  `Cache-Control: no-store` when authenticated, rather than a bare empty `503`), while
-  `POST /v1/provimux/session-route*` keeps its existing Home-heartbeat behavior.
-- **Timeouts & backoff:**
-  - **Quick direct** (when a usable Protocol-3 mirror is known): `1,500 ms` TTFB / `15,000 ms` body.
-  - **Mirror:** `3,000 ms` TTFB / `5,000 ms` total.
-  - **Patient direct** (when no usable mirror exists—unconfigured, non-Protocol-3, or suppressed mirror): `30,000 ms`
-    total.
-  - **Direct cooldown & mirror suppression:** an unreachable quick-direct failure starts a `15 min` direct cooldown. On
-    the mirror leg, `/meta` `404` suppresses that gateway target permanently for the process and clears direct cooldown
-    (the round keeps the held catalog and the next round uses the `30,000 ms` direct clock); `503 readings_disabled` or a
-    stale/conflicting generation suppresses the mirror for `15 min`; `503 readings_unavailable` and other transient
-    mirror errors suppress it for `30 s`. Changing the gateway URL or API key creates a fresh mirror record;
-    `/provimux-refresh` re-reads the gateway model list and calls `ensureProviders` with `signal` only (not `force`),
-    which still triggers a `30,000 ms` direct probe once a mirror `/meta` `404` has suppressed the mirror and cleared
-    cooldown, whereas paired `pi-cache-keeper`'s `/cache-keeper-refresh` passes `force: true` over `provimux:bridge:v4`
-    to bypass both cooldown and suppression immediately and clear the absent-shard set to re-probe.
-- **Notices & offline mode:** `pi-provimux` emits at most one discreet warning per Pi session when fallback serves a
-  round (`ctx.ui.notify(..., "warning")` in UI sessions, or stderr otherwise; queued across startup if it occurs before
-  `session_start`), and at most one stale-mirror warning per `15 min` suppression window. Offline mode (`pi --offline`
-  or `PI_OFFLINE` set to `1`, `true`, or `yes`) makes zero direct or mirror requests and uses the cached disk snapshot
-  only.
-- **`pi-cache-keeper` interaction:** a paired `pi-cache-keeper` inherits the fallback transparently over
-  `provimux:bridge:v4` and writes no standalone cache file. Standalone `pi-cache-keeper` remains direct-only (only the
-  mirrored shared `readings/` files track the optional router seam; zero keeper-owned behavior changes).
-- **Standalone proxy guidance (without Provimux):** when running without Provimux behind a restricted network,
-  configure Pi's `httpProxy` setting in `<agentDir>/settings.json` or Node/Pi proxy environment variables (`HTTP_PROXY`,
-  `HTTPS_PROXY`, and `NO_PROXY`).
+- **Where:** the gateway's authenticated read-only mirror, `GET <baseUrl>/v1/provimux/readings/v3/meta` and
+  `GET <baseUrl>/v1/provimux/readings/v3/readings/:provider`, preserving gateway base paths (for example
+  `https://host/gw`). Redirects are never followed, and the gateway key is sent only to the gateway's origin (omitted
+  when the key is empty or whitespace).
+- **No gateway, no readings request:** without a gateway that answers its model list with Protocol 3 (unconfigured,
+  plain CLIProxyAPI, HTTP `406` in Home mode, or unreachable), no readings are asked anywhere; the copy on disk, if any,
+  keeps serving, and values it does not hold stay unknown (`0`).
+- **What the gateway holds:** the shards of every entry provider Provimux names in `expected` and `answered[]`. A valid
+  provider it holds none of answers `404 reading_not_cached` and stays unknown, without being asked again until the
+  gateway's `/meta` answers or a round is forced.
+- **Timeouts & backoff:** each request has `3,000 ms` to its headers and `5,000 ms` in all. After a failed round the
+  gateway's readings are left alone, the held copy kept, for `15 min` on `503 readings_disabled`, a `/meta` `404` (a
+  gateway without the mirror), or a generation older than (or conflicting with) the one held; for `30 s` after
+  `503 readings_unavailable` (a gateway still starting) and any other failure. Changing the gateway URL or key starts
+  afresh. `/login` and `/provimux-refresh` ask the gateway's readings again at once, however fresh the held copy and
+  whatever backoff is running, as does a forced `ensureReadingsProviders` from paired `pi-cache-keeper`
+  (`/cache-keeper-refresh`).
+- **Notices & offline mode:** a gateway copy older than the held one is said at most once per `15 min` window
+  (`ctx.ui.notify(..., "warning")` in UI sessions, or stderr otherwise; kept for the next `session_start` if no session
+  is open). Offline mode (`pi --offline` or `PI_OFFLINE` set to `1`, `true`, or `yes`) makes no readings request and
+  uses the copy on disk only.
+- **Upgrading:** the copy now lives in `provimux-readings.json`, so the first online start after an upgrade reads the
+  gateway's readings afresh; the earlier `providers-dev-readings.json` is left as it was.
 
 ## Multi-folder SDK usage
 
@@ -322,13 +308,14 @@ inside `node_modules` and parameter properties). If you pair `pi-cache-keeper` o
   matching `apiKeyFor`, `pi-provimux` refuses to send the key. Run `/login Provimux` to bind it, or set
   `PROVIMUX_API_KEY`.
 - **All prices and limits show `0` / `?/unknown`:** expected with plain CLIProxyAPI, Provimux `< 8.1.15-pmx.2`, or
-  Provimux returning HTTP `406` (Home mode / unsupported protocol). Upgrade Provimux to `>= 8.1.15-pmx.2` for full
-  protocol-3 metadata.
+  Provimux returning HTTP `406` (Home mode / unsupported protocol), and with Provimux `< 8.1.25-pmx.3`, which serves no
+  v3 readings (`/v1/provimux/readings/v3/meta` answers `404`). Upgrade Provimux to `>= 8.1.25-pmx.3` for full
+  protocol-3 metadata and the v3 readings.
 - **Slow or unreachable gateway / HTTP `401`:** when a matching `provimux-models.json` exists, startup waits up to 3 s
   before serving the cache (60 s remote timeout); a late response updates the cache for the next start and notifies what
   changed. On cold `401` or network failure, fix credentials via `/login Provimux` or restart Pi once the server is up.
 - **Offline cold start fails with no models:** start once online (or run `/provimux-refresh`) so `provimux-models.json`
-  and `tmp/providers-dev-readings.json` are populated, then restart.
+  and `tmp/provimux-readings.json` are populated, then restart.
 - **One-shot run exits with code 1 on `--thinking` / `--model provimux/<id>:<level>`:** in `-p` and `--mode json`,
   asking for a thinking level not supported by every account behind the model is refused before sending. Pick one of
   the listed levels (or omit `--thinking`).
@@ -336,7 +323,7 @@ inside `node_modules` and parameter properties). If you pair `pi-cache-keeper` o
   After `/compact`, threshold compaction, or overflow recovery, `pi-provimux` closes this session's Codex WebSocket so
   server-side context matches the compacted prompt.
 - **Reset local caches:** delete `~/.pi/agent/provimux-models.json` and/or
-  `~/.pi/agent/tmp/providers-dev-readings.json` and restart Pi.
+  `~/.pi/agent/tmp/provimux-readings.json` and restart Pi.
 
 ## Subscription logins & maintainer docs
 

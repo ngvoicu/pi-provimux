@@ -30,8 +30,8 @@ import {
 import { isUnauthorizedModelsError, type MappedModels, type PiProviderModel } from "./model-map.ts";
 import { OfflineNoCacheError, resolveMappedModels, resolveSavedModels } from "./models-cache.ts";
 import { PauseController } from "./pause.ts";
-import { createReadingsFallback, mirrorOf, type ReadingsEvent, type ReadingsMirror } from "./readings/fallback.ts";
-import { canonicalDir, type ReadingsCatalog, ReadingsClient } from "./readings/index.ts";
+import { createGatewayReadingsClient, mirrorOf, type ReadingsEvent, type ReadingsMirror } from "./readings/fallback.ts";
+import { canonicalDir, type ReadingsCatalog, type ReadingsClient } from "./readings/index.ts";
 import { getRuntime, scopeKey } from "./runtime.ts";
 import { changeLines, listChanges, logInfo, logWarn, sameRoute, sayLoaded } from "./start-diff.ts";
 import type { ListRead } from "./thinking-levels.ts";
@@ -77,7 +77,7 @@ export interface ProcessStart {
 	readonly instanceScope?: string;
 	readonly pauseController: PauseController;
 	readonly readingsClient: ReadingsClient;
-	/** The gateway that last answered, as the readings fallback's mirror; `null` without one that speaks Protocol 3. */
+	/** The gateway that last answered, where the readings are read; `null` without one that speaks Protocol 3. */
 	readingsMirror: ReadingsMirror | null;
 	readonly readingsNotices: ReadingsNotices;
 	record?: StartRecord;
@@ -92,15 +92,13 @@ export interface ProcessStart {
 	saves: number;
 }
 
-/** Where one session shows readings notices, and whether it has shown its one "using Provimux readings" notice. */
+/** Where one session shows readings notices. */
 export interface ReadingsNoticeBinding {
 	readonly sink: (message: string) => void;
-	committedNotified: boolean;
 }
 
-/** The readings fallback's notices: the sessions showing them, and those kept for the next while there is none. */
+/** The gateway readings' notices: the sessions showing them, and the one kept for the next while there is none. */
 export interface ReadingsNotices {
-	committed?: string;
 	stale?: string;
 	readonly bindings: Set<ReadingsNoticeBinding>;
 }
@@ -113,48 +111,42 @@ export interface CatalogRead {
 }
 
 const starts = (): Map<string, ProcessStart> => getRuntime().starts;
-const fetchLate: typeof fetch = (input, init) => globalThis.fetch(input, init);
 
-/** Shows a readings fallback event in every session, or keeps it for the next: one "using" notice a session. */
+/** Shows a gateway readings event in every session, or keeps it for the next session while there is none. */
 function noticeReadings(state: ProcessStart, event: ReadingsEvent): void {
 	const notices = state.readingsNotices;
-	const committed = event.kind === "committed";
-	const message = committed
-		? `providers.dev is unreachable; using Provimux readings from ${event.baseUrl}.`
-		: `Provimux readings at ${event.baseUrl} are older than the local cache; keeping local readings for 15 min.`;
+	const message = `Provimux readings at ${event.baseUrl} are older than the local cache; keeping local readings for 15 min.`;
 	if (notices.bindings.size === 0) {
-		if (committed) notices.committed ??= message;
-		else notices.stale = message;
+		notices.stale = message;
 		return;
 	}
-	for (const binding of notices.bindings) {
-		if (committed && binding.committedNotified) continue;
-		if (committed) binding.committedNotified = true;
-		binding.sink(message);
-	}
+	for (const binding of notices.bindings) binding.sink(message);
 }
 
 /**
- * A session starts showing readings notices: it may show its own "using" notice, and those kept for it now. The
- * callback it gets back ends that, for this session alone.
+ * A session starts showing readings notices, the one kept for it first. The callback it gets back ends that, for this
+ * session alone.
  */
 export function bindReadingsNotices(state: ProcessStart, sink: (message: string) => void): () => void {
 	const notices = state.readingsNotices;
-	const binding: ReadingsNoticeBinding = { sink, committedNotified: notices.committed !== undefined };
+	const binding: ReadingsNoticeBinding = { sink };
 	notices.bindings.add(binding);
-	for (const message of [notices.committed, notices.stale]) {
-		if (message) sink(message);
-	}
-	notices.committed = undefined;
+	if (notices.stale) sink(notices.stale);
 	notices.stale = undefined;
 	return () => {
 		notices.bindings.delete(binding);
 	};
 }
 
-/** Points the readings fallback at the gateway that answered `sources`, or at none when it does not speak Protocol 3. */
-function setReadingsMirror(state: ProcessStart, baseUrlInput: string, apiKey: string, sources: GatewaySources): void {
+/** Points the readings at the gateway that answered `sources`, or at none when it does not speak Protocol 3. */
+function setReadingsMirror(
+	state: ProcessStart,
+	baseUrlInput: string,
+	apiKey: string,
+	sources: GatewaySources,
+): ReadingsMirror | null {
 	state.readingsMirror = sources.protocol.supported ? mirrorOf(baseUrlInput, apiKey) : null;
+	return state.readingsMirror;
 }
 
 function newProcessStart(agentDir: string, offline: boolean, instanceScope: string | undefined): ProcessStart {
@@ -162,17 +154,12 @@ function newProcessStart(agentDir: string, offline: boolean, instanceScope: stri
 		agentDir,
 		...(instanceScope !== undefined ? { instanceScope } : {}),
 		pauseController: new PauseController(),
-		readingsClient: new ReadingsClient({
+		readingsClient: createGatewayReadingsClient({
 			agentDir,
-			fetch: fetchLate,
 			offline: () => offline,
 			onWarning: logWarn,
-			route: createReadingsFallback({
-				mirror: () => state.readingsMirror,
-				fetch: fetchLate,
-				now: Date.now,
-				onEvent: (event) => noticeReadings(state, event),
-			}),
+			mirror: () => state.readingsMirror,
+			onEvent: (event) => noticeReadings(state, event),
 		}),
 		readingsMirror: null,
 		readingsNotices: { bindings: new Set() },
@@ -243,6 +230,11 @@ export async function waitForPendingStartRead(state: ProcessStart): Promise<List
 	}
 }
 
+/**
+ * Reads the gateway's list and the readings its accounts name, from the gateway alone. `forceReadings` (`/login`,
+ * `/provimux-refresh`) asks the gateway's readings again however fresh the held ones, and however recently it failed.
+ * The gateway that answers becomes where readings are read; a read that fails leaves the one read before.
+ */
 export async function readCatalog(
 	agentDir: string,
 	connection: StartConnection,
@@ -252,22 +244,36 @@ export async function readCatalog(
 		claudeMessages: ClaudeMessagesMode;
 		signal: AbortSignal;
 		shouldCommit: () => boolean;
+		forceReadings?: boolean;
 	},
 ): Promise<CatalogRead> {
 	let sources: GatewaySources | undefined;
 	const readingsClient = state.readingsClient;
-	const { loaded } = await resolveMappedModels(agentDir, connection.baseUrlInput, connection.apiKey, {
-		...options,
-		forceRefresh: true,
-		replaceCache: true,
-		readingsClient,
-		readSources: async (url, apiKey, timeoutMs, signal) => {
-			sources = await fetchGatewaySources(url, apiKey, timeoutMs, signal);
-			if (options.shouldCommit()) setReadingsMirror(state, connection.baseUrlInput, apiKey, sources);
-			return sources;
-		},
-	});
-	return { loaded, sources, catalog: readingsClient.getCatalog(), readingsClient };
+	const mirrorBefore = state.readingsMirror;
+	let mirrorSet: ReadingsMirror | null | undefined;
+	let failed = false;
+	try {
+		const { loaded } = await resolveMappedModels(agentDir, connection.baseUrlInput, connection.apiKey, {
+			...options,
+			forceRefresh: true,
+			replaceCache: true,
+			readingsClient,
+			readSources: async (url, apiKey, timeoutMs, signal) => {
+				sources = await fetchGatewaySources(url, apiKey, timeoutMs, signal);
+				if (!failed && options.shouldCommit()) {
+					mirrorSet = setReadingsMirror(state, connection.baseUrlInput, apiKey, sources);
+				}
+				return sources;
+			},
+		});
+		return { loaded, sources, catalog: readingsClient.getCatalog(), readingsClient };
+	} catch (error) {
+		failed = true;
+		if (mirrorSet !== undefined && state.readingsMirror === mirrorSet && options.shouldCommit()) {
+			state.readingsMirror = mirrorBefore;
+		}
+		throw error;
+	}
 }
 
 export function recordOf(

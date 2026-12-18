@@ -18,7 +18,7 @@ import { FastModeController } from "../extensions/fast.ts";
 import { FastFooterController, formatFastModelStatus, showUnknownWindow } from "../extensions/fast-footer.ts";
 import { loadMappedModels } from "../extensions/model-map.ts";
 import { PauseController } from "../extensions/pause.ts";
-import { exampleDataset, providersDevAnswer, withEntry, withServiceTiers } from "./providers-dev-fixture.ts";
+import { exampleDataset, gatewayReadingsAnswer, withEntry, withServiceTiers } from "./providers-dev-fixture.ts";
 import { hasProtocol3Header, served } from "./provimux-fixture.ts";
 
 const model = {
@@ -363,7 +363,7 @@ describe("Fast catalog mapping", () => {
 		const data = withEntry(withServiceTiers(exampleDataset(), "openai/gpt-5.4"), "openai/gpt-5.5");
 		const named = (entry: string) => [{ provider: "codex", kind: "oauth", answered: [{ entry, on: "2026-12-01" }] }];
 		const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
-			const answer = providersDevAnswer(data, String(input), undefined, 200, init);
+			const answer = gatewayReadingsAnswer(data, String(input), init);
 			if (answer) return answer;
 			if (hasProtocol3Header(init?.headers)) {
 				return Response.json(
@@ -414,7 +414,7 @@ describe("Fast pricing mapping", () => {
 	it("uses providers.dev's price, and the price it publishes for each tier in Fast and Ultra Fast mode", async () => {
 		const data = withServiceTiers(exampleDataset(), "openai/gpt-5.6-sol");
 		const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
-			const answer = providersDevAnswer(data, String(input), undefined, 200, init);
+			const answer = gatewayReadingsAnswer(data, String(input), init);
 			if (answer) return answer;
 			if (hasProtocol3Header(init?.headers)) {
 				const answered = [{ entry: "openai/gpt-5.6-sol", on: "2026-12-01" }];

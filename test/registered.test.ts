@@ -14,14 +14,14 @@ import {
 	priceSizeThresholds,
 	type Reading,
 	type ReadingJSON,
-	ReadingsClient,
 	type Ref,
 } from "../extensions/readings/index.ts";
 import { listChanges } from "../extensions/start-diff.ts";
 import {
 	catalogOf,
 	exampleDataset,
-	providersDevAnswer,
+	gatewayReadingsAnswer,
+	gatewayReadingsClient,
 	type ReadingsDataset,
 	readingOf,
 	setRequest,
@@ -110,7 +110,7 @@ async function load(
 		fast?: false | true | "ultrafast";
 		accounts?: Record<string, unknown[]> | null;
 		data?: ReadingsDataset;
-		/** providers.dev cannot be reached. */
+		/** The gateway's readings cannot be reached. */
 		unreachable?: boolean;
 		claude?: "off" | "on";
 		agentDir?: string;
@@ -121,8 +121,8 @@ async function load(
 	const asked: string[] = [];
 	vi.stubGlobal("fetch", async (input: unknown, init?: { headers?: unknown }) => {
 		const url = String(input);
-		if (options.unreachable && url.startsWith("https://providers.dev/")) throw new TypeError("fetch failed");
-		const answer = providersDevAnswer(data, url, asked, 200, init);
+		if (options.unreachable && url.includes("/v1/provimux/readings/v3/")) throw new TypeError("fetch failed");
+		const answer = gatewayReadingsAnswer(data, url, init, asked);
 		if (answer) return answer;
 		if (url.includes("client_version")) return Response.json(CODEX_LIST);
 		if (hasProtocol3Header(init?.headers) || url.endsWith("/v1/models")) {
@@ -482,15 +482,14 @@ describe("combineRoute & priceSizeThresholds", () => {
 	});
 });
 
-describe("providers.dev answers, kept a day, asked again with If-None-Match", () => {
-	const path = (url: string) => url.replace("https://providers.dev/api/v3", "");
+describe("the gateway's readings, kept a day, asked again with If-None-Match", () => {
 	it("asks /meta and /readings/{provider} only (never by model); from disk within a day; owner-only 0600", async () => {
 		const agentDir = mkdtempSync(join(tmpdir(), "pi-provimux-data-"));
 		const first = await load({ agentDir });
-		expect(first.asked.map(path).sort()).toEqual(["/meta", "/readings/acme", "/readings/acme-plan"].sort());
-		expect(readdirSync(join(agentDir, "tmp"))).toEqual(["providers-dev-readings.json"]);
-		expect(statSync(join(agentDir, "tmp", "providers-dev-readings.json")).mode & 0o777).toBe(0o600);
-		const held = JSON.parse(readFileSync(join(agentDir, "tmp", "providers-dev-readings.json"), "utf8"));
+		expect(first.asked.sort()).toEqual(["/meta", "/readings/acme", "/readings/acme-plan"].sort());
+		expect(readdirSync(join(agentDir, "tmp"))).toEqual(["provimux-readings.json"]);
+		expect(statSync(join(agentDir, "tmp", "provimux-readings.json")).mode & 0o777).toBe(0o600);
+		const held = JSON.parse(readFileSync(join(agentDir, "tmp", "provimux-readings.json"), "utf8"));
 		expect(held.snapshot.dataset_version).toBe(exampleDataset().meta.dataset_version);
 		expect(held.meta.etag).toMatch(/^".+"$/);
 		const second = await load({ agentDir });
@@ -520,7 +519,7 @@ describe("providers.dev answers, kept a day, asked again with If-None-Match", ()
 		).limits.input_window.value = 500_000;
 		const changed = await load({ agentDir, data });
 		expect(changed.models["acme-large"]!.contextWindow).toBe(500_000);
-		const held = JSON.parse(readFileSync(join(agentDir, "tmp", "providers-dev-readings.json"), "utf8"));
+		const held = JSON.parse(readFileSync(join(agentDir, "tmp", "provimux-readings.json"), "utf8"));
 		expect(held.snapshot.dataset_version).toBe("example000000002");
 	});
 
@@ -532,11 +531,11 @@ describe("providers.dev answers, kept a day, asked again with If-None-Match", ()
 			vi.stubGlobal("fetch", async (input: unknown, init?: { headers?: unknown }) => {
 				const url = String(input);
 				if (failing?.test(url)) throw new TypeError("fetch failed");
-				return providersDevAnswer(data, url, [], 200, init)!;
+				return gatewayReadingsAnswer(data, url, init)!;
 			});
 		serve(a, null);
 		vi.setSystemTime(new Date("2027-03-01T00:00:00.000Z"));
-		const client1 = new ReadingsClient({ agentDir });
+		const client1 = gatewayReadingsClient({ agentDir });
 		await client1.ensureProviders(["acme"]);
 		expect(client1.getCatalog().snapshot).toEqual({
 			contract_version: 3,
@@ -550,8 +549,8 @@ describe("providers.dev answers, kept a day, asked again with If-None-Match", ()
 		b.meta = { ...b.meta, dataset_version: "B", generated_at: "2027-03-04T00:00:00.000Z" };
 		(readingOf(b, "acme/acme-large") as { limits: { input_window: { value: number } } }).limits.input_window.value =
 			500_000;
-		serve(b, /\/readings\//);
-		const client2 = new ReadingsClient({ agentDir });
+		serve(b, /\/v3\/readings\//);
+		const client2 = gatewayReadingsClient({ agentDir });
 		await client2.ensureProviders(["acme"]);
 		expect(client2.getCatalog().snapshot?.dataset_version).toBe("A");
 		expect(client2.getCatalog().latest).toBe(false);
@@ -559,14 +558,14 @@ describe("providers.dev answers, kept a day, asked again with If-None-Match", ()
 
 		serve(b, null);
 		vi.setSystemTime(new Date("2027-03-05T00:00:00.000Z"));
-		const client3 = new ReadingsClient({ agentDir });
+		const client3 = gatewayReadingsClient({ agentDir });
 		await client3.ensureProviders(["acme"]);
 		expect(client3.getCatalog().snapshot?.dataset_version).toBe("B");
 		expect(client3.getCatalog().latest).toBe(true);
 		expect(client3.getCatalog().lookup("acme/acme-large")?.limits.input_window?.value).toBe(500_000);
 	});
 
-	it("providers.dev not answering: the copy on disk, however old; none held: unknown", async () => {
+	it("the gateway's readings not answering: the copy on disk, however old; none held: unknown", async () => {
 		const agentDir = mkdtempSync(join(tmpdir(), "pi-provimux-data-"));
 		await load({ agentDir });
 		vi.setSystemTime(new Date("2027-03-01T00:00:00.000Z"));
@@ -714,11 +713,11 @@ describe("the last complete dataset is kept until a newer one is complete", () =
 			data.meta = { ...data.meta, dataset_version: tag, generated_at: `2027-03-0${1 + i}T00:00:00Z` };
 			vi.stubGlobal("fetch", async (input: unknown, init?: { headers?: unknown }) => {
 				const url = String(input);
-				if (i > 0 && url.includes("/readings/")) throw new TypeError("fetch failed");
-				return providersDevAnswer(data, url, [], 200, init)!;
+				if (i > 0 && url.includes("/v3/readings/")) throw new TypeError("fetch failed");
+				return gatewayReadingsAnswer(data, url, init)!;
 			});
 			const now = Date.UTC(2027, 2, 1) + i * 90_000_000;
-			const client = new ReadingsClient({ agentDir: dir, now: () => now });
+			const client = gatewayReadingsClient({ agentDir: dir, now: () => now });
 			await client.ensureProviders(["acme"]);
 			const cat = client.getCatalog();
 			held.push([cat.snapshot?.dataset_version, cat.latest, cat.hasProvider("acme")]);

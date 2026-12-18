@@ -56,7 +56,7 @@ import {
 import { combineRoute, parseAccountForecast, parseAnsweredAttempt, type Ref } from "../extensions/readings/index.ts";
 import { settleConfirmedAttempt } from "../extensions/settle.ts";
 import { resetStartRecords, startRecord } from "../extensions/start.ts";
-import { catalogOf, exampleDataset, providersDevAnswer } from "./providers-dev-fixture.ts";
+import { catalogOf, exampleDataset, gatewayReadingsAnswer } from "./providers-dev-fixture.ts";
 import {
 	answeredAttempt,
 	hasProtocol3Header,
@@ -250,7 +250,7 @@ describe("1. Gateway Protocol 3 discovery & live ingress boundary", () => {
 
 		vi.stubGlobal("fetch", async (input: unknown, init?: { headers?: unknown }) => {
 			const url = String(input);
-			const pd = providersDevAnswer(data, url, undefined, 200, init);
+			const pd = gatewayReadingsAnswer(data, url, init);
 			if (pd) return pd;
 			const auth = new Headers(init?.headers as ConstructorParameters<typeof Headers>[0]).get("authorization");
 			if (url.includes("client_version")) {
@@ -322,7 +322,7 @@ describe("1. Gateway Protocol 3 discovery & live ingress boundary", () => {
 		);
 		vi.stubGlobal("fetch", async (input: unknown, init?: { headers?: unknown }) => {
 			const url = String(input);
-			const pd = providersDevAnswer(data, url, undefined, 200, init);
+			const pd = gatewayReadingsAnswer(data, url, init);
 			if (pd) return pd;
 			const auth = new Headers(init?.headers as ConstructorParameters<typeof Headers>[0]).get("authorization");
 			if (url.includes("client_version")) return Response.json({ models: [{ slug: "m1", display_name: "m1" }] });

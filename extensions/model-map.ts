@@ -30,12 +30,13 @@ import {
 	requestLifetime,
 } from "./model-prices.ts";
 import { buildThinkingLevelMap, type PiSwitches, piSwitchesFor } from "./pi-switches.ts";
+import { createGatewayReadingsClient, mirrorOf } from "./readings/fallback.ts";
 import {
 	combineRoute,
 	createReadingsCatalog,
 	piInput,
 	type ReadingsCatalog,
-	ReadingsClient,
+	type ReadingsClient,
 	type RouteEstimate,
 } from "./readings/index.ts";
 
@@ -227,7 +228,7 @@ export function toPiModel(
 	};
 }
 
-/** Fetch gateway models + protocol-3 accounts and map them using providers.dev readings. */
+/** Fetch gateway models + protocol-3 accounts and map them using the gateway's providers.dev readings. */
 export async function loadMappedModels(
 	baseUrlInput: string,
 	apiKey: string,
@@ -239,6 +240,8 @@ export async function loadMappedModels(
 		readSources?: SourcesReader;
 		catalog?: (refs: string[]) => Promise<ReadingsCatalog | { catalog: ReadingsCatalog; latest?: boolean }>;
 		readingsClient?: ReadingsClient;
+		/** Asks the gateway's readings again however fresh the held ones. */
+		forceReadings?: boolean;
 		timeoutMs?: number;
 	} = {},
 ): Promise<MappedModels> {
@@ -260,9 +263,10 @@ export async function loadMappedModels(
 		catalog = list.readingsClient?.getCatalog() ?? createReadingsCatalog(null, []);
 		latest = catalog.latest;
 	} else {
-		// Tests only: every production caller passes the process's client (start.ts), which carries the Provimux fallback.
-		const client = list.readingsClient ?? new ReadingsClient({ agentDir });
-		await client.ensureProviders(providersOfRefs(refs), { signal });
+		// Every production caller passes the process's client (start.ts); one of its own reads this gateway alone too.
+		const mirror = sources.protocol.supported ? mirrorOf(baseUrlInput, apiKey) : null;
+		const client = list.readingsClient ?? createGatewayReadingsClient({ agentDir, mirror: () => mirror });
+		await client.ensureProviders(providersOfRefs(refs), { force: list.forceReadings, signal });
 		catalog = client.getCatalog();
 		latest = catalog.latest;
 	}

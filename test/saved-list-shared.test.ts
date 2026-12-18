@@ -1,7 +1,7 @@
 // Saved model lists use the readings v3 `VALUES_SOURCE` and Protocol-3 `route: GatewayAccount[]`.
 // A list saved from earlier readings (v1 `provimux-models.json` or readings v2) is ignored cleanly without
 // deleting or mutating legacy `providers-dev-data.json` on disk; saved lists reprice offline from
-// `providers-dev-readings.json`.
+// `provimux-readings.json`.
 import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -9,8 +9,15 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { MODEL_FORMATS, MODELS_CACHE_FILE_NAME, resolveEndpoints, VALUES_SOURCE } from "../extensions/config.ts";
 import type { MappedModels, PiProviderModel } from "../extensions/model-map.ts";
 import { loadModelsCache, resolveMappedModels, saveModelsCache } from "../extensions/models-cache.ts";
-import { ReadingsClient, readingsCachePath } from "../extensions/readings/index.ts";
-import { exampleDataset, providersDevAnswer, readingOf, setEffort, withEntry } from "./providers-dev-fixture.ts";
+import { readingsCachePath } from "../extensions/readings/index.ts";
+import {
+	exampleDataset,
+	gatewayReadingsAnswer,
+	gatewayReadingsClient,
+	readingOf,
+	setEffort,
+	withEntry,
+} from "./providers-dev-fixture.ts";
 import { hasProtocol3Header, marker, provimuxList } from "./provimux-fixture.ts";
 
 const BASE = "http://127.0.0.1:18599";
@@ -28,11 +35,10 @@ async function heldReadingsDir(effort?: { updates: boolean | null; default: stri
 	dirs.push(agentDir);
 	const data = withEntry(exampleDataset(), GLM);
 	setEffort(readingOf(data, GLM)!, { updates: effort?.updates ?? null, default: effort?.default ?? null });
-	const client = new ReadingsClient({
+	const client = gatewayReadingsClient({
 		agentDir,
 		fetch: (async (input, init) =>
-			providersDevAnswer(data, String(input), undefined, 200, init) ??
-			new Response("", { status: 404 })) as typeof fetch,
+			gatewayReadingsAnswer(data, String(input), init) ?? new Response("", { status: 404 })) as typeof fetch,
 	});
 	await client.ensureProviders(["zai-coding-plan"]);
 	return agentDir;
@@ -115,7 +121,7 @@ describe("saved model list, and lists saved from earlier readings", () => {
 		const data = withEntry(exampleDataset(), GLM);
 		vi.stubGlobal("fetch", async (input: unknown, init?: RequestInit) => {
 			const url = String(input);
-			const pd = providersDevAnswer(data, url, undefined, 200, init);
+			const pd = gatewayReadingsAnswer(data, url, init);
 			if (pd) return pd;
 			if (url.includes("client_version")) return Response.json({ models: [{ slug: "glm-5.3" }] });
 			if (hasProtocol3Header(init?.headers)) {

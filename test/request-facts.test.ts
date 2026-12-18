@@ -28,7 +28,7 @@ import {
 	CLAUDE_THINKING,
 	claudeMessagesBlock,
 	exampleDataset,
-	providersDevAnswer,
+	gatewayReadingsAnswer,
 	type ReadingsDataset,
 	type RequestBlock,
 	readingOf,
@@ -79,7 +79,7 @@ async function load(
 ): Promise<MappedModels> {
 	vi.stubGlobal("fetch", async (input: unknown, init?: { headers?: unknown }) => {
 		const url = String(input);
-		const answer = providersDevAnswer(data, url, undefined, 200, init);
+		const answer = gatewayReadingsAnswer(data, url, init);
 		if (answer) return answer;
 		if (url.includes("client_version"))
 			return Response.json({

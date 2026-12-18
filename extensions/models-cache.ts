@@ -206,6 +206,8 @@ export async function resolveMappedModels(
 		readSources?: SourcesReader;
 		catalog?: (refs: string[]) => Promise<ReadingsCatalog | { catalog: ReadingsCatalog; latest?: boolean }>;
 		readingsClient?: ReadingsClient;
+		/** Asks the gateway's readings again however fresh the held ones (`/login`, `/provimux-refresh`). */
+		forceReadings?: boolean;
 		offline?: boolean;
 	} = {},
 ): Promise<ResolvedModelsResult> {
@@ -229,7 +231,12 @@ export async function resolveMappedModels(
 		agentDir,
 		options.signal,
 		options.claudeMessages ?? "off",
-		{ readSources: options.readSources, catalog: options.catalog, readingsClient: options.readingsClient },
+		{
+			readSources: options.readSources,
+			catalog: options.catalog,
+			readingsClient: options.readingsClient,
+			forceReadings: options.forceReadings,
+		},
 	);
 	const { merged } = mergeModelsWithExistingCache(
 		options.replaceCache ? null : existingCache,

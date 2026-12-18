@@ -1,8 +1,10 @@
 // No test reaches the network: a request that no test answered, to anywhere but this machine, is refused, and the file
-// that sent it fails. So no test asks models.dev or providers.dev for real; each answers them from a fixture. Ports
-// 8317 and 8787 (a real gateway's) are refused on this machine too.
-import { afterAll, beforeEach, expect } from "vitest";
+// that sent it fails. So no test asks models.dev for real; each answers it from a fixture. Ports 8317 and 8787 (a real
+// gateway's) are refused on this machine too. pi-provimux reads readings from the gateway alone: a test whose fetch
+// asks the readings fixture (providers-dev-fixture.ts) for providers.dev fails, whatever the code does with the refusal.
+import { afterAll, afterEach, beforeEach, expect } from "vitest";
 import { resetStartRecords } from "../extensions/start.ts";
+import { takeDirectRequests } from "./providers-dev-fixture.ts";
 
 const refused: string[] = [];
 const local = new Set(["127.0.0.1", "localhost", "[::1]", "::1"]);
@@ -18,6 +20,10 @@ globalThis.fetch = (async (input: Parameters<typeof fetch>[0], init?: Parameters
 
 afterAll(() => {
 	expect(refused).toEqual([]);
+});
+
+afterEach(() => {
+	expect(takeDirectRequests()).toEqual([]);
 });
 
 // Each test starts its own Pi process as far as the extension knows: no test registers what another test's start read.

@@ -21,7 +21,13 @@ import { fetchCodexModels, NotAModelListError, type PiProviderModel } from "../e
 import { loadModelsCache, resolveMappedModels, saveModelsCache } from "../extensions/models-cache.ts";
 import { ReadingsClient, readingsCachePath } from "../extensions/readings/index.ts";
 import { resetStartRecords } from "../extensions/start.ts";
-import { exampleDataset, providersDevAnswer, readingOf, withEntry, withServiceTiers } from "./providers-dev-fixture.ts";
+import {
+	exampleDataset,
+	gatewayReadingsAnswer,
+	readingOf,
+	withEntry,
+	withServiceTiers,
+} from "./providers-dev-fixture.ts";
 import { hasProtocol3Header, provimuxList, served } from "./provimux-fixture.ts";
 
 const ENV_NAMES = [
@@ -461,7 +467,7 @@ describe("8. Fast pricing offline", () => {
 		recordFetch(
 			() => new Response(JSON.stringify({ models: [tiered] })),
 			(url, init) =>
-				providersDevAnswer(data, url, undefined, 200, init) ??
+				gatewayReadingsAnswer(data, url, init) ??
 				(hasProtocol3Header(init?.headers) ? Response.json(served(listed)) : undefined),
 		);
 		const online = await resolveMappedModels(agentDir, A, "sk-a", {
@@ -567,7 +573,7 @@ describe("10. prices at their published instant (R4), and providers.dev's copy o
 		recordFetch(
 			() => new Response(JSON.stringify({ models: [sol] })),
 			(url, init) =>
-				providersDevAnswer(data, url, undefined, 200, init) ??
+				gatewayReadingsAnswer(data, url, init) ??
 				(hasProtocol3Header(init?.headers) ? Response.json(listed) : undefined),
 		);
 
