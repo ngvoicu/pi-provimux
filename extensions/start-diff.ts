@@ -1,6 +1,6 @@
 /** Diff formatting, `ListReadCoordinator`, and startup log messages for `start.ts`. */
 import { DEFAULT_BASE_URL, PROVIDER_NAME, resolveEndpoints } from "./config.ts";
-import type { GatewayAccount } from "./gateway.ts";
+import { accountEntries, type GatewayAccount } from "./gateway.ts";
 import type { MappedModels, PiProviderModel } from "./model-map.ts";
 
 export const logWarn = (message: string): void => console.warn(`[pi-provimux] ${message}`);
@@ -119,6 +119,26 @@ const canonical = (value: unknown): string =>
 			: inner,
 	);
 
+/**
+ * A route as two reads of it are compared: each forecast's `answered` stands for the entries its account names
+ * (`accountEntries`: those that answered, else the one expected), each once and sorted; every other value, and the
+ * order of the rows, as read. So an account that answered on the entry it was expected on since (or whose gateway
+ * restarted and forgot the answer) keeps the same route; an answer on another entry, or with none expected, does not.
+ */
+function normalizedRouteForCompare(route: readonly GatewayAccount[] | undefined): GatewayAccount[] {
+	return (route ?? []).map((row) =>
+		row.forecast
+			? { ...row, forecast: { ...row.forecast, answered: [...new Set(accountEntries(row))].sort() } }
+			: row,
+	);
+}
+
+const fieldOf = (model: PiProviderModel, key: string): unknown => (model as unknown as Record<string, unknown>)[key];
+
+/** A model's value of `key` as two reads are compared: its route normalized, any other value as it is. */
+const comparedValue = (model: PiProviderModel, key: string): unknown =>
+	key === "route" ? normalizedRouteForCompare(model.route) : fieldOf(model, key);
+
 export function listChanges(inUse: readonly PiProviderModel[], read: readonly PiProviderModel[]): ListChanges {
 	const before = new Map(inUse.map((m) => [m.id, m]));
 	const after = new Map(read.map((m) => [m.id, m]));
@@ -131,9 +151,9 @@ export function listChanges(inUse: readonly PiProviderModel[], read: readonly Pi
 		const fields: ModelChange["fields"] = [];
 		for (const key of [...new Set([...Object.keys(was), ...Object.keys(now)])].sort()) {
 			if (NOT_COMPARED.has(key)) continue;
-			const a = (was as unknown as Record<string, unknown>)[key];
-			const b = (now as unknown as Record<string, unknown>)[key];
-			if (canonical(a) !== canonical(b)) fields.push({ field: key, before: a, after: b });
+			if (canonical(comparedValue(was, key)) !== canonical(comparedValue(now, key))) {
+				fields.push({ field: key, before: fieldOf(was, key), after: fieldOf(now, key) });
+			}
 		}
 		if (fields.length > 0) changed.push({ id, fields });
 	}
@@ -143,10 +163,11 @@ export function listChanges(inUse: readonly PiProviderModel[], read: readonly Pi
 
 /**
  * Whether a model read now reaches the same accounts on the same request format as the model in use: its route equal
- * row for row (what each account answers, adds and is billed included), its format the same.
+ * row for row (the entries each account names, what it adds and how it is billed included), its format the same.
  */
 export const sameRoute = (inUse: PiProviderModel, read: PiProviderModel): boolean =>
-	inUse.api === read.api && canonical(inUse.route ?? []) === canonical(read.route ?? []);
+	inUse.api === read.api &&
+	canonical(normalizedRouteForCompare(inUse.route)) === canonical(normalizedRouteForCompare(read.route));
 
 export const hasChanges = (c: ListChanges): boolean =>
 	c.added.length > 0 || c.removed.length > 0 || c.changed.length > 0;

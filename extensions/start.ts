@@ -233,7 +233,8 @@ export async function waitForPendingStartRead(state: ProcessStart): Promise<List
 /**
  * Reads the gateway's list and the readings its accounts name, from the gateway alone. `forceReadings` (`/login`,
  * `/provimux-refresh`) asks the gateway's readings again however fresh the held ones, and however recently it failed.
- * The gateway that answers becomes where readings are read; a read that fails leaves the one read before.
+ * The gateway that answers becomes where readings are read; a read that fails leaves the one read before, and a start
+ * read that ends after an `--api-key` rebind leaves the rebind's.
  */
 export async function readCatalog(
 	agentDir: string,
@@ -260,7 +261,9 @@ export async function readCatalog(
 			readingsClient,
 			readSources: async (url, apiKey, timeoutMs, signal) => {
 				sources = await fetchGatewaySources(url, apiKey, timeoutMs, signal);
-				if (!failed && options.shouldCommit()) {
+				// A start read that ends after `--api-key` rebound the connection leaves the mirror the rebind set.
+				const keyRebound = connection.apiKey !== apiKey;
+				if (!failed && !keyRebound && options.shouldCommit()) {
 					mirrorSet = setReadingsMirror(state, connection.baseUrlInput, apiKey, sources);
 				}
 				return sources;
