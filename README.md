@@ -9,17 +9,20 @@ Every model your server serves appears in `/model` under `provimux/<model>`. Wit
 your configured virtual models instead of every provider model exposed by your accounts.
 
 With Provimux `>= 8.1.15-pmx.2`, model names show which accounts serve them (`Anthropic api, fallback OpenRouter api`),
-the footer shows which route answered (`answered: OpenRouter api`), model metadata and prices come from
-[providers.dev](https://providers.dev) API v3, and [pi-cache-keeper](https://github.com/ngvoicu/pi-cache-keeper) `>= 0.13.0`
-shares the same live catalog and post-completion turn outcomes over `provimux:bridge:v4`. With plain CLIProxyAPI (or older
-Provimux), the extension falls back to unnegotiated model listing: limits and prices register as `0` (unknown),
-Provimux-only footers stay quiet, and `/provimux-route` is unavailable on plain CLIProxyAPI.
+the footer shows which route answered (`answered: OpenRouter api`), and
+[pi-cache-keeper](https://github.com/ngvoicu/pi-cache-keeper) `>= 0.13.0` shares the same live catalog and
+post-completion turn outcomes over `provimux:bridge:v4`. With Provimux `>= 8.1.25-pmx.3`, model metadata and prices
+come from the [providers.dev](https://providers.dev) API v3 readings the gateway holds; with an older Provimux they
+register as `0` (unknown). With plain CLIProxyAPI (or Provimux older than `8.1.15-pmx.2`), the extension falls back to
+unnegotiated model listing: limits and prices register as `0` (unknown), Provimux-only footers stay quiet, and
+`/provimux-route` is unavailable on plain CLIProxyAPI.
 
 ## Requirements
 
 - **Pi** `>= 1.8.0` (`@earendil-works/pi-ai`, `@earendil-works/pi-coding-agent`; tested on `1.9.0`)
 - **Node.js** `>= 22.19.0`
-- **Provimux** `>= 8.1.15-pmx.2` (supports `X-Provimux-Protocol: 3`), or plain CLIProxyAPI with a client key for Pi
+- **Provimux** `>= 8.1.15-pmx.2` (supports `X-Provimux-Protocol: 3`; `>= 8.1.25-pmx.3` for the v3 readings: model
+  metadata and prices), or plain CLIProxyAPI with a client key for Pi
 - **Optional — cache keeper:** [pi-cache-keeper](https://github.com/ngvoicu/pi-cache-keeper) `>= 0.13.0` (paired on `provimux:bridge:v4`)
 
 ## Install & update

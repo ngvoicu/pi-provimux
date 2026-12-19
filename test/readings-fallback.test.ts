@@ -537,14 +537,19 @@ describe("loadMappedModels with no readings client passed: its own reads the gat
 		});
 		return asked;
 	}
+	/** An agent directory of its own, so no readings copy left in the system's temp directory is read. */
+	function freshAgentDir(): string {
+		const agentDir = mkdtempSync(join(tmpdir(), "pi-provimux-standalone-"));
+		dirs.push(agentDir);
+		return agentDir;
+	}
 	afterEach(() => {
 		vi.restoreAllMocks();
 	});
 
 	it("a Protocol-3 gateway: the entry's readings from its /v1/provimux/readings/v3/", async () => {
 		const asked = serve("protocol3", (url, init) => gatewayReadingsAnswer(exampleDataset(), url, init)!);
-		const agentDir = mkdtempSync(join(tmpdir(), "pi-provimux-standalone-"));
-		dirs.push(agentDir);
+		const agentDir = freshAgentDir();
 		const loaded = await loadMappedModels(GW, "sk", false, agentDir);
 		expect(loaded.models.find((model) => model.id === "m")?.contextWindow).toBe(120_000);
 		expect(asked.filter((path) => path.includes("/readings/"))).toEqual([
@@ -561,7 +566,7 @@ describe("loadMappedModels with no readings client passed: its own reads the gat
 		["500", () => errorJson(500)],
 	])("the gateway's readings failing (%s): the values unknown, and nothing asked anywhere else", async (_name, fail) => {
 		const asked = serve("protocol3", fail);
-		const loaded = await loadMappedModels(GW, "sk");
+		const loaded = await loadMappedModels(GW, "sk", false, freshAgentDir());
 		expect(loaded.models.find((model) => model.id === "m")?.contextWindow).toBe(0);
 		expect(asked.filter((path) => path.includes("/readings/"))).toEqual(["/v1/provimux/readings/v3/meta"]);
 	});
@@ -570,7 +575,7 @@ describe("loadMappedModels with no readings client passed: its own reads the gat
 		const asked = serve("protocol3", () => {
 			throw new TypeError("fetch failed");
 		});
-		const loaded = await loadMappedModels(GW, "sk");
+		const loaded = await loadMappedModels(GW, "sk", false, freshAgentDir());
 		expect(loaded.models.find((model) => model.id === "m")?.contextWindow).toBe(0);
 		expect(asked.filter((path) => path.includes("/readings/"))).toEqual(["/v1/provimux/readings/v3/meta"]);
 	});
@@ -579,7 +584,7 @@ describe("loadMappedModels with no readings client passed: its own reads the gat
 		const asked = serve("plain", () => {
 			throw new Error("no readings may be asked");
 		});
-		const loaded = await loadMappedModels(GW, "sk");
+		const loaded = await loadMappedModels(GW, "sk", false, freshAgentDir());
 		expect(loaded.namesEntries).toBe(false);
 		expect(asked.filter((path) => path.includes("/readings/"))).toEqual([]);
 	});
