@@ -98,7 +98,7 @@ Live gateway ingress enforces the installation account marker format `/^[as]\.[a
 Pi applies CLI `--api-key` after extension factories load and before `session_start`. On the first `session_start` of a
 process, `settleSessionStartKey` checks `ctx.modelRegistry.getProviderAuthStatus("provimux")`:
 
-- While pending (before `session_start` settles), `provimux:bridge:v4` exposes `rebindPending: true` (`protocol.reason:
+- While pending (before `session_start` settles), `provimux:bridge:v5` exposes `rebindPending: true` (`protocol.reason:
   "rebind_pending"`, `keeperPinFormats: []`, `getAuthHeaders() => null`) so the startup key's `answered[]` history
   never leaks to another caller key.
 - If a different runtime key is supplied, `connection.apiKey` switches to it for chat adapters, `oauth.getApiKey()`,
@@ -212,17 +212,17 @@ other routes declare nothing so Pi does not send speculative refreshes.
   python3 scripts/warm-records.py --provider provimux --since 2026-12-03
   ```
 
-## Extension bridge (`provimux:bridge:v4`)
+## Extension bridge (`provimux:bridge:v5`)
 
 Other extensions (such as `pi-cache-keeper` and external router-model extensions) connect over the single versioned
-`pi.events` channel `"provimux:bridge:v4"` (zero `globalThis` bridge registry). Every `discover` and `ready` message
+`pi.events` channel `"provimux:bridge:v5"` (zero `globalThis` bridge registry). Every `discover` and `ready` message
 includes canonicalized `agentDir` and optional `instanceScope`; `pi-provimux` replies only when both match, so shared
 `EventBus` hosts stay isolated.
 
-- **Order-independent handshake:** `pi-provimux` emits `{ kind: "ready", version: 4, agentDir, instanceScope, bridge }`
-  during factory registration before cold HTTP finishes, and replies synchronously to `{ kind: "discover", version: 4,
+- **Order-independent handshake:** `pi-provimux` emits `{ kind: "ready", version: 5, agentDir, instanceScope, bridge }`
+  during factory registration before cold HTTP finishes, and replies synchronously to `{ kind: "discover", version: 5,
   agentDir, instanceScope, reply }`.
-- **Key `ProvimuxBridgeV4` members:**
+- **Key `ProvimuxBridgeV5` members:**
   - `getReadingsCatalog()` / `ensureReadingsProviders(providers, { force, signal, shouldCommit })` — shared-first, in-flight coalesced shard
     loading per `(canonicalAgentDir, generation)` from the gateway's readings alone (at most 1 `/meta` and 1
     `/readings/{provider}` per generation across paired extensions). A provider the gateway holds no shard of, such as a
@@ -262,7 +262,7 @@ includes canonicalized `agentDir` and optional `instanceScope`; `pi-provimux` re
     model it changed or dropped keeps no accounts until the next start, and a read for a key since rebound hands over
     nothing.
   - `onConfirmedTurnOutcome(listener)` — fires once per completed turn strictly after the 5-gate completion rule passes.
-  - `warmGuard` — `{ isAccountMarkedAgainst(account), getDeclaredLifetimes(modelId), setKeeperActive(active) }`.
+  - `warmGuard` — `{ isAccountMarkedAgainst(account), getDeclaredLifetimes(modelId) }`.
 - **Disposal:** `session_shutdown` unsubscribes listeners, stops emitting, and returns empty/disposed capability views.
 
 ## Files on disk & runtime state
@@ -279,7 +279,7 @@ rather than `<agentDir>`):
 | `tmp/provimux-readings.json` | Single-generation snapshot of the gateway's `providers.dev` readings (`format: 2`, `checked_at`, ETags, `meta`, and per-provider shards). |
 
 `pi-provimux` never reads or writes `auth.json` directly (Pi writes the OAuth credential returned by `/login`). In-process
-shared state uses a single global symbol: `Symbol.for("pi-provimux.runtime.v4")` in `extensions/runtime.ts`.
+shared state uses a single global symbol: `Symbol.for("pi-provimux.runtime.v5")` in `extensions/runtime.ts`.
 
 ## Upstream tracking
 

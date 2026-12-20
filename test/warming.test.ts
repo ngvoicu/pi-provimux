@@ -882,7 +882,7 @@ describe("12. virtual models (section 4.11)", () => {
 describe("13. with the Keeper active, Pi's own warming of a proven run", () => {
 	const ACCT_PRIMARY = "a.aaaaaaaaaaaaaaaaaaaa";
 
-	it("setKeeperActive(true) does not block proven safe built-in warming, while unsafe runs still stop", () => {
+	it("does not block proven safe built-in warming, while unsafe runs still stop", () => {
 		const ref = "openai/gpt-5" as Ref;
 		const reading = makeReading(ref);
 		const snap: Snapshot = {
@@ -964,7 +964,6 @@ describe("13. with the Keeper active, Pi's own warming of a proven run", () => {
 		attachConfirmedAttempt(msg, attempt);
 		lifetimes.settle(msg, PROVIDER_ID);
 
-		lifetimes.setKeeperActive(true);
 		expect(lifetimes.decide("gpt-5", "warm")).toBeUndefined();
 		// Unsettled / unknown model is still stopped by safety guard.
 		expect(lifetimes.decide("other-model", "warm")).toBe("stop");

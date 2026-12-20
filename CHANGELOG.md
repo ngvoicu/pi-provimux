@@ -6,6 +6,13 @@ it and start it again; `/reload` is not enough). A bare `pi update` updates Pi i
 
 ## Unreleased
 
+**Provimux bridge v5.** The bridge channel is now `provimux:bridge:v5` (`PROVIMUX_BRIDGE_VERSION` 5, `ProvimuxBridgeV5`)
+with no `v3`/`v4` fallback, and the runtime symbol is `Symbol.for("pi-provimux.runtime.v5")`. Pair with
+`pi-cache-keeper >= 0.15.0` (earlier `v4` releases do not attach to `v5`). The dead `WarmGuardView.setKeeperActive`
+no-op has been removed. `getCapabilities()` always returns concrete `keeperPinFormats` and `keeperFetchSupportedApis`
+arrays (and each route account's `keeperPin` is always an array). Reading v3 metadata and prices requires Provimux
+`>= 8.1.25-pmx.3`; `keeper_pin` guarded summaries require Provimux `>= 8.1.25-pmx.4`.
+
 **The readings come from your Provimux gateway alone.** pi-provimux no longer sends any request to providers.dev:
 every value is read from the copy of the providers.dev v3 readings your Protocol-3 Provimux gateway holds
 (`/v1/provimux/readings/v3/meta` and `/v1/provimux/readings/v3/readings/{provider}`), at startup, on `/login`,

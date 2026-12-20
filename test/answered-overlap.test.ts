@@ -33,7 +33,7 @@ import { ANSWERED_STATUS_KEY } from "../extensions/answered-footer.ts";
 import {
 	PROVIMUX_BRIDGE_CHANNEL,
 	PROVIMUX_BRIDGE_VERSION,
-	type ProvimuxBridgeV4,
+	type ProvimuxBridgeV5,
 } from "../extensions/bridge-contract.ts";
 import { MODELS_CACHE_FILE_NAME } from "../extensions/config.ts";
 import providerExtension from "../extensions/index.ts";
@@ -654,9 +654,9 @@ async function startPi(options: StartOptions = {}): Promise<Harness> {
 				...(event.payload as Record<string, unknown>),
 				service_tier: options.sentTier,
 			}));
-		// pi-cache-keeper's part: connects via provimux:bridge:v4 and hears post-completion turn outcomes.
-		let attachedBridge: ProvimuxBridgeV4 | undefined;
-		const attach = (bridge: ProvimuxBridgeV4) => {
+		// pi-cache-keeper's part: connects via provimux:bridge:v5 and hears post-completion turn outcomes.
+		let attachedBridge: ProvimuxBridgeV5 | undefined;
+		const attach = (bridge: ProvimuxBridgeV5) => {
 			if (attachedBridge === bridge) return;
 			attachedBridge = bridge;
 			routesTold = true;
@@ -678,7 +678,7 @@ async function startPi(options: StartOptions = {}): Promise<Harness> {
 		};
 		if (ask) {
 			pi.events.on(PROVIMUX_BRIDGE_CHANNEL, (msg: unknown) => {
-				const rec = msg as { kind?: string; version?: number; bridge?: ProvimuxBridgeV4 } | undefined;
+				const rec = msg as { kind?: string; version?: number; bridge?: ProvimuxBridgeV5 } | undefined;
 				if (rec?.kind === "ready" && rec.version === PROVIMUX_BRIDGE_VERSION && rec.bridge) attach(rec.bridge);
 			});
 		}

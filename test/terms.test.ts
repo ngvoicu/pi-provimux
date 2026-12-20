@@ -26,6 +26,8 @@ const FORBIDDEN_ALL: ReadonlyArray<{ readonly label: string; readonly pattern: R
 	{ label: "retired providers.dev /api/v2 path", pattern: /\/api\/v2\b/i },
 	{ label: "retired Provimux readings v2 mirror", pattern: /provimux\/readings\/v2\b/i },
 	{ label: "retired bridge v3 channel", pattern: /provimux:bridge:v3\b/i },
+	{ label: "retired bridge v4 channel", pattern: /provimux:bridge:v4\b/i },
+	{ label: "retired runtime v3/v4 symbol", pattern: /pi-provimux\.runtime\.v[34]\b/i },
 ];
 
 const FORBIDDEN_DOCS: ReadonlyArray<{ readonly label: string; readonly pattern: RegExp }> = [

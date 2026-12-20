@@ -1,5 +1,5 @@
 /**
- * Comprehensive verification of `provimux:bridge:v4`, per-SDK-instance folder isolation,
+ * Comprehensive verification of `provimux:bridge:v5`, per-SDK-instance folder isolation,
  * shared `EventBus` scoping, cold-read shard coalescing in both extension load orders,
  * `rebindPending` pre-`session_start` gating, `unattributed_ordinary` invalidation,
  * `builtin_warm` isolation, `registerKeeperFetch` guarded bypass, and `runtime.compat` isolation.
@@ -51,7 +51,7 @@ import {
 	type KeeperTurnOutcome,
 	PROVIMUX_BRIDGE_CHANNEL,
 	PROVIMUX_BRIDGE_VERSION,
-	type ProvimuxBridgeV4,
+	type ProvimuxBridgeV5,
 } from "../extensions/bridge-contract.ts";
 import { CONFIG_FILE_NAME, PROVIDER_ID } from "../extensions/config.ts";
 import { GatewayState } from "../extensions/gateway.ts";
@@ -109,21 +109,21 @@ function writeConfig(agentDir: string, baseUrl: string, apiKey: string, extra: R
 	);
 }
 
-/** Build a lightweight fake `pi-cache-keeper` extension speaking `provimux:bridge:v4`. */
+/** Build a lightweight fake `pi-cache-keeper` extension speaking `provimux:bridge:v5`. */
 function createKeeperMock(options: {
 	agentDir: string;
 	instanceScope?: string;
-	onReady?: (bridge: ProvimuxBridgeV4) => void;
-	onSessionStart?: (bridge: ProvimuxBridgeV4 | undefined) => Promise<void> | void;
-	onUpdate?: (bridge: ProvimuxBridgeV4) => void;
+	onReady?: (bridge: ProvimuxBridgeV5) => void;
+	onSessionStart?: (bridge: ProvimuxBridgeV5 | undefined) => Promise<void> | void;
+	onUpdate?: (bridge: ProvimuxBridgeV5) => void;
 	onOutcome?: (event: ConfirmedTurnOutcomeEvent) => void;
 }) {
-	let bridge: ProvimuxBridgeV4 | undefined;
-	const receivedBridges: ProvimuxBridgeV4[] = [];
+	let bridge: ProvimuxBridgeV5 | undefined;
+	const receivedBridges: ProvimuxBridgeV5[] = [];
 	const outcomes: ConfirmedTurnOutcomeEvent[] = [];
 	let updates = 0;
 
-	const attach = (incoming: ProvimuxBridgeV4) => {
+	const attach = (incoming: ProvimuxBridgeV5) => {
 		if (bridge === incoming) return;
 		bridge = incoming;
 		receivedBridges.push(incoming);
@@ -148,7 +148,7 @@ function createKeeperMock(options: {
 		});
 		pi.events.on(PROVIMUX_BRIDGE_CHANNEL, (raw: unknown) => {
 			const msg = raw as
-				| { kind?: string; version?: number; agentDir?: string; instanceScope?: string; bridge?: ProvimuxBridgeV4 }
+				| { kind?: string; version?: number; agentDir?: string; instanceScope?: string; bridge?: ProvimuxBridgeV5 }
 				| undefined;
 			if (msg?.kind !== "ready" || msg.version !== PROVIMUX_BRIDGE_VERSION || !msg.bridge) return;
 			if (!msg.agentDir || canonicalDir(msg.agentDir) !== canonicalDir(options.agentDir)) return;
@@ -489,7 +489,7 @@ describe("Per-SDK-instance multi-folder isolation & fixed PI_CODING_AGENT_DIR", 
 	});
 });
 
-describe("provimux:bridge:v4 shard coalescing in both load orders", () => {
+describe("provimux:bridge:v5 shard coalescing in both load orders", () => {
 	it.each([
 		"provimux-first",
 		"keeper-first",
@@ -759,7 +759,7 @@ describe("rebindPending gating, unattributed_ordinary invalidation, and Keeper f
 			route: unknown;
 			allSize: number;
 		}> = [];
-		const recordSnap = (phase: string, b: ProvimuxBridgeV4) => {
+		const recordSnap = (phase: string, b: ProvimuxBridgeV5) => {
 			const caps = b.getCapabilities();
 			snapshots.push({
 				phase,
@@ -961,8 +961,8 @@ describe("rebindPending gating, unattributed_ordinary invalidation, and Keeper f
 		expect(cacheClock).toBe(1);
 		expect(seen[2]).toMatchObject({ kind: "unattributed_ordinary", operation: "ordinary", reason: "no_receipt" });
 
-		// 5. warmGuard.setKeeperActive(true) is a backward-compatible no-op; safety guard still blocks unsettled runs.
-		host.bridge.warmGuard.setKeeperActive(true);
+		// 5. Safety guard still blocks unsettled runs; setKeeperActive was removed in bridge v5.
+		expect("setKeeperActive" in host.bridge.warmGuard).toBe(false);
 		expect(lifetimes.decide("m", "warm")).toBe("stop");
 		expect(lifetimes.decide("m", "stop")).toBeUndefined();
 
@@ -1664,6 +1664,213 @@ describe("keeper_paid outcomes reach the per-fetch onOutcome", () => {
 			unregThrow();
 			host.dispose();
 			expect(host.bridge.getCapabilities().keeperOutcomesSupported).toBe(false);
+		}
+	});
+});
+
+describe("provimux:bridge:v5 contract invariants and standalone operation", () => {
+	it("exposes the exact v5 contract, always returns concrete arrays, uses runtime.v5, and ignores v3/v4", () => {
+		const agentDir = makeTempDir("pi-provimux-v5-contract-");
+		const emittedChannels: string[] = [];
+		const listeners = new Map<string, Set<(data: unknown) => void>>();
+		const pi = {
+			events: {
+				on(channel: string, fn: (data: unknown) => void) {
+					let set = listeners.get(channel);
+					if (!set) {
+						set = new Set();
+						listeners.set(channel, set);
+					}
+					set.add(fn);
+					return () => set.delete(fn);
+				},
+				emit(channel: string, raw: unknown) {
+					emittedChannels.push(channel);
+					for (const fn of [...(listeners.get(channel) ?? [])]) fn(raw);
+				},
+			},
+		} as unknown as ExtensionAPI;
+
+		const gateway = new GatewayState({
+			protocol: { supported: true, version: 3 },
+			owners: new Map([["claude-model", "anthropic"]]),
+			accounts: new Map([
+				[
+					"claude-model",
+					[
+						{
+							provider: "claude",
+							kind: "oauth",
+							priority: 1,
+							host: null,
+							forecast: null,
+							keeperPin: ["messages"],
+						},
+						{
+							provider: "openrouter",
+							kind: "apikey",
+							priority: 2,
+							host: null,
+							forecast: null,
+							keeperPin: [],
+						},
+					],
+				],
+			]),
+			read: true,
+			keeperPinFormats: ["messages"],
+		});
+		const readingsClient = new ReadingsClient({ agentDir, offline: () => true });
+		const lifetimes = new CacheLifetimes({ rows: () => undefined, catalog: () => readingsClient.getCatalog() });
+		let settled = false;
+		const host = new ProvimuxBridgeHost({
+			pi,
+			agentDir,
+			gateway,
+			readingsClient,
+			lifetimes,
+			hasStartRecord: () => true,
+			isSessionStartSettled: () => settled,
+			getConnection: () => ({ baseUrlInput: "http://127.0.0.1:19999", apiKey: "k" }),
+			getModelById: () => undefined,
+			codexKeeperFetchSupported: () => true,
+		});
+		host.register();
+
+		try {
+			// Channel, version, and single runtime.v5 symbol.
+			expect(PROVIMUX_BRIDGE_CHANNEL).toBe("provimux:bridge:v5");
+			expect(PROVIMUX_BRIDGE_VERSION).toBe(5);
+			expect(host.bridge.version).toBe(5);
+			expect(emittedChannels).toEqual(["provimux:bridge:v5"]);
+			const globals = globalThis as Record<symbol, unknown>;
+			expect(globals[Symbol.for("pi-provimux.runtime.v5")]).toBe(getRuntime());
+			expect(globals[Symbol.for("pi-provimux.runtime.v4")]).toBeUndefined();
+			expect(globals[Symbol.for("pi-provimux.runtime.v3")]).toBeUndefined();
+
+			// Required bridge and warmGuard methods (zero deprecated setKeeperActive).
+			for (const method of [
+				"getReadingsCatalog",
+				"ensureReadingsProviders",
+				"getCapabilities",
+				"getModelRoute",
+				"getAllModelRoutes",
+				"registerKeeperFetch",
+				"onStartupUpdate",
+				"onConfirmedTurnOutcome",
+			] as const) {
+				expect(typeof host.bridge[method]).toBe("function");
+			}
+			expect(typeof host.bridge.warmGuard.isAccountMarkedAgainst).toBe("function");
+			expect(typeof host.bridge.warmGuard.getDeclaredLifetimes).toBe("function");
+			expect("setKeeperActive" in host.bridge.warmGuard).toBe(false);
+
+			// Concrete arrays across rebindPending, protocol-3 supported, non-protocol-3, and disposed states.
+			const assertArrays = () => {
+				const caps = host.bridge.getCapabilities();
+				expect(Array.isArray(caps.keeperPinFormats)).toBe(true);
+				expect(Array.isArray(caps.keeperFetchSupportedApis)).toBe(true);
+				return caps;
+			};
+			expect(assertArrays()).toMatchObject({
+				rebindPending: true,
+				keeperPinFormats: [],
+				keeperFetchSupportedApis: [],
+			});
+			settled = true;
+			expect(assertArrays()).toMatchObject({
+				rebindPending: false,
+				keeperPinFormats: ["messages"],
+				keeperFetchSupportedApis: [PROVIMUX_CODEX_API],
+			});
+			const route = host.bridge.getModelRoute("claude-model");
+			expect(route?.accounts).toHaveLength(2);
+			for (const account of route!.accounts) {
+				expect(Array.isArray(account.keeperPin)).toBe(true);
+			}
+			expect(route?.accounts.map((a) => a.keeperPin)).toEqual([["messages"], []]);
+
+			gateway.set({
+				protocol: { supported: false, reason: "http_406" },
+				owners: new Map(),
+				accounts: new Map(),
+				read: true,
+				keeperPinFormats: [],
+			});
+			expect(assertArrays()).toMatchObject({
+				keeperPinFormats: [],
+				keeperFetchSupportedApis: [],
+			});
+
+			// Zero replies to retired v3/v4 channels or wrong-version v5 discover probes.
+			let staleReplies = 0;
+			const staleReply = () => {
+				staleReplies++;
+			};
+			pi.events.emit("provimux:bridge:v4", { kind: "discover", version: 4, agentDir, reply: staleReply });
+			pi.events.emit("provimux:bridge:v3", { kind: "discover", version: 3, agentDir, reply: staleReply });
+			pi.events.emit("provimux:bridge:v5", { kind: "discover", version: 4, agentDir, reply: staleReply });
+			expect(staleReplies).toBe(0);
+
+			host.dispose();
+			expect(assertArrays()).toMatchObject({
+				keeperPinFormats: [],
+				keeperFetchSupportedApis: [],
+			});
+		} finally {
+			host.dispose();
+		}
+	});
+
+	it("operates standalone without pi-cache-keeper and fetches readings exclusively from /v1/provimux/readings/v3/", async () => {
+		const agentDir = makeTempDir("pi-provimux-standalone-");
+		const baseUrl = "http://127.0.0.1:19299";
+		writeConfig(agentDir, baseUrl, "sk-standalone");
+		const data = exampleDataset();
+		const openaiEntry = `openai/${data.providers.get("openai")!.readings[0]!.model}` as Ref;
+		const seenUrls: string[] = [];
+
+		vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+			const url = String(input);
+			seenUrls.push(url);
+			const readingsResp = gatewayReadingsAnswer(data, url, init);
+			if (readingsResp) return readingsResp;
+			if (url.includes("client_version=pi")) {
+				return Response.json({ models: [{ slug: "standalone-model", display_name: "Standalone" }] });
+			}
+			return Response.json(
+				provimuxList([
+					{
+						id: "standalone-model",
+						owned_by: "openai",
+						accounts: [{ provider: "codex", kind: "apikey", account: marker("solo"), expected: openaiEntry }],
+					},
+				]),
+			);
+		});
+
+		const mock = createMockPi();
+		const emittedChannels: string[] = [];
+		const origEmit = mock.pi.events.emit.bind(mock.pi.events);
+		mock.pi.events.emit = (channel: string, payload: unknown) => {
+			emittedChannels.push(channel);
+			origEmit(channel, payload);
+		};
+
+		const factory = createProvimuxExtension({ agentDir });
+		await factory(mock.pi);
+		await mock.emit("session_start", { reason: "startup" }, { ui: { notify: vi.fn() } });
+		try {
+			const modelIds = mock.registered.flatMap((r) =>
+				((r.config.models as Array<{ id: string }>) ?? []).map((m) => m.id),
+			);
+			expect(modelIds).toEqual(["standalone-model"]);
+			expect(emittedChannels).toEqual(["provimux:bridge:v5"]);
+			expect(seenUrls.some((u) => u.includes("/v1/provimux/readings/v3/meta"))).toBe(true);
+			expect(seenUrls.some((u) => u.includes("/v1/provimux/readings/v3/readings/openai"))).toBe(true);
+			expect(seenUrls.some((u) => u.includes("providers.dev"))).toBe(false);
+		} finally {
+			await mock.emit("session_shutdown", { reason: "quit" });
 		}
 	});
 });

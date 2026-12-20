@@ -62,8 +62,8 @@ export default function observe(pi: any) {
 		note("held", existsSync(process.env.RELEASED!));
 	} });
 	let bridge: any;
-	pi.events.on("provimux:bridge:v4", (msg: any) => {
-		if (msg?.kind === "ready" && msg?.version === 4 && !bridge) {
+	pi.events.on("provimux:bridge:v5", (msg: any) => {
+		if (msg?.kind === "ready" && msg?.version === 5 && !bridge) {
 			bridge = msg.bridge;
 		}
 	});
@@ -113,9 +113,9 @@ export default function observe(pi: any) {
 		note("start", { reason: event.reason, model: ctx.model?.id, level: pi.getThinkingLevel() });
 		if (process.env.ASK_ROUTES) {
 			if (!bridge) {
-				pi.events.emit("provimux:bridge:v4", {
+				pi.events.emit("provimux:bridge:v5", {
 					kind: "discover",
-					version: 4,
+					version: 5,
 					agentDir: process.env.PI_CODING_AGENT_DIR!,
 					reply: (b: any) => { bridge = b; },
 				});

@@ -13,7 +13,7 @@ import { isObj } from "./readings/validate.ts";
 import type { ProcessStart, StartConnection } from "./start.ts";
 
 /** The single process-wide global registry key owned by `pi-provimux`. */
-const RUNTIME_KEY = Symbol.for("pi-provimux.runtime.v4");
+const RUNTIME_KEY = Symbol.for("pi-provimux.runtime.v5");
 
 export const COMPAT_SOURCE_ID = "pi-provimux-global";
 

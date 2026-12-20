@@ -189,9 +189,6 @@ export class CacheLifetimes {
 		this.options = options;
 	}
 
-	/** Retained on `provimux:bridge:v4` for backward compatibility; `pi-cache-keeper` stops Pi directly on owned idle periods. */
-	setKeeperActive(_active: boolean): void {}
-
 	private at(): string {
 		return new Date(this.options.now?.() ?? Date.now()).toISOString();
 	}

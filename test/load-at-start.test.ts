@@ -13,7 +13,7 @@ import {
 	type ModelRouteView,
 	PROVIMUX_BRIDGE_CHANNEL,
 	PROVIMUX_BRIDGE_VERSION,
-	type ProvimuxBridgeV4,
+	type ProvimuxBridgeV5,
 } from "../extensions/bridge-contract.ts";
 import { PROVIMUX_CODEX_API } from "../extensions/codex-stream.ts";
 import { CONFIG_FILE_NAME, MODEL_FORMATS, resolveEndpoints, VALUES_SOURCE } from "../extensions/config.ts";
@@ -304,7 +304,7 @@ describe("one Pi process: the extension called again (a new session, /reload) re
 		const listeners = new Map<string, Array<(data: unknown) => void>>();
 		const handlers = new Map<string, Array<(...args: any[]) => unknown>>();
 		const told: Array<Record<string, unknown>> = [];
-		let bridge: ProvimuxBridgeV4 | undefined;
+		let bridge: ProvimuxBridgeV5 | undefined;
 		const snapshotRoutes = () => {
 			if (!bridge) return;
 			told.push({
@@ -348,7 +348,7 @@ describe("one Pi process: the extension called again (a new session, /reload) re
 					kind: "discover",
 					version: PROVIMUX_BRIDGE_VERSION,
 					agentDir,
-					reply: (b: ProvimuxBridgeV4) => {
+					reply: (b: ProvimuxBridgeV5) => {
 						bridge = b;
 						b.onStartupUpdate(snapshotRoutes);
 					},
@@ -714,7 +714,7 @@ describe("one Pi process: the extension called again (a new session, /reload) re
 		const start = piMock();
 		const notify = vi.fn();
 		const outcomes: ConfirmedTurnOutcomeEvent[] = [];
-		let bridge: ProvimuxBridgeV4 | undefined;
+		let bridge: ProvimuxBridgeV5 | undefined;
 		let updates = 0;
 		try {
 			await providerExtension(start.pi);
@@ -723,7 +723,7 @@ describe("one Pi process: the extension called again (a new session, /reload) re
 				kind: "discover",
 				version: PROVIMUX_BRIDGE_VERSION,
 				agentDir,
-				reply: (b: ProvimuxBridgeV4) => {
+				reply: (b: ProvimuxBridgeV5) => {
 					bridge = b;
 					b.onStartupUpdate(() => updates++);
 					b.onConfirmedTurnOutcome((ev) => outcomes.push(ev));
@@ -912,13 +912,13 @@ describe("one Pi process: the extension called again (a new session, /reload) re
 			} finally {
 				process.argv.splice(0, process.argv.length, ...argv);
 			}
-			let bridge: ProvimuxBridgeV4 | undefined;
+			let bridge: ProvimuxBridgeV5 | undefined;
 			let updates = 0;
 			start.pi.events.emit(PROVIMUX_BRIDGE_CHANNEL, {
 				kind: "discover",
 				version: PROVIMUX_BRIDGE_VERSION,
 				agentDir,
-				reply: (b: ProvimuxBridgeV4) => {
+				reply: (b: ProvimuxBridgeV5) => {
 					bridge = b;
 					b.onStartupUpdate(() => updates++);
 				},
@@ -944,7 +944,7 @@ describe("one Pi process: the extension called again (a new session, /reload) re
 				},
 			}) as unknown as ExtensionContext;
 
-		const accountsOf = (bridge: ProvimuxBridgeV4, id: string) =>
+		const accountsOf = (bridge: ProvimuxBridgeV5, id: string) =>
 			bridge
 				.getModelRoute(id)
 				?.accounts.map((row) => ({ account: row.forecast?.account, keeperPin: row.keeperPin }));

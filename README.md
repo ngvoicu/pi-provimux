@@ -10,9 +10,10 @@ your configured virtual models instead of every provider model exposed by your a
 
 With Provimux `>= 8.1.15-pmx.2`, model names show which accounts serve them (`Anthropic api, fallback OpenRouter api`),
 the footer shows which route answered (`answered: OpenRouter api`), and
-[pi-cache-keeper](https://github.com/ngvoicu/pi-cache-keeper) `>= 0.13.0` shares the same live catalog and
-post-completion turn outcomes over `provimux:bridge:v4`. With Provimux `>= 8.1.25-pmx.3`, model metadata and prices
-come from the [providers.dev](https://providers.dev) API v3 readings the gateway holds; with an older Provimux they
+[pi-cache-keeper](https://github.com/ngvoicu/pi-cache-keeper) `>= 0.15.0` shares the same live catalog and
+post-completion turn outcomes over `provimux:bridge:v5`. With Provimux `>= 8.1.25-pmx.3`, model metadata and prices
+come from the [providers.dev](https://providers.dev) API v3 readings the gateway holds (and `>= 8.1.25-pmx.4` enables
+`keeper_pin` guarded summaries); with an older Provimux they
 register as `0` (unknown). With plain CLIProxyAPI (or Provimux older than `8.1.15-pmx.2`), the extension falls back to
 unnegotiated model listing: limits and prices register as `0` (unknown), Provimux-only footers stay quiet, and
 `/provimux-route` is unavailable on plain CLIProxyAPI.
@@ -22,8 +23,8 @@ unnegotiated model listing: limits and prices register as `0` (unknown), Provimu
 - **Pi** `>= 1.8.0` (`@earendil-works/pi-ai`, `@earendil-works/pi-coding-agent`; tested on `1.9.0`)
 - **Node.js** `>= 22.19.0`
 - **Provimux** `>= 8.1.15-pmx.2` (supports `X-Provimux-Protocol: 3`; `>= 8.1.25-pmx.3` for the v3 readings: model
-  metadata and prices), or plain CLIProxyAPI with a client key for Pi
-- **Optional — cache keeper:** [pi-cache-keeper](https://github.com/ngvoicu/pi-cache-keeper) `>= 0.13.0` (paired on `provimux:bridge:v4`)
+  metadata and prices; `>= 8.1.25-pmx.4` for `keeper_pin` guarded summaries), or plain CLIProxyAPI with a client key for Pi
+- **Optional — cache keeper:** [pi-cache-keeper](https://github.com/ngvoicu/pi-cache-keeper) `>= 0.15.0` (paired on `provimux:bridge:v5`)
 
 ## Install & update
 
@@ -215,7 +216,7 @@ request to `providers.dev` itself. Values are never guessed from model names or 
   correlation), `message_end` settles its cost from the actual answering entry, backend API, billing mode, and Claude
   multi-bucket (`5m` / `1h`) write split using the held catalog. Prices are published list prices, not your gateway's or
   subscription's bill.
-- **Shared coalescing with `pi-cache-keeper`:** over the typed `provimux:bridge:v4` event-bus contract, paired
+- **Shared coalescing with `pi-cache-keeper`:** over the typed `provimux:bridge:v5` event-bus contract, paired
   `pi-cache-keeper` instances read shards through `pi-provimux`'s `ReadingsClient` (`getReadingsCatalog()` /
   `ensureReadingsProviders()`), so from the gateway alone: a shard the gateway does not hold (such as a direct Pi
   provider's) stays unknown there. Cold reads coalesce in either extension load order to at most one
@@ -298,7 +299,7 @@ const services = await createAgentSessionServices({
 });
 ```
 
-Each instance isolates its canonical startup record, `ReadingsClient`, `PauseController`, `provimux:bridge:v4` scope,
+Each instance isolates its canonical startup record, `ReadingsClient`, `PauseController`, `provimux:bridge:v5` scope,
 and authenticated Codex WebSocket sockets (import from `./extensions/index.ts` when loading from a local checkout).
 Because `pi-provimux` ships TypeScript source under `extensions/`, Node SDK hosts importing `createProvimuxExtension`
 directly need a TypeScript-capable loader such as `jiti` or `tsx`, or a runtime like Bun (plain `node` rejects `.ts`
@@ -335,7 +336,7 @@ terms.
 
 - [Subscription logins reference](https://github.com/ngvoicu/pi-provimux/blob/main/docs/logins.md)
 - [Maintainer & protocol reference](https://github.com/ngvoicu/pi-provimux/blob/main/docs/reference.md) (request formats,
-  protocol-3 receipt stripping & 5-gate completion, regime settlement, `provimux:bridge:v4`, cache files)
+  protocol-3 receipt stripping & 5-gate completion, regime settlement, `provimux:bridge:v5`, cache files)
 - [Clean architecture design spec](https://github.com/ngvoicu/pi-provimux/blob/main/docs/design/clean-architecture.md)
 - [Upstream tracking & release policy](https://github.com/ngvoicu/pi-provimux/blob/main/docs/FOLLOWING.md)
 

@@ -1,5 +1,5 @@
 // Protocol-3 model discovery (`GET /v1/models` with `X-Provimux-Protocol: 3`), gateway account helpers,
-// and post-completion `provimux:bridge:v4` route & outcome delivery.
+// and post-completion `provimux:bridge:v5` route & outcome delivery.
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ConfirmedAttempt } from "../extensions/attempt-tracker.ts";
@@ -8,7 +8,7 @@ import {
 	type ConfirmedTurnOutcomeEvent,
 	PROVIMUX_BRIDGE_CHANNEL,
 	PROVIMUX_BRIDGE_VERSION,
-	type ProvimuxBridgeV4,
+	type ProvimuxBridgeV5,
 } from "../extensions/bridge-contract.ts";
 import {
 	accountEntries,
@@ -165,12 +165,12 @@ describe("ProvimuxBridgeHost routes and post-completion outcomes", () => {
 			codexKeeperFetchSupported: () => true,
 		});
 		host.register();
-		let discovered: ProvimuxBridgeV4 | undefined;
+		let discovered: ProvimuxBridgeV5 | undefined;
 		pi.events.emit(PROVIMUX_BRIDGE_CHANNEL, {
 			kind: "discover",
 			version: PROVIMUX_BRIDGE_VERSION,
 			agentDir,
-			reply: (bridge: ProvimuxBridgeV4) => {
+			reply: (bridge: ProvimuxBridgeV5) => {
 				discovered = bridge;
 			},
 		});
