@@ -1,7 +1,8 @@
 import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, onTestFinished } from "vitest";
 import {
 	type AccountForecast,
 	type AnsweredAttempt,
@@ -26,20 +27,23 @@ import {
 	type ProviderReadings,
 	parseAccountForecast,
 	parseAnsweredAttempt,
+	parseDiskCache,
 	parseMeta,
 	parseProviderReadingEnvelope,
 	parseProviderReadings,
 	parseWhen,
 	piInput,
 	priceSizeThresholds,
+	READINGS_CACHE_FORMAT,
 	type Reading,
 	type ReadingJSON,
 	type Ref,
 	settleClaudeWrite,
 	splitRef,
+	writeDiskCacheAtomic,
 } from "../extensions/readings/index.ts";
 
-const EXPECTED_SHA256 = "aa1989a86ca7386d060d45adc20e1f0d5c4f463b2a321ab5da8fa9cf7559866a";
+const EXPECTED_SHA256 = "421077f1fc4548da8c169857d9f478fbdd79cdb429440316e15ad4b3774631c8";
 const FIXTURE_PATH = join(import.meta.dirname, "fixtures", "examples.json");
 
 type ExampleCase = {
@@ -175,8 +179,9 @@ function resolveCaseReading(vector: ExampleCase): { generatedAt: string; reading
 describe("v3 offline oracle conformance (examples.json)", () => {
 	it("verifies raw fixture SHA-256, metadata, provider shards, cohorts, and exact 217-case / 546-field inventory", () => {
 		expect(rawSha256).toBe(EXPECTED_SHA256);
-		expect(rawBytes.byteLength).toBe(1_920_851);
+		expect(rawBytes.byteLength).toBe(1_934_503);
 		expect(rootMeta.contract_version).toBe(3);
+		expect(rootMeta.dataset_version).toBe("ae57dc5cfefd7fa6");
 		expect(parsedProviders.map((p) => p.provider)).toEqual(fixture.directory.providers);
 		expect(parsedProviders).toHaveLength(40);
 		expect(byId.size).toBe(217);
@@ -618,6 +623,79 @@ describe("readings selector, Claude forecast, combineRoute, and strict validator
 	});
 });
 
+describe("v3 source validation and preservation", () => {
+	function sample(source: string) {
+		return {
+			model: "sample",
+			name: "Sample",
+			limits: { input_window: { value: 8192, source }, max_output: { value: 512, source } },
+			price: { source },
+			cache: {
+				support: "yes",
+				short_profile: "short",
+				profiles: { short: { source, rely_on_s: 300, through: { pi: { rely_on_s: 240 } } } },
+			},
+		};
+	}
+
+	it.each([
+		"litellm",
+		"future-x",
+		"listing",
+		" measured ",
+	])("preserves %j verbatim through the catalog and disk cache", (source) => {
+		const shard = parseProviderReadings({ provider: "openai", readings: [sample(source)] });
+		const { contract_version, dataset_version, generated_at } = rootMeta;
+		const snapshot = { contract_version, dataset_version, generated_at };
+		const dir = mkdtempSync(join(tmpdir(), "pi-provimux-sources-"));
+		onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
+		const file = join(dir, "cache.json");
+		expect(
+			writeDiskCacheAtomic(file, {
+				format: READINGS_CACHE_FORMAT,
+				checked_at: generated_at,
+				snapshot,
+				meta: { body: rootMeta, etag: null },
+				providers: { openai: { body: { meta: snapshot, data: shard }, etag: null } },
+			}),
+		).toBe(true);
+		const disk = parseDiskCache(JSON.parse(readFileSync(file, "utf8")));
+		expect(disk).not.toBeNull();
+		for (const data of [shard, disk!.providers.openai!.body.data]) {
+			const reading = createReadingsCatalog(rootMeta, [data]).lookup("openai/sample")!;
+			expect(reading.limits.input_window?.source).toBe(source);
+			expect(reading.limits.max_output?.source).toBe(source);
+			expect(reading.price.source).toBe(source);
+			expect(reading.cache.profiles.short?.source).toBe(source);
+			expect(evaluateReading(reading, {}, generated_at)).toMatchObject({
+				rely_on_s: 300,
+				rely_on_source: source === "litellm" ? "litellm" : null,
+			});
+			expect(evaluateReading(reading, {}, generated_at, "pi")).toMatchObject({
+				rely_on_s: 240,
+				rely_on_source: "measured",
+			});
+		}
+	});
+
+	it("rejects blank and non-string values on each source independently", () => {
+		const reading = sample("measured");
+		const parse = () => parseProviderReadings({ provider: "openai", readings: [reading] });
+		expect(parse).not.toThrow();
+		for (const [name, field] of Object.entries({
+			...reading.limits,
+			price: reading.price,
+			short: reading.cache.profiles.short,
+		})) {
+			for (const source of ["", " ", "\t\n", null, 123, true, [], {}]) {
+				Object.assign(field, { source });
+				expect(parse, `${name}.source = ${JSON.stringify(source)}`).toThrow(/Invalid v3 ProviderReadings/);
+			}
+			field.source = "measured";
+		}
+	});
+});
+
 describe("v3 decoding of the pinned readings", () => {
 	const rawRows = fixture.providers.flatMap((shard) =>
 		shard.readings.map((reading) => ({ ref: `${shard.provider}/${reading.model}` as Ref, reading })),
@@ -680,7 +758,7 @@ describe("v3 decoding of the pinned readings", () => {
 		const bareYes = rawRows.filter(
 			({ reading }) => reading.cache?.support === "yes" && reading.cache.profiles === undefined,
 		);
-		expect(bareYes).toHaveLength(450);
+		expect(bareYes).toHaveLength(452);
 		for (const { ref, reading } of bareYes) {
 			expect(reading.cache, ref).toEqual({ support: "yes" });
 			const { cache } = decoded(ref);

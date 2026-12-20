@@ -187,7 +187,7 @@ describe("named as its service: Google AI Ultra", () => {
 });
 
 describe("once the gateway names the login's entry: google-ai-ultra/<model>", () => {
-	it("each model: the entry's name with the login's label and kinds of input; window and output limit unknown, as published", async () => {
+	it("each model uses the entry's name, login label, input kinds and published pi.dev limits", async () => {
 		const { loaded, models, asked } = await load(true);
 		expect(loaded.namesEntries).toBe(true);
 		// The reference's rates come with the entry: the gateway's readings are asked for google-ai-ultra alone.
@@ -197,9 +197,9 @@ describe("once the gateway names the login's entry: google-ai-ultra/<model>", ()
 			const model = models[id]!;
 			expect(model.name).toBe(`${PUBLISHED[id]!.name} · Google AI Ultra sub`);
 			expect(model.entries).toEqual([`google-ai-ultra/${id}`]);
-			// The shard states no limits (none from another client's catalog): both unknown, so Pi sends no output limit.
-			expect([model.contextWindow, model.maxTokens]).toEqual([0, 0]);
-			expect(model.compat).toEqual({ supportsMaxOutputTokens: false });
+			// The shard now carries pi.dev limits, distinct from the gateway's own context window.
+			expect([model.contextWindow, model.maxTokens]).toEqual([1_048_576, 65_536]);
+			expect(model.compat).toBeUndefined();
 			// The kinds Pi has a place for, of the text, image, video, audio and pdf published.
 			expect(model.input).toEqual(["text", "image"]);
 		}
@@ -212,7 +212,7 @@ describe("once the gateway names the login's entry: google-ai-ultra/<model>", ()
 			expect(model.reasoning).toBe(true);
 			expect(model.thinkingLevelMap).toEqual(levelMap(PUBLISHED[id]!.levels));
 			expect(model.reasoningDefault).toBeUndefined();
-			expect(model.compat).not.toHaveProperty("supportsMidConvoEffort");
+			expect(model.compat?.supportsMidConvoEffort).toBeUndefined();
 		}
 		expect(loaded.effortGaps).toEqual(IDS.map((id) => ({ id, switchUnknown: true, defaultUnknown: true })));
 	});
