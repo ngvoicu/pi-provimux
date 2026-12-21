@@ -19,7 +19,7 @@ import { PROVIMUX_CODEX_API } from "../extensions/codex-stream.ts";
 import { CONFIG_FILE_NAME, MODEL_FORMATS, resolveEndpoints, VALUES_SOURCE } from "../extensions/config.ts";
 import { FastModeController } from "../extensions/fast.ts";
 import { type GatewayAccount, type GatewaySources, GatewayState, type ListedAccount } from "../extensions/gateway.ts";
-import providerExtension from "../extensions/index.ts";
+import providerExtension, { createProvimuxExtension } from "../extensions/index.ts";
 import type { PiProviderModel } from "../extensions/model-map.ts";
 import { loadModelsCache, saveModelsCache } from "../extensions/models-cache.ts";
 import { readAndSaveList } from "../extensions/oauth.ts";
@@ -39,8 +39,10 @@ import {
 	listChanges,
 	processStart,
 	resetStartRecords,
+	START_READ_WAIT_MS,
 	setStartRecord,
 	startRecord,
+	waitForPendingStartRead,
 } from "../extensions/start.ts";
 import { sameRoute } from "../extensions/start-diff.ts";
 import {
@@ -300,7 +302,7 @@ describe("one Pi process: the extension called again (a new session, /reload) re
 		rmSync(agentDir, { recursive: true, force: true });
 	});
 
-	function piMock() {
+	function piMock(instanceScope?: string) {
 		const listeners = new Map<string, Array<(data: unknown) => void>>();
 		const handlers = new Map<string, Array<(...args: any[]) => unknown>>();
 		const told: Array<Record<string, unknown>> = [];
@@ -348,6 +350,7 @@ describe("one Pi process: the extension called again (a new session, /reload) re
 					kind: "discover",
 					version: PROVIMUX_BRIDGE_VERSION,
 					agentDir,
+					instanceScope,
 					reply: (b: ProvimuxBridgeV5) => {
 						bridge = b;
 						b.onStartupUpdate(snapshotRoutes);
@@ -355,6 +358,7 @@ describe("one Pi process: the extension called again (a new session, /reload) re
 				});
 			}
 			snapshotRoutes();
+			return bridge!;
 		};
 		return { pi, registered, told, emit, ask };
 	}
@@ -912,20 +916,12 @@ describe("one Pi process: the extension called again (a new session, /reload) re
 			} finally {
 				process.argv.splice(0, process.argv.length, ...argv);
 			}
-			let bridge: ProvimuxBridgeV5 | undefined;
+			const bridge = start.ask();
 			let updates = 0;
-			start.pi.events.emit(PROVIMUX_BRIDGE_CHANNEL, {
-				kind: "discover",
-				version: PROVIMUX_BRIDGE_VERSION,
-				agentDir,
-				reply: (b: ProvimuxBridgeV5) => {
-					bridge = b;
-					b.onStartupUpdate(() => updates++);
-				},
-			});
+			bridge.onStartupUpdate(() => updates++);
 			return {
 				start,
-				bridge: () => bridge!,
+				bridge: () => bridge,
 				updates: () => updates,
 				release: () => held.resolve(),
 			};
@@ -948,6 +944,197 @@ describe("one Pi process: the extension called again (a new session, /reload) re
 			bridge
 				.getModelRoute(id)
 				?.accounts.map((row) => ({ account: row.forecast?.account, keeperPin: row.keeperPin }));
+
+		function watchPins(bridge: ProvimuxBridgeV5) {
+			const seen: string[] = [];
+			const capture = () => {
+				seen.push(...bridge.getCapabilities().keeperPinFormats);
+				for (const route of bridge.getAllModelRoutes().values()) {
+					for (const row of route.accounts) seen.push(...row.keeperPin);
+				}
+			};
+			bridge.onStartupUpdate(capture);
+			capture();
+			return seen;
+		}
+
+		it.each([
+			"cancel",
+			"newer save",
+		] as const)("a late pinned list loses to %s, even after the one-shot wait times out", async (reason) => {
+			const late = listOf({ kept: "kept" }, { kept: ["responses"] });
+			const window = await lateWindow(
+				{ ids: ["kept"], list: () => Response.json({ ...late, keeper_pin: ["responses"] }) },
+				{ forKey: { newer: () => Response.json(listOf({ kept: "newer" })) } },
+			);
+			const state = processStart(agentDir, () => {});
+			const pins = watchPins(window.bridge());
+			try {
+				await window.start.emit("session_start", { reason: "startup" }, runtimeKey("sk"));
+				expect(window.start.registered()[0].map((m) => m.id)).toEqual(["kept", "changed", "dropped"]);
+				vi.useFakeTimers();
+				const waiting = waitForPendingStartRead(state);
+				await vi.advanceTimersByTimeAsync(START_READ_WAIT_MS);
+				expect(await waiting).toBe("unsaved");
+				vi.useRealTimers();
+				if (reason === "cancel") {
+					state.pending!.abort();
+				} else {
+					await readAndSaveList({
+						agentDir,
+						startState: state,
+						listReads: new ListReadCoordinator(),
+						fastMode: new FastModeController(false),
+						connection: { baseUrlInput: BASE, apiKey: "newer" },
+					});
+				}
+				const key = reason === "cancel" ? "sk" : "newer";
+				const saved = loadModelsCache(agentDir, BASE, key);
+				expect(saved).not.toBeNull();
+				window.release();
+				expect(await state.pending!.promise).toBe(false);
+				expect(loadModelsCache(agentDir, BASE, key)).toEqual(saved);
+				expect(window.bridge().getModelRoute("kept")).toBeUndefined();
+				expect(window.bridge().getCapabilities().keeperPinFormats).toEqual([]);
+				expect(pins).toEqual([]);
+			} finally {
+				vi.useRealTimers();
+				window.release();
+				await window.start.emit("session_shutdown", { reason: "quit" });
+			}
+		}, 20_000);
+
+		it("keeps a late pin hidden while one session resolves a new key and another starts without a registry", async () => {
+			const late = listOf({ kept: "kept" }, { kept: ["responses"] });
+			const window = await lateWindow(
+				{ ids: ["kept"], list: () => Response.json({ ...late, keeper_pin: ["responses"] }) },
+				{
+					cliArgs: ["--api-key", "runtime"],
+					forKey: { runtime: () => Response.json(listOf({ kept: "runtime" })) },
+				},
+			);
+			const other = piMock();
+			const lookup = deferred<void>();
+			const entered = deferred<void>();
+			try {
+				await providerExtension(other.pi);
+				const bridges = [window.bridge(), other.ask()];
+				const pins = bridges.map(watchPins);
+				const ctx = runtimeKey("runtime");
+				vi.spyOn(ctx.modelRegistry, "getApiKeyAndHeaders").mockImplementation(async () => {
+					entered.resolve();
+					await lookup.promise;
+					return { ok: true, apiKey: "runtime" };
+				});
+				const first = window.start.emit("session_start", { reason: "startup" }, ctx);
+				await entered.promise;
+				window.release();
+				expect(await processStart(agentDir, () => {}).pending!.promise).toBe(true);
+				const second = other.emit("session_start", { reason: "startup" }, { ui: { notify: vi.fn() } });
+				// Allow the second session's handlers to run up to the unresolved key check.
+				await new Promise<void>((resolve) => setImmediate(resolve));
+				expect(pins).toEqual([[], []]);
+				for (const bridge of bridges) {
+					expect(bridge.getCapabilities().rebindPending).toBe(true);
+					expect(bridge.getCapabilities().getAuthHeaders()).toBeNull();
+					expect(bridge.getModelRoute("kept")).toBeUndefined();
+				}
+				lookup.resolve();
+				await Promise.all([first, second]);
+				for (const bridge of bridges) {
+					expect(accountsOf(bridge, "kept")).toEqual([{ account: marker("runtime"), keeperPin: [] }]);
+					expect(bridge.getCapabilities().getAuthHeaders()).toEqual({ Authorization: "Bearer runtime" });
+				}
+				expect(pins).toEqual([[], []]);
+			} finally {
+				lookup.resolve();
+				window.release();
+				await other.emit("session_shutdown", { reason: "quit" });
+				await window.start.emit("session_shutdown", { reason: "quit" });
+			}
+		}, 20_000);
+
+		it("isolates live pins across two instance scopes in the same folder when one changes keys", async () => {
+			const startup = listOf({ kept: "startup" }, { kept: ["responses"] });
+			const data = exampleDataset();
+			vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+				const readings = gatewayReadingsAnswer(data, String(input), init);
+				if (readings) return readings;
+				if (String(input).includes("client_version")) return Response.json({ models: [{ slug: "kept" }] });
+				if (hasProtocol3Header(init?.headers)) {
+					return new Headers(init?.headers).get("authorization") === "Bearer runtime"
+						? Response.json(listOf({ kept: "runtime" }))
+						: Response.json({ ...startup, keeper_pin: ["responses"] });
+				}
+				return new Response(null, { status: 404 });
+			});
+			const a = piMock("a");
+			const b = piMock("b");
+			await createProvimuxExtension({ agentDir, instanceScope: "a" })(a.pi);
+			await createProvimuxExtension({ agentDir, instanceScope: "b" })(b.pi);
+			const original = a.ask();
+			const rebound = b.ask();
+			const pins = watchPins(rebound);
+			await Promise.all([
+				a.emit("session_start", {}, runtimeKey("sk")),
+				b.emit("session_start", {}, runtimeKey("runtime")),
+			]);
+			expect(accountsOf(original, "kept")).toEqual([{ account: marker("startup"), keeperPin: ["responses"] }]);
+			expect(accountsOf(rebound, "kept")).toEqual([{ account: marker("runtime"), keeperPin: [] }]);
+			expect(pins).toEqual([]);
+			expect(a.registered()[0].map((m) => m.id)).toEqual(["kept"]);
+			expect(b.registered()[0].map((m) => m.id)).toEqual(["kept"]);
+			await a.emit("session_shutdown", { reason: "quit" });
+			await b.emit("session_shutdown", { reason: "quit" });
+		});
+
+		it("an empty gateway list registers the provider alone and settles without looking up a model", async () => {
+			serve(() => []);
+			const start = piMock();
+			await providerExtension(start.pi);
+			const bridge = start.ask();
+			const pins = watchPins(bridge);
+			const getApiKeyAndHeaders = vi.fn();
+			await start.emit(
+				"session_start",
+				{ reason: "startup" },
+				{
+					ui: { notify: vi.fn() },
+					modelRegistry: {
+						getProviderAuthStatus: () => ({ source: "runtime" }),
+						getAll: () => [],
+						getApiKeyAndHeaders,
+					},
+				},
+			);
+			expect(start.pi.registerProvider).toHaveBeenCalledTimes(1);
+			expect(start.registered()).toEqual([]);
+			expect(getApiKeyAndHeaders).not.toHaveBeenCalled();
+			expect(bridge.getCapabilities().rebindPending).toBe(false);
+			expect(bridge.getAllModelRoutes().size).toBe(0);
+			expect(pins).toEqual([]);
+			await start.emit("session_shutdown", { reason: "quit" });
+		});
+
+		it("starts offline with no saved models, keeps login available and advertises no pins", async () => {
+			process.env.PI_OFFLINE = "1";
+			const fetch = vi.spyOn(globalThis, "fetch");
+			const start = piMock();
+			await providerExtension(start.pi);
+			const bridge = start.ask();
+			const pins = watchPins(bridge);
+			await start.emit("session_start", { reason: "startup" }, runtimeKey("runtime"));
+			expect(start.pi.registerProvider).toHaveBeenCalledWith(
+				"provimux",
+				expect.objectContaining({ oauth: expect.anything() }),
+			);
+			expect(start.registered()).toEqual([]);
+			expect(fetch).not.toHaveBeenCalled();
+			expect(bridge.getCapabilities().protocol).toEqual({ supported: false, reason: "offline_no_protocol_3" });
+			expect(bridge.getAllModelRoutes().size).toBe(0);
+			expect(pins).toEqual([]);
+			await start.emit("session_shutdown", { reason: "quit" });
+		});
 
 		it("the same list, late: every model takes its live accounts, keeper_pin included, and Keeper is told", async () => {
 			const late = listOf({ kept: "kept", changed: "changed", dropped: "dropped" }, { kept: ["responses"] });

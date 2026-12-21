@@ -24,6 +24,8 @@ import { registerRouteCommand } from "./route.ts";
 import { resolveCanonicalAgentDir } from "./runtime.ts";
 import { answeringAdds, registerAnswerSettlement } from "./settle.ts";
 import * as start from "./start.ts";
+import { settleSessionStartKey } from "./start-key.ts";
+import { loadStart } from "./start-list.ts";
 import { registerThinkingLevelGuard } from "./thinking-levels.ts";
 import registerTpsStatus from "./tps.ts";
 import { CacheLifetimes, registerWarmGuard } from "./warm-guard.ts";
@@ -77,7 +79,7 @@ export function createProvimuxExtension(options?: ProvimuxExtensionOptions): Ext
 
 		const fastPref = start.readSetting<FastPreference>("Fast", false, () => cfg.resolveFastDefault(agentDir));
 		if (!startState.record && !startState.starting) {
-			startState.starting = start.loadStart(agentDir, startState, fastPref, offline);
+			startState.starting = loadStart(agentDir, startState, fastPref, offline);
 		}
 
 		const gateway = new GatewayState();
@@ -261,7 +263,7 @@ export function createProvimuxExtension(options?: ProvimuxExtensionOptions): Ext
 				ctx.ui.notify(cfg.RENAME_NOTICE, "warning");
 				startState.renameNoticePending = false;
 			}
-			await start.settleSessionStartKey(startState, ctx, offline);
+			await settleSessionStartKey(startState, ctx, offline);
 			unbindReadings?.();
 			unbindReadings = start.bindReadingsNotices(startState, (message) => notifyReadings(ctx, message));
 			activeContext = ctx;
