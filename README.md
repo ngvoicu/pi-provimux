@@ -8,23 +8,25 @@ Every model your server serves appears in `/model` under `provimux/<model>`. Wit
 (`models.only-virtual-models`) enabled (called Serve only my names before Provimux 8.1.15-pmx.2), `/model` shows only
 your configured virtual models instead of every provider model exposed by your accounts.
 
-With Provimux `>= 8.1.15-pmx.2`, model names show which accounts serve them (`Anthropic api, fallback OpenRouter api`),
-the footer shows which route answered (`answered: OpenRouter api`), and
-[pi-cache-keeper](https://github.com/ngvoicu/pi-cache-keeper) `>= 0.15.0` shares the same live catalog and
-post-completion turn outcomes over `provimux:bridge:v5`. With Provimux `>= 8.1.25-pmx.3`, model metadata and prices
-come from the [providers.dev](https://providers.dev) API v3 readings the gateway holds (and `>= 8.1.25-pmx.4` enables
-`keeper_pin` guarded summaries); with an older Provimux they
-register as `0` (unknown). With plain CLIProxyAPI (or Provimux older than `8.1.15-pmx.2`), the extension falls back to
-unnegotiated model listing: limits and prices register as `0` (unknown), Provimux-only footers stay quiet, and
-`/provimux-route` is unavailable on plain CLIProxyAPI.
+With Provimux `>= 8.1.15-pmx.2`, model names show which accounts serve them (`Anthropic api, fallback OpenRouter api`)
+and the footer shows which route answered (`answered: OpenRouter api`). [pi-cache-keeper](https://github.com/ngvoicu/pi-cache-keeper)
+`>= 0.15.0` shares the live catalog and completed turn outcomes over `provimux:bridge:v5`.
+
+Provimux `>= 8.1.25-pmx.3` supplies model metadata and prices from the [providers.dev](https://providers.dev) V3 readings
+held by the gateway. With older gateways, unknown limits and prices register as `0`. Plain CLIProxyAPI and Provimux
+versions before `8.1.15-pmx.2` provide basic model listing without Provimux footers. Plain CLIProxyAPI also lacks
+`/provimux-route`.
 
 ## Requirements
 
-- **Pi** `>= 1.8.0` (`@earendil-works/pi-ai`, `@earendil-works/pi-coding-agent`; tested on `1.9.0`)
+- **Pi** `>= 1.8.0` (`@earendil-works/pi-ai` and `@earendil-works/pi-coding-agent`, tested on `1.9.0`)
 - **Node.js** `>= 22.19.0`
-- **Provimux** `>= 8.1.15-pmx.2` (supports `X-Provimux-Protocol: 3`; `>= 8.1.25-pmx.3` for the v3 readings: model
-  metadata and prices; `>= 8.1.25-pmx.4` for `keeper_pin` guarded summaries), or plain CLIProxyAPI with a client key for Pi
-- **Optional — cache keeper:** [pi-cache-keeper](https://github.com/ngvoicu/pi-cache-keeper) `>= 0.15.0` (paired on `provimux:bridge:v5`)
+- **Gateway** with a client key for Pi. Use plain CLIProxyAPI for basic listing or Provimux for these features.
+  - `>= 8.1.15-pmx.2` for `X-Provimux-Protocol: 3`
+  - `>= 8.1.25-pmx.3` for gateway V3 readings
+  - `>= 8.1.25-pmx.4` for guarded refreshes and summaries (`keeper-pin`, advertised as `keeper_pin`)
+  - `>= 8.1.33-pmx.1` (recommended) for Google AI Ultra model discovery from V3 readings
+- **Optional** [pi-cache-keeper](https://github.com/ngvoicu/pi-cache-keeper) `>= 0.15.0` for `provimux:bridge:v5`
 
 ## Install & update
 

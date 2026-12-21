@@ -4,48 +4,55 @@ To update an installed pi-provimux to any version below: `pi update --extension 
 `pi update --extension git:github.com/ngvoicu/pi-provimux` for a Git install), then restart each Pi that is open (quit
 it and start it again; `/reload` is not enough). A bare `pi update` updates Pi itself, not this extension.
 
-## Unreleased
+## 105.1.8
+
+**Update both extensions together.** Install `pi-cache-keeper` **`0.15.0`** alongside `pi-provimux 105.1.8`.
+Keeper `0.14.0` cannot attach to bridge v5 and loses `keeper-pin`. If you stay on `0.14.0`, set
+`cacheRetention: "short"` until you update Keeper. Guarded refreshes and summaries require Provimux
+`>= 8.1.25-pmx.4`. We recommend `8.1.33-pmx.1`, which also discovers Google AI Ultra models from V3 readings.
+
+- Older gateway readings that predate request facts now get a conditional check before native routing. If the gateway
+  still serves an older copy, the next automatic check waits 15 minutes. Retry deadlines are saved atomically across
+  restarts. An incomplete upgrade keeps the previous offline catalog intact, including providers another session added.
+- Concurrent sessions share the startup API key lookup. Routes stay hidden until the key settles, preventing Keeper
+  from pinning an account from the previous key. A late lookup cannot bind a session after shutdown.
+- OpenAI API keys with `websockets: true` that name no entry stay on `provimux-codex-responses`.
 
 **Provimux bridge v5.** The bridge channel is now `provimux:bridge:v5` (`PROVIMUX_BRIDGE_VERSION` 5, `ProvimuxBridgeV5`)
-with no `v3`/`v4` fallback, and the runtime symbol is `Symbol.for("pi-provimux.runtime.v5")`. Pair with
-`pi-cache-keeper >= 0.15.0` (earlier `v4` releases do not attach to `v5`). The dead `WarmGuardView.setKeeperActive`
-no-op has been removed. `getCapabilities()` always returns concrete `keeperPinFormats` and `keeperFetchSupportedApis`
-arrays (and each route account's `keeperPin` is always an array). Reading v3 metadata and prices requires Provimux
-`>= 8.1.25-pmx.3`; `keeper_pin` guarded summaries require Provimux `>= 8.1.25-pmx.4`.
+with no v3 or v4 fallback. The runtime symbol is `Symbol.for("pi-provimux.runtime.v5")`. The unused
+`WarmGuardView.setKeeperActive` method has been removed. `getCapabilities()` always returns arrays for
+`keeperPinFormats` and `keeperFetchSupportedApis`. Each route account's `keeperPin` is also an array.
 
-**The readings come from your Provimux gateway alone.** pi-provimux no longer sends any request to providers.dev:
-every value is read from the copy of the providers.dev v3 readings your Protocol-3 Provimux gateway holds
-(`/v1/provimux/readings/v3/meta` and `/v1/provimux/readings/v3/readings/{provider}`), at startup, on `/login`,
-`/provimux-refresh`, an `--api-key` rebind, and for a paired pi-cache-keeper, whatever fails. That needs Provimux
-8.1.25-pmx.3 or later; through an earlier one (whose v3 readings answer `404`), plain CLIProxyAPI, or with no gateway
-configured, nothing is read, and values not already held stay unknown (`0`). A failing gateway's readings are left
-alone, the held copy kept: 15 min after `503 readings_disabled`, a `/meta` `404`, or a copy older than the one held, 30 s
-after `503 readings_unavailable` or any other failure; `/login` and `/provimux-refresh` now ask them again at once,
-however fresh the held copy and whatever the backoff. A `/login` whose address or key fails leaves the readings where
-they were read. The copy is kept in `<agentDir>/tmp/provimux-readings.json`, so the first online start reads the
-gateway's readings afresh; `providers-dev-readings.json`, read directly by earlier versions, is left as it was. The
-"providers.dev is unreachable; using Provimux readings" notice is gone. A paired pi-cache-keeper reading through the
-bridge gets the gateway's readings too, so a provider the gateway holds no shard of (such as a direct Pi provider's)
-stays unknown there until Keeper reads those itself.
+**Readings come from your Provimux gateway alone.** pi-provimux reads the gateway's copy of providers.dev V3 metadata
+and prices through `/v1/provimux/readings/v3/meta` and `/v1/provimux/readings/v3/readings/{provider}`. It never contacts
+providers.dev directly, even on failure. This applies at startup, on `/login`, `/provimux-refresh` and an `--api-key`
+change, and to Keeper reads through the bridge. Providers absent from the gateway remain unknown through the bridge.
 
-**Native formats come from providers.dev's request facts, not Pi's catalog.** Whether a model goes on Claude Messages or
-OpenAI Responses, and every switch Pi's adapter gets there (thinking, temperature, tools, cache), is now read from the
-request facts providers.dev publishes for the entries the gateway names. Pi's built-in model catalog is no longer read,
-so a new Claude or OpenAI model, or a new provider answered through the Claude executor or an API key on the Codex
-executor, gets its native format without a release, whether or not Pi lists it (such as `gpt-6.3-astra` or the
-`-healthcare` models). A route goes native only when every top-priority account is on one of those executors and every
-entry they name states the format's facts; a model held on Codex Responses for want of them is named by
-`/provimux-refresh`. What changes with it: `off` on a Claude model is offered only where the model accepts thinking
-turned off, and is sent as `thinking.type: "disabled"`; Claude models that take only budget thinking get budget thinking
-whatever Pi's catalog says; a route that mixes the Claude executor with another (such as an OpenAI-compatible key to
-Anthropic's host) now stays on Codex Responses; OpenAI keys that name no entry stay on Codex Responses; keys on several
-OpenAI models whose facts agree go to `openai-responses`; and an ID's spelling, vendor prefix included, decides nothing.
-With `PI_CACHE_RETENTION=long`, the long tier (`1h` on Claude Messages; `30m`, else `24h`, on OpenAI Responses) is asked
-only where every entry the gateway names publishes it, so a model whose entries publish no retention tier, such as one
-read only from a provider's listing, is no longer asked one. `allowedFallbackModels` is no longer copied from Pi's
-catalog: `claude-fable-5` and `claude-fable-5-2` no longer send Anthropic's server-side `fallbacks` list or its beta
-header. Decisions classifiers still use Pi's OpenAI handler, read on the first classification. A model list saved by an
-earlier version is read again from the gateway at the next online start (new `formats` marker).
+Gateway readings require Provimux `>= 8.1.25-pmx.3`. With older versions, plain CLIProxyAPI or no gateway, values
+that are unavailable locally stay unknown (`0`). The first online start reads the gateway's copy into
+`<agentDir>/tmp/provimux-readings.json` and leaves the previous `providers-dev-readings.json` untouched.
+
+Automatic retries wait 15 minutes for disabled readings, a missing metadata endpoint, a stale or conflicting
+generation, or an incomplete replacement. Other failures wait 30 seconds. Both `/login` and `/provimux-refresh`
+request readings immediately, even during a cooldown. A failed login leaves the previous readings source in place.
+
+**Native formats follow the request facts published by providers.dev.** pi-provimux no longer reads Pi's built-in model
+catalog to select Claude Messages or OpenAI Responses, or to set thinking, temperature, tools and caching. New models
+such as `gpt-6.3-astra` and the `-healthcare` models can use native formats without an extension release. The model
+name and vendor prefix have no bearing on routing.
+
+- Every top-priority account must use the same supported executor, and all named entries must agree on request facts.
+  Routes mixing Claude and an OpenAI-compatible executor stay on Codex Responses. OpenAI API keys naming several
+  models with matching facts can use `openai-responses`. Run `/provimux-refresh` to see which models lack the facts
+  needed to switch formats.
+- Claude models offer `off` only when they accept `thinking.type: "disabled"`. Models that require a thinking budget
+  get one. The extension no longer copies `allowedFallbackModels` from Pi, so `claude-fable-5` and `claude-fable-5-2`
+  no longer send Anthropic's server-side `fallbacks` list or its beta header.
+- With `PI_CACHE_RETENTION=long`, every named entry must publish the requested tier (`1h` on Claude Messages,
+  `30m` or otherwise `24h` on OpenAI Responses). Entries with no published tier receive no retention request.
+
+Decisions classifiers still use Pi's OpenAI handler, loaded on first classification. The next online start refreshes
+model lists saved by earlier versions to pick up the new `formats` marker.
 
 **Keeper can pin an OpenAI Responses summary.** Where a protocol-3 gateway lists `keeper_pin: ["messages",
 "responses"]` on its model list, the bridge says so: `getCapabilities()` gains `keeperPinFormats` and
@@ -55,12 +62,9 @@ alone as a `keeper_paid` outcome. Unlike an unpinned one, it is sent once, whate
 `412` refusal or a failure reaches Keeper as the gateway sent it. Ordinary `/v1/responses` turns send the same bytes
 as before.
 
-**`keeperPinFormats` alone says what the gateway pins.** `getCapabilities()` no longer has `keeperPinSupported`, and
-`keeperPinFormats` is `[]` without protocol 3, while rebinding and once disposed. A model list without `keeper_pin`,
-like any value other than an array of strings, now pins nothing, where it used to pin Claude Messages. No Provimux
-release up to 8.1.25-pmx.3 lists `keeper_pin`, so through those gateways nothing is pinned, Claude Messages included,
-until the gateway is updated. A pi-cache-keeper that reads `keeperPinSupported` pins nothing beside this version:
-update it with this one.
+**`keeperPinFormats` replaces `keeperPinSupported`.** The array is empty without protocol 3, during key rebinding
+and after disposal. If the model list omits `keeper_pin` or supplies anything other than an array of strings, Keeper
+cannot pin any format, including Claude Messages.
 
 **A left-over v2 readings copy stays.** `<agentDir>/tmp/providers-dev-readings-v2.json`, written by versions before
 105.1.7, is no longer removed at the first read. Nothing reads it; it can be deleted by hand.
