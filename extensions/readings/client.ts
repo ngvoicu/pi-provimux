@@ -13,7 +13,7 @@ import {
 	sameSnapshot,
 	writeDiskCacheAtomic,
 } from "./cache.ts";
-import { isProviderId } from "./guards.ts";
+import { instantKey, isProviderId } from "./guards.ts";
 import {
 	type HeldView,
 	httpTransport,
@@ -121,6 +121,30 @@ export function supersededOnDisk(path: string, snapshot: Snapshot | null): boole
 }
 
 /**
+ * A fill may have landed in this scope or another since the round chose its fetch set.
+ * Only copies of the same generation can contribute shards. A replacement must itself
+ * cover every still-listed provider of each older copy.
+ */
+function reconcile(next: ReadingsDiskCache, ...copies: (ReadingsDiskCache | null)[]): ReadingsDiskCache {
+	let merged = next;
+	for (const held of copies) {
+		if (!held) continue;
+		if (olderOrConflicting(next.snapshot, held.snapshot)) throw new StaleGenerationError();
+		if (!sameSnapshot(next.snapshot, held.snapshot)) {
+			const listed = new Set(next.meta.body.directory.providers);
+			for (const provider of Object.keys(held.providers)) {
+				if (listed.has(provider) && !Object.hasOwn(next.providers, provider)) throw new IncompleteGenerationError();
+			}
+			continue;
+		}
+		const heldIsLater = instantKey(held.checked_at) > instantKey(merged.checked_at);
+		const [latest, earlier] = heldIsLater ? [held, merged] : [merged, held];
+		merged = { ...latest, providers: { ...earlier.providers, ...latest.providers } };
+	}
+	return merged;
+}
+
+/**
  * The readings this process holds: initialized from disk, refreshed from providers.dev once they are a day old (or
  * when a listed provider is missing), committed one at a time, and written back to disk when the caller allows.
  */
@@ -175,9 +199,8 @@ export class ReadingsClient {
 		this.loaded = true;
 		const cache = readDiskCache(this.cachePath);
 		if (!cache) return;
-		this.cache = cache;
 		this.persistedSignature = cacheSignature(cache);
-		this.catalog = this.rebuild(cache, true);
+		this.hold(cache, true);
 	}
 
 	getCatalog(): ReadingsCatalog {
@@ -193,50 +216,43 @@ export class ReadingsClient {
 		return Number.isFinite(checkedAtMs) ? checkedAtMs : undefined;
 	}
 
-	/** Writes `cache` to disk unless it is what was written last. */
-	private persist(cache: ReadingsDiskCache): void {
+	/** Save the reconciled copy only if it differs from what is currently on disk. */
+	private persist(cache: ReadingsDiskCache, disk: ReadingsDiskCache | null): void {
 		const signature = cacheSignature(cache);
-		if (signature === this.persistedSignature || supersededOnDisk(this.cachePath, cache.snapshot)) return;
-		if (writeDiskCacheAtomic(this.cachePath, cache)) this.persistedSignature = signature;
+		if ((disk && cacheSignature(disk) === signature) || writeDiskCacheAtomic(this.cachePath, cache)) {
+			this.persistedSignature = signature;
+		}
 	}
 
-	/**
-	 * Folds a round's shards into the held cache, after any commit before it, leaving out a shard its source holds
-	 * none of. A round of an older generation than the held one, or of another at the same instant, is refused.
-	 */
+	private hold(cache: ReadingsDiskCache, latest: boolean): ReadingsCatalog {
+		if (this.cache && cacheSignature(this.cache) === cacheSignature(cache)) return this.catalog;
+		this.cache = cache;
+		this.catalog = this.rebuild(cache, latest);
+		return this.catalog;
+	}
+
+	/** Reconcile the fetched shards with both held copies inside the serialized commit. */
 	private commit(
 		round: MetaRound,
 		fetched: ReadonlyMap<string, ShardFetch | null>,
 		allowDisk: boolean,
 	): Promise<ReadingsCatalog> {
 		const task = this.writeChain.then(() => {
-			const previous = this.cache;
-			if (previous && olderOrConflicting(round.snapshot, previous.snapshot)) throw new StaleGenerationError();
-			const sameGeneration = previous !== null && sameSnapshot(previous.snapshot, round.snapshot);
-			// A fill may have landed after this round chose its fetch set. Check the coverage
-			// held at commit time, including listed providers missing from that set entirely.
-			if (previous && !sameGeneration) {
-				const listed = new Set(round.meta.directory.providers);
-				for (const provider of Object.keys(previous.providers)) {
-					if (listed.has(provider) && !fetched.get(provider)) throw new IncompleteGenerationError();
-				}
-			}
-			const providers: Record<string, ShardFetch> = sameGeneration ? { ...previous.providers } : {};
+			const providers: Record<string, ShardFetch> = {};
 			for (const [provider, shard] of fetched) {
 				if (shard) providers[provider] = shard;
 			}
-			const next: ReadingsDiskCache = {
+			const staged: ReadingsDiskCache = {
 				format: READINGS_CACHE_FORMAT,
 				checked_at: round.checkedAt,
 				snapshot: round.snapshot,
 				meta: { etag: round.etag, body: round.meta },
 				providers,
 			};
-			if (allowDisk) this.persist(next);
-			if (previous && cacheSignature(previous) === cacheSignature(next)) return this.catalog;
-			this.cache = next;
-			this.catalog = this.rebuild(next, true);
-			return this.catalog;
+			const disk = readDiskCache(this.cachePath);
+			const next = reconcile(staged, disk, this.cache);
+			if (allowDisk) this.persist(next, disk);
+			return this.hold(next, true);
 		});
 		this.writeChain = task.then(ignore, ignore);
 		return task;
@@ -247,7 +263,15 @@ export class ReadingsClient {
 		const flush = this.writeChain.then(() => {
 			const current = this.cache;
 			if (!current || !allowDisk()) return;
-			this.persist(current);
+			const disk = readDiskCache(this.cachePath);
+			try {
+				const next = reconcile(current, disk);
+				this.persist(next, disk);
+				this.hold(next, this.catalog.latest);
+			} catch (error) {
+				// A deferred write can become stale or incomplete while waiting for permission.
+				if (!(error instanceof StaleGenerationError || error instanceof IncompleteGenerationError)) throw error;
+			}
 		});
 		this.writeChain = flush.then(ignore, ignore);
 		return flush;

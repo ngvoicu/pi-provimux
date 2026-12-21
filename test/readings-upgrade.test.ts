@@ -515,22 +515,126 @@ describe("a generation change must preserve coherent offline coverage", () => {
 	});
 });
 
+function setupScopes() {
+	const t = setup();
+	vi.spyOn(Date, "now").mockImplementation(() => t.host.now);
+	const scope = (instanceScope: string) => {
+		const state = processStart(t.agentDir, () => {}, { instanceScope });
+		state.readingsMirror = mirrorOf(t.host.url, t.host.key);
+		return state.readingsClient;
+	};
+	return { ...t, scope };
+}
+
+describe("startup scopes sharing a readings cache", () => {
+	it.each([
+		"404",
+		"not requested",
+	])("keeps a concurrent old fill when the upgrade lacks Anthropic (%s)", async (kind) => {
+		const t = setupScopes();
+		t.seed(old, MINUTE, ["openai"]);
+		const a = t.scope("a");
+		expect(a.loadOffline().hasProvider("anthropic")).toBe(false);
+		t.host.data = old;
+		await t.scope("b").ensureProviders(["anthropic"]);
+		expect(t.paths()).toEqual(["/readings/anthropic"]);
+		const filled = readFileSync(t.path);
+		t.host.data = structuredClone(capable);
+		t.host.data.providers.delete("anthropic");
+		if (kind === "not requested") t.host.routes = [ROUTES[1]!];
+		await t.map(a);
+		expect(t.paths()).toEqual([CONDITIONAL, ...(kind === "404" ? ["/readings/anthropic"] : []), "/readings/openai"]);
+		expect(a.getCatalog().snapshot?.dataset_version).toBe(old.meta.dataset_version);
+		expect(a.getCatalog().latest).toBe(false);
+		expect(readFileSync(t.path)).toEqual(filled);
+		expect(t.scope("offline").loadOffline().lookup(CLAUDE.expected)).toBeDefined();
+		t.host.data = capable;
+		t.host.routes = ROUTES;
+		t.host.now += 15 * MINUTE - 1;
+		await t.map(t.scope("restart"));
+		expect(t.paths()).toEqual([]);
+		t.host.now++;
+		expect(await t.map(t.scope("retry"))).toEqual(NATIVE);
+		expect(t.paths()).toEqual([CONDITIONAL, "/readings/anthropic", "/readings/openai"]);
+	});
+
+	it("a narrower upgrade finishing last keeps the other scope's shards and later check time", async () => {
+		const t = setupScopes();
+		t.seed(old, MINUTE, ["openai"]);
+		const a = t.scope("a");
+		const openai = t.pauseNext("/readings/openai");
+		const narrow = a.ensureProviders(["openai"], { revalidate: () => true });
+		await openai.started;
+		t.host.now += MINUTE;
+		expect(await t.map(t.scope("b"))).toEqual(NATIVE);
+		openai.release();
+		await narrow;
+		expect(t.paths()).toEqual([
+			CONDITIONAL,
+			"/readings/openai",
+			CONDITIONAL,
+			"/readings/anthropic",
+			"/readings/openai",
+		]);
+		for (const client of [a, t.scope("restart")]) {
+			expect(client.loadOffline().hasProvider("anthropic")).toBe(true);
+			expect(client.getCheckedAtMs()).toBe(t.host.now);
+			expect(await t.map(client)).toEqual(NATIVE);
+		}
+		expect(t.paths()).toEqual([]);
+	});
+
+	it("a deferred flush merges both scopes' shards and keeps the later check time", async () => {
+		const t = setupScopes();
+		const a = t.scope("a");
+		await a.ensureProviders(["openai", "google"], { shouldCommit: () => false });
+		expect(existsSync(t.path)).toBe(false);
+		t.host.now += MINUTE;
+		expect(await t.map(t.scope("b"))).toEqual(NATIVE);
+		expect(t.paths()).toEqual([
+			"/meta",
+			"/readings/google",
+			"/readings/openai",
+			"/meta",
+			"/readings/anthropic",
+			"/readings/openai",
+		]);
+		await a.ensureProviders(["openai"]);
+		for (const client of [a, t.scope("restart")]) {
+			for (const provider of ["anthropic", "google", "openai"]) {
+				expect(client.loadOffline().hasProvider(provider)).toBe(true);
+			}
+			expect(client.getCheckedAtMs()).toBe(t.host.now);
+			expect(await t.map(client)).toEqual(NATIVE);
+		}
+		expect(t.paths()).toEqual([]);
+	});
+
+	it("a deferred upgrade cannot erase an older shard filled before the flush", async () => {
+		const t = setupScopes();
+		t.seed(old, MINUTE, ["openai"]);
+		const a = t.scope("a");
+		await a.ensureProviders(["openai"], { revalidate: () => true, shouldCommit: () => false });
+		expect(a.getCatalog().snapshot?.dataset_version).toBe(capable.meta.dataset_version);
+		t.host.data = old;
+		await t.scope("b").ensureProviders(["anthropic"]);
+		const filled = readFileSync(t.path);
+		await a.ensureProviders(["openai"]);
+		expect(readFileSync(t.path)).toEqual(filled);
+		expect(t.scope("restart").loadOffline().hasProvider("anthropic")).toBe(true);
+	});
+});
+
 describe("overlapping gateway rounds", () => {
 	it("a delayed 304 cannot undo another startup scope's upgrade or start a stale cooldown", async () => {
-		const t = setup();
-		vi.spyOn(Date, "now").mockImplementation(() => t.host.now);
-		const scope = (instanceScope: string) => {
-			const state = processStart(t.agentDir, () => {}, { instanceScope });
-			state.readingsMirror = mirrorOf(t.host.url, t.host.key);
-			return state.readingsClient;
-		};
+		const t = setupScopes();
 		t.seed();
 		t.host.data = old;
 		const meta = t.pauseNext("/meta");
-		const delayed = t.map(scope("a"));
+		const delayed = t.map(t.scope("a"));
 		await meta.started;
 		t.host.data = capable;
-		expect(await t.map(scope("b"))).toEqual(NATIVE);
+		expect(await t.map(t.scope("b"))).toEqual(NATIVE);
 		expect(t.paths()).toEqual([CONDITIONAL, ...UPGRADE]);
 		const saved = readFileSync(t.path);
 		meta.release();
@@ -538,11 +642,24 @@ describe("overlapping gateway rounds", () => {
 		expect(readFileSync(t.path)).toEqual(saved);
 		expect(existsSync(t.retry)).toBe(false);
 		t.host.now += 1_000;
-		expect(await t.map(scope("restart"))).toEqual(NATIVE);
+		expect(await t.map(t.scope("restart"))).toEqual(NATIVE);
 		expect(t.paths()).toEqual([]);
 	});
 
-	it("an equal-time conflict on disk blocks both a delayed write and a later flush", async () => {
+	it("a deferred flush skips a newer generation saved while disk writes were disabled", async () => {
+		const t = setupScopes();
+		t.host.data = old;
+		const a = t.scope("a");
+		await a.ensureProviders(["openai"], { shouldCommit: () => false });
+		t.host.data = capable;
+		expect(await t.map(t.scope("b"))).toEqual(NATIVE);
+		const saved = readFileSync(t.path);
+		await a.ensureProviders(["openai"]);
+		expect(readFileSync(t.path)).toEqual(saved);
+		expect(existsSync(t.retry)).toBe(false);
+	});
+
+	it("an equal-time conflict on disk refuses a delayed commit", async () => {
 		const t = setup();
 		t.seed();
 		t.host.data = old;
@@ -554,7 +671,7 @@ describe("overlapping gateway rounds", () => {
 		const saved = readFileSync(t.path);
 		meta.release();
 		await delayed;
-		await client.ensureProviders(["openai"]);
+		expect(client.getCheckedAtMs()).toBe(t.host.now - MINUTE);
 		expect(t.paths()).toEqual([CONDITIONAL]);
 		expect(readFileSync(t.path)).toEqual(saved);
 		expect(existsSync(t.retry)).toBe(false);
