@@ -65,7 +65,7 @@ export interface ProcessStart {
 	renameNoticePending?: boolean;
 	starting?: Promise<StartRecord>;
 	requestKeyReady?: Promise<void>;
-	/** Flips true once the first `session_start` `--api-key` check settles (prevents pre-rebind `answered[]` leaks). */
+	/** False until session start and during a registry lookup, even after a registry-less session started. */
 	requestKeySettled: boolean;
 	pending?: { promise: Promise<boolean>; abort: () => void };
 	notice?: string;

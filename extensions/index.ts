@@ -152,6 +152,7 @@ export function createProvimuxExtension(options?: ProvimuxExtensionOptions): Ext
 		codexKeeperFetchSupported = keeperFetchSupported;
 
 		let listsCredentials = false;
+		let disposed = false;
 		let activeContext: ExtensionContext | undefined;
 		let staleIds: string[] = [];
 		let notifiedStale: string | undefined;
@@ -264,6 +265,7 @@ export function createProvimuxExtension(options?: ProvimuxExtensionOptions): Ext
 				startState.renameNoticePending = false;
 			}
 			await settleSessionStartKey(startState, ctx, offline);
+			if (disposed) return;
 			unbindReadings?.();
 			unbindReadings = start.bindReadingsNotices(startState, (message) => notifyReadings(ctx, message));
 			activeContext = ctx;
@@ -273,6 +275,7 @@ export function createProvimuxExtension(options?: ProvimuxExtensionOptions): Ext
 			sayLate(ctx);
 		});
 		pi.on("session_shutdown", (event) => {
+			disposed = true;
 			unbindReadings?.();
 			unbindReadings = undefined;
 			activeContext = undefined;

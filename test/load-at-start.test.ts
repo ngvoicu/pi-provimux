@@ -72,6 +72,18 @@ function deferred<T>() {
 	return { promise, resolve };
 }
 
+function holdKeyLookup(ctx: ExtensionContext) {
+	const entered = deferred<void>();
+	const held = deferred<void>();
+	const lookup = ctx.modelRegistry.getApiKeyAndHeaders;
+	vi.spyOn(ctx.modelRegistry, "getApiKeyAndHeaders").mockImplementation(async (...args) => {
+		entered.resolve();
+		await held.promise;
+		return lookup(...args);
+	});
+	return { entered: entered.promise, release: () => held.resolve() };
+}
+
 function model(id: string, extra: Partial<PiProviderModel> = {}): PiProviderModel {
 	return {
 		id,
@@ -1004,7 +1016,10 @@ describe("one Pi process: the extension called again (a new session, /reload) re
 			}
 		}, 20_000);
 
-		it("keeps a late pin hidden while one session resolves a new key and another starts without a registry", async () => {
+		it.each([
+			"registry first",
+			"fallback first",
+		])("keeps a late pin hidden throughout the key lookup (%s)", async (order) => {
 			const late = listOf({ kept: "kept" }, { kept: ["responses"] });
 			const window = await lateWindow(
 				{ ids: ["kept"], list: () => Response.json({ ...late, keeper_pin: ["responses"] }) },
@@ -1014,24 +1029,26 @@ describe("one Pi process: the extension called again (a new session, /reload) re
 				},
 			);
 			const other = piMock();
-			const lookup = deferred<void>();
-			const entered = deferred<void>();
+			const ctx = runtimeKey("runtime");
+			const lookup = holdKeyLookup(ctx);
 			try {
 				await providerExtension(other.pi);
 				const bridges = [window.bridge(), other.ask()];
 				const pins = bridges.map(watchPins);
-				const ctx = runtimeKey("runtime");
-				vi.spyOn(ctx.modelRegistry, "getApiKeyAndHeaders").mockImplementation(async () => {
-					entered.resolve();
-					await lookup.promise;
-					return { ok: true, apiKey: "runtime" };
-				});
-				const first = window.start.emit("session_start", { reason: "startup" }, ctx);
-				await entered.promise;
+				const fallback = () => other.emit("session_start", { reason: "startup" }, { ui: { notify: vi.fn() } });
+				if (order === "fallback first") {
+					await fallback();
+					for (const bridge of bridges) expect(bridge.getCapabilities().rebindPending).toBe(false);
+				}
+
+				const updates = window.updates();
+				const checking = window.start.emit("session_start", { reason: "startup" }, ctx);
+				await lookup.entered;
+				const pendingUpdates = window.updates() - updates;
 				window.release();
 				expect(await processStart(agentDir, () => {}).pending!.promise).toBe(true);
-				const second = other.emit("session_start", { reason: "startup" }, { ui: { notify: vi.fn() } });
-				// Allow the second session's handlers to run up to the unresolved key check.
+				const waiting = order === "registry first" ? fallback() : undefined;
+				// Let the registry-less session reach the unresolved key check.
 				await new Promise<void>((resolve) => setImmediate(resolve));
 				expect(pins).toEqual([[], []]);
 				for (const bridge of bridges) {
@@ -1039,15 +1056,16 @@ describe("one Pi process: the extension called again (a new session, /reload) re
 					expect(bridge.getCapabilities().getAuthHeaders()).toBeNull();
 					expect(bridge.getModelRoute("kept")).toBeUndefined();
 				}
-				lookup.resolve();
-				await Promise.all([first, second]);
+				if (order === "fallback first") expect(pendingUpdates).toBeGreaterThan(0);
+				lookup.release();
+				await Promise.all([checking, waiting]);
 				for (const bridge of bridges) {
 					expect(accountsOf(bridge, "kept")).toEqual([{ account: marker("runtime"), keeperPin: [] }]);
 					expect(bridge.getCapabilities().getAuthHeaders()).toEqual({ Authorization: "Bearer runtime" });
 				}
 				expect(pins).toEqual([[], []]);
 			} finally {
-				lookup.resolve();
+				lookup.release();
 				window.release();
 				await other.emit("session_shutdown", { reason: "quit" });
 				await window.start.emit("session_shutdown", { reason: "quit" });
@@ -1875,6 +1893,36 @@ describe("one Pi process: the extension called again (a new session, /reload) re
 				expect(stateOf().readingsNotices.bindings.size).toBe(1);
 				await b.emit("session_shutdown", { reason: "quit" });
 				expect(stateOf().readingsNotices.bindings.size).toBe(0);
+			});
+
+			it("a session shut down during key lookup stays unbound when the lookup finishes", async () => {
+				holdNewer();
+				vi.useFakeTimers({ toFake: ["Date"] });
+				try {
+					const [owner, waiter] = [piMock(), piMock()];
+					await providerExtension(owner.pi);
+					await providerExtension(waiter.pi);
+					const ctx = runtimeKeyContext("sk");
+					const lookup = holdKeyLookup(ctx);
+					const notify = vi.fn();
+					const checking = owner.emit("session_start", { reason: "startup" }, ctx);
+					await lookup.entered;
+					const waiting = waiter.emit("session_start", { reason: "startup" }, { hasUI: true, ui: { notify } });
+					await new Promise<void>((resolve) => setImmediate(resolve));
+					await waiter.emit("session_shutdown", { reason: "quit" });
+					lookup.release();
+					await Promise.all([checking, waiting]);
+					await owner.emit("session_shutdown", { reason: "quit" });
+
+					// After both sessions quit, a new readings notice waits for a live session.
+					vi.setSystemTime(Date.now() + 16 * 60_000);
+					await plainRound();
+					expect.soft(stateOf().readingsNotices.bindings.size).toBe(0);
+					expect.soft(notify).not.toHaveBeenCalled();
+					expect(stateOf().readingsNotices.stale).toBe(STALE_NOTICE);
+				} finally {
+					vi.useRealTimers();
+				}
 			});
 
 			it("a reload: a notice while no session is bound waits for the next one, which shows it once", async () => {

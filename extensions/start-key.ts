@@ -95,6 +95,9 @@ export async function settleSessionStartKey(
 		}
 		return;
 	}
+	// A session without a registry may have released the startup key before this lookup.
+	const wasSettled = state.requestKeySettled;
+	state.requestKeySettled = false;
 	state.requestKeyReady = runtimeApiKey(ctx).then(async (key) => {
 		if (key && key !== (record.initialApiKey ?? connection.apiKey)) {
 			await rebind(state, record, connection, key, offline);
@@ -104,5 +107,6 @@ export async function settleSessionStartKey(
 		state.requestKeySettled = true;
 		notifyStartListeners(state);
 	});
+	if (wasSettled) notifyStartListeners(state);
 	return state.requestKeyReady;
 }
