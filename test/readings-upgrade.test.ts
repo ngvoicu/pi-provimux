@@ -134,10 +134,12 @@ function setup() {
 		readingsClient: ReadingsClient = client(),
 		claudeMode: ClaudeMessagesMode = "on",
 		force = false,
+		shouldCommit?: () => boolean,
 	) => {
 		const loaded = await loadMappedModels(host.url, host.key, false, agentDir, undefined, claudeMode, {
 			readingsClient,
 			forceReadings: force,
+			shouldCommit,
 		});
 		return loaded.models.map((model) => model.api);
 	};
@@ -527,6 +529,27 @@ function setupScopes() {
 }
 
 describe("startup scopes sharing a readings cache", () => {
+	it("a fill completes an in-memory upgrade before checking coverage against older disk data", async () => {
+		const t = setupScopes();
+		t.seed(old, MINUTE, ["openai"]);
+		const before = readFileSync(t.path);
+		const client = t.scope("a");
+		t.host.routes = [ROUTES[1]!];
+		expect(await t.map(client, "on", false, () => false)).toEqual([OPENAI_RESPONSES_API]);
+		expect(t.paths()).toEqual([CONDITIONAL, "/readings/openai"]);
+		expect(client.getCatalog().snapshot?.dataset_version).toBe(capable.meta.dataset_version);
+		expect(readFileSync(t.path)).toEqual(before);
+
+		t.host.routes = ROUTES;
+		expect(await t.map(client)).toEqual(NATIVE);
+		expect(t.paths()).toEqual(["/readings/anthropic"]);
+		const offline = t.scope("restart").loadOffline();
+		expect(offline.snapshot?.dataset_version).toBe(capable.meta.dataset_version);
+		expect(offline.lookup(CLAUDE.expected)).toBeDefined();
+		expect(offline.lookup(GPT.expected)).toBeDefined();
+		expect(existsSync(t.retry)).toBe(false);
+	});
+
 	it.each([
 		"404",
 		"not requested",

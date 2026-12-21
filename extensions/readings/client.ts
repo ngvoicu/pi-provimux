@@ -122,24 +122,27 @@ export function supersededOnDisk(path: string, snapshot: Snapshot | null): boole
 
 /**
  * A fill may have landed in this scope or another since the round chose its fetch set.
- * Only copies of the same generation can contribute shards. A replacement must itself
- * cover every still-listed provider of each older copy.
+ * Merge all shards of the target generation before checking whether the result
+ * covers every still-listed provider of the older copies.
  */
 function reconcile(next: ReadingsDiskCache, ...copies: (ReadingsDiskCache | null)[]): ReadingsDiskCache {
 	let merged = next;
+	const previouslyHeld = new Set<string>();
 	for (const held of copies) {
 		if (!held) continue;
 		if (olderOrConflicting(next.snapshot, held.snapshot)) throw new StaleGenerationError();
 		if (!sameSnapshot(next.snapshot, held.snapshot)) {
-			const listed = new Set(next.meta.body.directory.providers);
-			for (const provider of Object.keys(held.providers)) {
-				if (listed.has(provider) && !Object.hasOwn(next.providers, provider)) throw new IncompleteGenerationError();
-			}
+			for (const provider of Object.keys(held.providers)) previouslyHeld.add(provider);
 			continue;
 		}
 		const heldIsLater = instantKey(held.checked_at) > instantKey(merged.checked_at);
 		const [latest, earlier] = heldIsLater ? [held, merged] : [merged, held];
 		merged = { ...latest, providers: { ...earlier.providers, ...latest.providers } };
+	}
+	for (const provider of previouslyHeld) {
+		if (!Object.hasOwn(merged.providers, provider) && merged.meta.body.directory.providers.includes(provider)) {
+			throw new IncompleteGenerationError();
+		}
 	}
 	return merged;
 }
