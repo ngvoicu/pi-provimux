@@ -4,8 +4,15 @@
  * Protocol 3, or while a failing one is left alone, a round asks nobody and the client keeps the readings it holds.
  */
 import { resolveEndpoints } from "../config.ts";
-import { READINGS_MAX_BYTES } from "./cache.ts";
-import { ReadingsClient, type ReadingsClientOptions, RefreshFailure, type RoundRouter } from "./client.ts";
+import { GatewayRetries, needsRequestFacts, predatesRequestFacts, type RequestDemand } from "../readings-upgrade.ts";
+import { READINGS_MAX_BYTES, readingsCachePath } from "./cache.ts";
+import {
+	IncompleteGenerationError,
+	ReadingsClient,
+	type ReadingsClientOptions,
+	RefreshFailure,
+	type RoundRouter,
+} from "./client.ts";
 import { isObj } from "./guards.ts";
 import {
 	answerOf,
@@ -17,6 +24,7 @@ import {
 	readingsHeaders,
 	StaleGenerationError,
 } from "./source.ts";
+import type { ReadingsDiskCache, Snapshot } from "./types.ts";
 
 /** A gateway's readings: its root with a trailing slash (`https://host/gw/`), that root's origin, and its key. */
 export interface ReadingsMirror {
@@ -163,7 +171,7 @@ function mirrorTransport(fetchImpl: typeof fetch, target: ReadingsMirror, absent
  * any other failure.
  */
 function suppressionOf(cause: unknown): number {
-	if (cause instanceof StaleGenerationError) return LONG_SUPPRESSION_MS;
+	if (cause instanceof StaleGenerationError || cause instanceof IncompleteGenerationError) return LONG_SUPPRESSION_MS;
 	if (!(cause instanceof MirrorRefusal)) return SHORT_SUPPRESSION_MS;
 	const noMirror = cause.meta && cause.status === 404;
 	const disabled = cause.status === 503 && cause.code === "readings_disabled";
@@ -175,6 +183,8 @@ function suppressionOf(cause: unknown): number {
  * left alone after a failure. A forced round is never held back.
  */
 function createGatewayReadingsRouter(
+	retries: GatewayRetries,
+	currentSnapshot: () => Snapshot | null,
 	options: Required<Pick<GatewayReadingsOptions, "mirror" | "fetch" | "now" | "onEvent">>,
 ): RoundRouter {
 	let record: MirrorRecord | null = null;
@@ -189,14 +199,15 @@ function createGatewayReadingsRouter(
 	};
 
 	/** Leaves a failed gateway alone; an older or conflicting copy is said once while it is left alone for it. */
-	const suppress = (mirror: MirrorRecord, failure: unknown): void => {
-		const cause = failure instanceof RefreshFailure ? failure.cause : failure;
+	const suppress = (mirror: MirrorRecord, cause: unknown): number => {
+		const delay = suppressionOf(cause);
 		const stale = cause instanceof StaleGenerationError;
 		const now = options.now();
 		const warned = mirror.staleWarned && now < mirror.suppressedUntil;
-		mirror.suppressedUntil = now + suppressionOf(cause);
+		mirror.suppressedUntil = Math.max(mirror.suppressedUntil, now + delay);
 		mirror.staleWarned = stale;
 		if (stale && !warned) options.onEvent({ kind: "stale_suppressed", baseUrl: mirror.target.baseUrl });
+		return delay;
 	};
 
 	return async (run, ask) => {
@@ -204,16 +215,37 @@ function createGatewayReadingsRouter(
 		if (!target) return null;
 		const mirror = stateFor(target);
 		if (ask.force) clearAbsent(mirror.absent);
-		else if (options.now() < mirror.suppressedUntil) return null;
+		else if (options.now() < mirror.suppressedUntil || retries.cooling(target, ask.heldSnapshot, true)) return null;
+
+		// A gateway switch, a superseding round or a cancelled caller cannot set the next retry.
+		const startingSnapshot = currentSnapshot();
+		const current = (snapshot: Snapshot | null) => {
+			const live = options.mirror();
+			return (
+				record === mirror &&
+				live?.baseUrl === target.baseUrl &&
+				live.apiKey === target.apiKey &&
+				snapshot === currentSnapshot() &&
+				ask.allowDisk()
+			);
+		};
 		try {
 			const outcome = await run(mirror.source);
-			if (outcome.supplied) {
+			const snapshot = outcome.catalog.snapshot;
+			if (outcome.supplied && current(snapshot)) {
+				if (ask.metaRound && snapshot) {
+					const delay = predatesRequestFacts(snapshot) ? LONG_SUPPRESSION_MS : 0;
+					retries.record(target, ask.heldSnapshot, snapshot, delay, false);
+				}
 				mirror.suppressedUntil = 0;
 				mirror.staleWarned = false;
 			}
 			return outcome;
 		} catch (failure) {
-			if (!ask.signal?.aborted) suppress(mirror, failure);
+			if (current(startingSnapshot)) {
+				const delay = suppress(mirror, failure instanceof RefreshFailure ? failure.cause : failure);
+				if (ask.metaRound) retries.record(target, ask.heldSnapshot, ask.heldSnapshot, delay, true);
+			}
 			throw failure;
 		}
 	};
@@ -224,14 +256,29 @@ const lateFetch: typeof fetch = (input, init) => globalThis.fetch(input, init);
 const noDirectFetch: typeof fetch = () =>
 	Promise.reject(new Error("pi-provimux reads readings through the Provimux gateway alone"));
 
+// Only gateway clients participate in the upgrade check. Their router and mapper share one retry policy.
+const gatewayRetries = new WeakMap<ReadingsClient, GatewayRetries>();
+
+export function requestFactsCheck(client: ReadingsClient, target: ReadingsMirror | null, demand: RequestDemand) {
+	const retries = gatewayRetries.get(client);
+	if (!target || !retries || !demand.size) return;
+	return (held: ReadingsDiskCache) => needsRequestFacts(held, demand) && !retries.cooling(target, held.snapshot);
+}
+
 /** A readings client that reads through the Provimux gateway `mirror()` names, and never asks providers.dev. */
 export function createGatewayReadingsClient(options: GatewayReadingsOptions): ReadingsClient {
 	const { mirror, fetch: fetchImpl = lateFetch, onEvent = () => {}, ...client } = options;
 	const now = client.now ?? Date.now;
-	return new ReadingsClient({
+	const cachePath = client.cachePath ?? readingsCachePath(client.agentDir);
+	const retries = new GatewayRetries(cachePath, now);
+	const currentSnapshot = (): Snapshot | null => readings.getCatalog().snapshot;
+	const readings: ReadingsClient = new ReadingsClient({
 		...client,
+		cachePath,
 		now,
 		fetch: noDirectFetch,
-		route: createGatewayReadingsRouter({ mirror, fetch: fetchImpl, now, onEvent }),
+		route: createGatewayReadingsRouter(retries, currentSnapshot, { mirror, fetch: fetchImpl, now, onEvent }),
 	});
+	gatewayRetries.set(readings, retries);
+	return readings;
 }

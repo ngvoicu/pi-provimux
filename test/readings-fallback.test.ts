@@ -166,7 +166,7 @@ describe("static guard: no pi-provimux code can ask providers.dev", () => {
 	it("every readings client that may go online is the gateway's; the other reads the disk alone", () => {
 		expect(lines(/new ReadingsClient\(/)).toEqual([
 			"models-cache.ts: const held = catalog ?? new ReadingsClient({ agentDir, offline: () => true }).getCatalog();",
-			"readings/fallback.ts: return new ReadingsClient({",
+			"readings/fallback.ts: const readings: ReadingsClient = new ReadingsClient({",
 		]);
 	});
 });
@@ -202,7 +202,10 @@ describe("every round asks the gateway alone", () => {
 		});
 		expect(t.paths()).toEqual(["/meta", "/readings/openai"]);
 		expect(basename(t.client.cachePath)).toBe("provimux-readings.json");
-		expect(readdirSync(join(t.agentDir, "tmp"))).toEqual(["provimux-readings.json"]);
+		expect(readdirSync(join(t.agentDir, "tmp")).sort()).toEqual([
+			"provimux-readings.json",
+			"provimux-readings.json.retry",
+		]);
 		expect(t.events).toEqual([]);
 		expect(t.warnings).toEqual([]);
 	});
@@ -556,7 +559,10 @@ describe("loadMappedModels with no readings client passed: its own reads the gat
 			"/v1/provimux/readings/v3/meta",
 			"/v1/provimux/readings/v3/readings/acme",
 		]);
-		expect(readdirSync(join(agentDir, "tmp"))).toEqual(["provimux-readings.json"]);
+		expect(readdirSync(join(agentDir, "tmp")).sort()).toEqual([
+			"provimux-readings.json",
+			"provimux-readings.json.retry",
+		]);
 	});
 
 	it.each<[string, () => Response]>([

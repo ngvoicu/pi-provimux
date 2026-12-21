@@ -487,7 +487,10 @@ describe("the gateway's readings, kept a day, asked again with If-None-Match", (
 		const agentDir = mkdtempSync(join(tmpdir(), "pi-provimux-data-"));
 		const first = await load({ agentDir });
 		expect(first.asked.sort()).toEqual(["/meta", "/readings/acme", "/readings/acme-plan"].sort());
-		expect(readdirSync(join(agentDir, "tmp"))).toEqual(["provimux-readings.json"]);
+		expect(readdirSync(join(agentDir, "tmp")).sort()).toEqual([
+			"provimux-readings.json",
+			"provimux-readings.json.retry",
+		]);
 		expect(statSync(join(agentDir, "tmp", "provimux-readings.json")).mode & 0o777).toBe(0o600);
 		const held = JSON.parse(readFileSync(join(agentDir, "tmp", "provimux-readings.json"), "utf8"));
 		expect(held.snapshot.dataset_version).toBe(exampleDataset().meta.dataset_version);

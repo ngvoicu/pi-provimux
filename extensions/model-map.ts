@@ -30,7 +30,7 @@ import {
 	requestLifetime,
 } from "./model-prices.ts";
 import { buildThinkingLevelMap, type PiSwitches, piSwitchesFor } from "./pi-switches.ts";
-import { createGatewayReadingsClient, mirrorOf } from "./readings/fallback.ts";
+import { createGatewayReadingsClient, mirrorOf, requestFactsCheck } from "./readings/fallback.ts";
 import {
 	combineRoute,
 	createReadingsCatalog,
@@ -228,6 +228,27 @@ export function toPiModel(
 	};
 }
 
+/** Only named entries on a primary route that can actually use a native adapter need request facts. */
+function requestDemand(models: readonly fmt.CodexClientModel[], sources: GatewaySources, claudeWanted: boolean) {
+	const demand = new Map<string, "messages" | "responses">();
+	for (const model of models) {
+		if (model.supports_decisions === true || String(model.visibility ?? "").toLowerCase() === "hide") continue;
+		const primary = forecastAccounts(sources.accounts.get(codexModelId(model)));
+		const format = fmt.nativeFormatOf(primary);
+		if (!format || (format === cfg.ANTHROPIC_MESSAGES_API && !claudeWanted)) continue;
+		for (const provider of providersOfRefs(namedEntriesOf(primary))) {
+			if (
+				format === cfg.ANTHROPIC_MESSAGES_API &&
+				(provider === "anthropic" || provider === "claude-subscription")
+			) {
+				demand.set(provider, "messages");
+			}
+			if (format === cfg.OPENAI_RESPONSES_API && provider === "openai") demand.set(provider, "responses");
+		}
+	}
+	return demand;
+}
+
 /** Fetch gateway models + protocol-3 accounts and map them using the gateway's providers.dev readings. */
 export async function loadMappedModels(
 	baseUrlInput: string,
@@ -242,6 +263,7 @@ export async function loadMappedModels(
 		readingsClient?: ReadingsClient;
 		/** Asks the gateway's readings again however fresh the held ones. */
 		forceReadings?: boolean;
+		shouldCommit?: () => boolean;
 		timeoutMs?: number;
 	} = {},
 ): Promise<MappedModels> {
@@ -266,7 +288,12 @@ export async function loadMappedModels(
 		// Every production caller passes the process's client (start.ts); one of its own reads this gateway alone too.
 		const mirror = sources.protocol.supported ? mirrorOf(baseUrlInput, apiKey) : null;
 		const client = list.readingsClient ?? createGatewayReadingsClient({ agentDir, mirror: () => mirror });
-		await client.ensureProviders(providersOfRefs(refs), { force: list.forceReadings, signal });
+		await client.ensureProviders(providersOfRefs(refs), {
+			force: list.forceReadings,
+			signal,
+			shouldCommit: list.shouldCommit,
+			revalidate: requestFactsCheck(client, mirror, requestDemand(remoteModels, sources, claudeWanted)),
+		});
 		catalog = client.getCatalog();
 		latest = catalog.latest;
 	}

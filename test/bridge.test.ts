@@ -672,9 +672,11 @@ describe("provimux:bridge:v5 shard coalescing in both load orders", () => {
 		expect(onCatalogUpdated).toHaveBeenCalledTimes(1);
 		const initialCheckedAt = JSON.parse(readFileSync(readingsClient.cachePath, "utf8")).checked_at;
 
-		// Fresh cache without `force` -> 0 HTTP requests and no redundant onCatalogUpdated call.
+		// Even an untyped caller cannot ask to inspect or revalidate a fresh local cache over the bridge.
 		calls.length = 0;
-		await host.bridge.ensureReadingsProviders(["openai"]);
+		const options = { force: false, revalidate: vi.fn(() => true) };
+		await host.bridge.ensureReadingsProviders(["openai"], options);
+		expect(options.revalidate).not.toHaveBeenCalled();
 		expect(calls).toEqual([]);
 		expect(onCatalogUpdated).toHaveBeenCalledTimes(1);
 

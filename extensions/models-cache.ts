@@ -236,6 +236,7 @@ export async function resolveMappedModels(
 			catalog: options.catalog,
 			readingsClient: options.readingsClient,
 			forceReadings: options.forceReadings,
+			shouldCommit: options.shouldCommit,
 		},
 	);
 	const { merged } = mergeModelsWithExistingCache(

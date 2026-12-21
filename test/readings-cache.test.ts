@@ -951,7 +951,7 @@ describe("one source a round: the RoundRouter seam", () => {
 		expect(supplied).toEqual([false, true]);
 	});
 
-	it("an absent shard is asked, then left out on commit; a new generation drops a held shard the source lacks", async () => {
+	it("an unheld shard may be absent, but a listed shard already held must survive a generation change", async () => {
 		const cold = transportOf(gen1, { absent: ["anthropic"] });
 		const coldSource = new ReadingsSource(cold.transport);
 		const coldClient = new ReadingsClient({ agentDir: makeTempDir(), now: () => T, route: (run) => run(coldSource) });
@@ -967,9 +967,10 @@ describe("one source a round: the RoundRouter seam", () => {
 		const client = new ReadingsClient({ agentDir, now: () => T, route: (run) => run(rolloverSource) });
 		const next = await client.ensureProviders(["openai"]);
 		expect(rollover.asked).toEqual(['/meta "held-meta"', "/readings/anthropic", "/readings/openai"]);
-		expect(next.snapshot?.dataset_version).toBe("gen-2");
-		expect(next.hasProvider("anthropic")).toBe(false);
-		expect(Object.keys(onDisk(agentDir)!.providers)).toEqual(["openai"]);
+		expect(next.snapshot?.dataset_version).toBe("gen-1");
+		expect(next.latest).toBe(false);
+		expect(next.hasProvider("anthropic")).toBe(true);
+		expect(Object.keys(onDisk(agentDir)!.providers).sort()).toEqual(["anthropic", "openai"]);
 	});
 
 	it("a fill within the day, through pi-provimux's gateway client, asks the gateway alone", async () => {
