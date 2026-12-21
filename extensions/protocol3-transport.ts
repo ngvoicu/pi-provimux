@@ -21,7 +21,6 @@ type FetchInput = string | URL | Request;
 type AdapterResponse = { status: number; headers: Record<string, string> };
 
 export const PROVIMUX_ANSWERED_ATTEMPT_FIELD = "provimux_answered_attempt" as const;
-export const PROVIMUX_REQUEST_ID_FIELD = "provimux_request_id" as const;
 export const PROVIMUX_KEEPER_PIN_HEADER = "x-provimux-keeper-pin" as const;
 
 /**

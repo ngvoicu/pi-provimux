@@ -116,11 +116,6 @@ const NAMED: Partial<Record<WriteReport, string>> = { hour: "1h", five: "5m" };
 const FAILED = new Set(["error", "aborted"]);
 const counted = (value: unknown): number => (typeof value === "number" && Number.isFinite(value) ? value : 0);
 
-/** The tier Pi's request is sent with: PI_CACHE_RETENTION, as pi-ai reads it. */
-export function piTier(env: NodeJS.ProcessEnv = process.env): Tier {
-	return env.PI_CACHE_RETENTION === "long" ? "long" : "short";
-}
-
 /** The tier a request was sent with: its `cacheRetention`, else `PI_CACHE_RETENTION`; undefined for `"none"`. */
 export function requestTier(options: Record<string, unknown> | undefined): Tier | undefined {
 	const stated = options?.cacheRetention;
@@ -128,11 +123,6 @@ export function requestTier(options: Record<string, unknown> | undefined): Tier 
 	if (stated === "long" || stated === "short") return stated;
 	const env = isObj(options?.env) ? (options.env as NodeJS.ProcessEnv) : undefined;
 	return (env?.PI_CACHE_RETENTION || process.env.PI_CACHE_RETENTION) === "long" ? "long" : "short";
-}
-
-/** Pi's built-in refresh: one output token with no continuation. */
-export function isRefresh(options: Record<string, unknown> | undefined): boolean {
-	return options?.maxTokens === 1 && options?.disableContinuation === true;
 }
 
 export interface DeclaringModel {
