@@ -342,6 +342,7 @@ describe("a pinned Keeper send on the Codex format", () => {
 		const guarded = await codexStack({ httpAnswer: unavailable });
 		const message = await guarded.keeper(transcript(user("summarize")), { maxRetries: 2 });
 		expect(message.stopReason).toBe("error");
+		expect(guarded.keeperSaw).toHaveLength(1);
 		expect(guarded.posts.map((post) => post.path)).toEqual([KEEPER_PIN_PATHS.responses]);
 		expect(guarded.upgrades).toEqual([]);
 
