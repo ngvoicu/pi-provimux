@@ -2,6 +2,7 @@
 import { readFileSync, unlinkSync } from "node:fs";
 import { keyFingerprint, writePrivateFile } from "./config.ts";
 import { generationKey } from "./readings/cache.ts";
+import { supersededOnDisk } from "./readings/client.ts";
 import type { ReadingsMirror } from "./readings/fallback.ts";
 import { instantKey, isObj } from "./readings/guards.ts";
 import type { ReadingsDiskCache, Snapshot } from "./readings/types.ts";
@@ -37,11 +38,13 @@ function scope(target: ReadingsMirror, snapshot: Snapshot | null): string {
 
 /** A single small file of active deadlines beside the gateway cache. Never advance checked_at on failure. */
 export class GatewayRetries {
+	private readonly cachePath: string;
 	private readonly path: string;
 	private readonly now: () => number;
 	private memory?: Deadlines;
 
 	constructor(cachePath: string, now: () => number) {
+		this.cachePath = cachePath;
 		this.path = `${cachePath}.retry`;
 		this.now = now;
 	}
@@ -77,6 +80,7 @@ export class GatewayRetries {
 		const after = scope(target, result);
 		const existing = deadlines[after];
 		if (!delay && !deadlines[before] && !existing) return;
+		if (supersededOnDisk(this.cachePath, result)) return;
 		const now = this.now();
 		for (const [key, deadline] of Object.entries(deadlines)) {
 			if (deadline.until <= now || key === before || key === after) delete deadlines[key];

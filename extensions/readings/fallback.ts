@@ -5,7 +5,7 @@
  */
 import { resolveEndpoints } from "../config.ts";
 import { GatewayRetries, needsRequestFacts, predatesRequestFacts, type RequestDemand } from "../readings-upgrade.ts";
-import { READINGS_MAX_BYTES, readingsCachePath } from "./cache.ts";
+import { READINGS_MAX_BYTES, readingsCachePath, sameSnapshot } from "./cache.ts";
 import {
 	IncompleteGenerationError,
 	ReadingsClient,
@@ -218,14 +218,14 @@ function createGatewayReadingsRouter(
 		else if (options.now() < mirror.suppressedUntil || retries.cooling(target, ask.heldSnapshot, true)) return null;
 
 		// A gateway switch, a superseding round or a cancelled caller cannot set the next retry.
-		const startingSnapshot = currentSnapshot();
 		const current = (snapshot: Snapshot | null) => {
 			const live = options.mirror();
+			const held = currentSnapshot();
 			return (
 				record === mirror &&
 				live?.baseUrl === target.baseUrl &&
 				live.apiKey === target.apiKey &&
-				snapshot === currentSnapshot() &&
+				(snapshot && held ? sameSnapshot(snapshot, held) : snapshot === held) &&
 				ask.allowDisk()
 			);
 		};
@@ -242,7 +242,7 @@ function createGatewayReadingsRouter(
 			}
 			return outcome;
 		} catch (failure) {
-			if (current(startingSnapshot)) {
+			if (current(ask.heldSnapshot)) {
 				const delay = suppress(mirror, failure instanceof RefreshFailure ? failure.cause : failure);
 				if (ask.metaRound) retries.record(target, ask.heldSnapshot, ask.heldSnapshot, delay, true);
 			}

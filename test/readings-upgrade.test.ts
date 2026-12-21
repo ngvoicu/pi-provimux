@@ -6,6 +6,7 @@ import { ANTHROPIC_MESSAGES_API, type ClaudeMessagesMode, OPENAI_RESPONSES_API }
 import { loadMappedModels } from "../extensions/model-map.ts";
 import { createGatewayReadingsClient, mirrorOf } from "../extensions/readings/fallback.ts";
 import { type ReadingsClient, readingsCachePath, writeDiskCacheAtomic } from "../extensions/readings/index.ts";
+import { processStart, resetStartRecords } from "../extensions/start.ts";
 import { exampleDataset, gatewayReadingsAnswer, readingOf } from "./providers-dev-fixture.ts";
 import { type ModelSpec, provimuxList } from "./provimux-fixture.ts";
 
@@ -40,8 +41,17 @@ const capable = generation(FLOOR, "aaa-capable", true);
 const dirs: string[] = [];
 afterEach(() => {
 	vi.restoreAllMocks();
+	resetStartRecords();
 	for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
+
+function gate() {
+	let release!: () => void;
+	const wait = new Promise<void>((resolve) => {
+		release = resolve;
+	});
+	return { wait, release };
+}
 
 function setup() {
 	const agentDir = mkdtempSync(join(tmpdir(), "ppmx-upgrade-"));
@@ -85,6 +95,18 @@ function setup() {
 			),
 		});
 	};
+	// Pause a single response after the gateway has chosen its generation.
+	const pauses = new Map<string, () => Promise<void>>();
+	const pauseNext = (path: string) => {
+		const started = gate();
+		const paused = gate();
+		pauses.set(path, () => {
+			pauses.delete(path);
+			started.release();
+			return paused.wait;
+		});
+		return { started: started.wait, release: paused.release };
+	};
 	vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
 		const url = new URL(String(input));
 		if (url.origin !== new URL(host.url).origin) {
@@ -102,8 +124,11 @@ function setup() {
 			stray.push(url.pathname);
 			throw new Error("unexpected path");
 		}
-		if (host.meta && url.pathname.endsWith("/meta")) return host.meta();
-		return response;
+		const path = url.pathname.split("/v3")[1]!;
+		const answer = host.meta && path === "/meta" ? host.meta() : response;
+		const pause = pauses.get(path);
+		if (pause) await pause();
+		return answer;
 	});
 	const map = async (
 		readingsClient: ReadingsClient = client(),
@@ -120,7 +145,7 @@ function setup() {
 		expect(stray).toEqual([]);
 		return seen.splice(0);
 	};
-	return { host, path, retry, client, seed, map, paths };
+	return { agentDir, host, path, retry, client, seed, map, paths, pauseNext };
 }
 
 describe("conditional gateway check for typed request facts", () => {
@@ -487,5 +512,151 @@ describe("a generation change must preserve coherent offline coverage", () => {
 		const offline = t.client().loadOffline();
 		expect(offline.snapshot?.dataset_version).toBe(capable.meta.dataset_version);
 		expect(offline.hasProvider("anthropic")).toBe(false);
+	});
+});
+
+describe("overlapping gateway rounds", () => {
+	it("a delayed 304 cannot undo another startup scope's upgrade or start a stale cooldown", async () => {
+		const t = setup();
+		vi.spyOn(Date, "now").mockImplementation(() => t.host.now);
+		const scope = (instanceScope: string) => {
+			const state = processStart(t.agentDir, () => {}, { instanceScope });
+			state.readingsMirror = mirrorOf(t.host.url, t.host.key);
+			return state.readingsClient;
+		};
+		t.seed();
+		t.host.data = old;
+		const meta = t.pauseNext("/meta");
+		const delayed = t.map(scope("a"));
+		await meta.started;
+		t.host.data = capable;
+		expect(await t.map(scope("b"))).toEqual(NATIVE);
+		expect(t.paths()).toEqual([CONDITIONAL, ...UPGRADE]);
+		const saved = readFileSync(t.path);
+		meta.release();
+		await delayed;
+		expect(readFileSync(t.path)).toEqual(saved);
+		expect(existsSync(t.retry)).toBe(false);
+		t.host.now += 1_000;
+		expect(await t.map(scope("restart"))).toEqual(NATIVE);
+		expect(t.paths()).toEqual([]);
+	});
+
+	it("an equal-time conflict on disk blocks both a delayed write and a later flush", async () => {
+		const t = setup();
+		t.seed();
+		t.host.data = old;
+		const client = t.client();
+		const meta = t.pauseNext("/meta");
+		const delayed = t.map(client);
+		await meta.started;
+		t.seed(generation(BEFORE, "conflict", false));
+		const saved = readFileSync(t.path);
+		meta.release();
+		await delayed;
+		await client.ensureProviders(["openai"]);
+		expect(t.paths()).toEqual([CONDITIONAL]);
+		expect(readFileSync(t.path)).toEqual(saved);
+		expect(existsSync(t.retry)).toBe(false);
+	});
+
+	it("a late failed check cannot change a newer generation's retry state", async () => {
+		const t = setup();
+		t.seed();
+		t.host.meta = () => new Response(null, { status: 503 });
+		const meta = t.pauseNext("/meta");
+		const delayed = t.map();
+		await meta.started;
+		t.host.meta = undefined;
+		t.host.data = generation("2026-12-20T15:50:31.1549999Z", "intermediate", false);
+		await t.map();
+		const deadline = readFileSync(t.retry);
+		meta.release();
+		await delayed;
+		expect(readFileSync(t.retry)).toEqual(deadline);
+	});
+
+	it("an upgrade planned before a fill and a coalesced 404 both preserve the filled shard", async () => {
+		const t = setup();
+		t.seed(old, MINUTE, ["openai"]);
+		const client = t.client();
+		const openai = t.pauseNext("/readings/openai");
+		const check = { revalidate: () => true };
+		const narrow = client.ensureProviders(["openai"], check);
+		await openai.started;
+		t.host.data = old;
+		const filled = await client.ensureProviders(["anthropic"]);
+		expect(filled.hasProvider("anthropic")).toBe(true);
+		const saved = readFileSync(t.path);
+		t.host.data = structuredClone(capable);
+		t.host.data.providers.delete("anthropic");
+		const missing = t.pauseNext("/readings/anthropic");
+		const wider = client.ensureProviders(["openai", "anthropic"], check);
+		await missing.started;
+		missing.release();
+		openai.release();
+		await Promise.all([narrow, wider]);
+		expect(t.paths()).toEqual([CONDITIONAL, "/readings/openai", "/readings/anthropic", "/readings/anthropic"]);
+		expect(readFileSync(t.path)).toEqual(saved);
+		for (const held of [client.getCatalog(), t.client().loadOffline()]) {
+			expect(held.snapshot?.dataset_version).toBe(old.meta.dataset_version);
+			expect(held.hasProvider("anthropic")).toBe(true);
+			expect(held.hasProvider("openai")).toBe(true);
+		}
+	});
+
+	it("a same-generation fill does not invalidate a pending check's 503 cooldown", async () => {
+		const t = setup();
+		t.seed(old, MINUTE, ["openai"]);
+		t.host.data = old;
+		t.host.meta = () => new Response(null, { status: 503 });
+		const client = t.client();
+		const meta = t.pauseNext("/meta");
+		const delayed = t.map(client);
+		await meta.started;
+		const filled = await client.ensureProviders(["anthropic"]);
+		expect(filled.hasProvider("anthropic")).toBe(true);
+		meta.release();
+		await delayed;
+		expect(t.paths()).toEqual([CONDITIONAL, "/readings/anthropic"]);
+		t.host.now += 1_000;
+		t.host.meta = undefined;
+		t.host.data = capable;
+		await t.map();
+		expect(t.paths()).toEqual([]);
+		// Isolate the same client's in-process suppression from the restart's disk check.
+		rmSync(t.retry);
+		await t.map(client);
+		expect(t.paths()).toEqual([]);
+		t.host.now += 29_000;
+		expect(await t.map(client)).toEqual(NATIVE);
+		expect(t.paths()).toEqual([CONDITIONAL, "/readings/anthropic", "/readings/openai"]);
+	});
+});
+
+describe("a fresh fill that escalates to metadata on generation skew", () => {
+	it.each(["503", "incomplete", "newer old"])("persists the %s deadline across restarts", async (result) => {
+		const t = setup();
+		t.seed(old, MINUTE, ["openai"]);
+		const before = readFileSync(t.path);
+		if (result === "503") t.host.meta = () => new Response(null, { status: 503 });
+		if (result === "incomplete") {
+			t.host.data = structuredClone(capable);
+			t.host.data.providers.delete("openai");
+		}
+		if (result === "newer old") t.host.data = generation("2026-12-20T15:50:31.1549999Z", "intermediate", false);
+		await t.client().ensureProviders(["anthropic"]);
+		const shards = ["/readings/anthropic", "/readings/openai"];
+		expect(t.paths()).toEqual(["/readings/anthropic", "/meta", ...(result === "503" ? [] : shards)]);
+		if (result !== "newer old") expect(readFileSync(t.path)).toEqual(before);
+		t.host.now += 1_000;
+		await t.client().ensureProviders(["anthropic"]);
+		await t.map();
+		expect(t.paths()).toEqual([]);
+		t.host.now += (result === "503" ? 30_000 : 15 * MINUTE) - 1_000;
+		t.host.meta = undefined;
+		t.host.data = capable;
+		expect(await t.map()).toEqual(NATIVE);
+		expect(t.paths()).toEqual([CONDITIONAL, ...shards]);
 	});
 });
