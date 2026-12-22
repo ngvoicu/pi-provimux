@@ -238,7 +238,8 @@ request to `providers.dev` itself. Values are never guessed from model names or 
     model ID or a provider name, so a new model or provider that providers.dev describes needs no release. A model whose
     entries state no request facts for its accounts' format stays on Codex Responses, and `/provimux-refresh` names it.
   - **Codex Responses (`/backend-api/codex/responses`):** default for all other chat models (WebSocket with SSE
-    fallback, GPT leading developer message preservation, and cache-preserving mid-session effort updates).
+    fallback, GPT leading developer message preservation, cache-preserving mid-session effort updates, and grammar tools
+    sent as raw text where the gateway lists the model with `supports_openai_grammar_tools`).
   - **Long-wait refreshes:** built-in `model.promptCache` lifetimes are declared only when every top-priority account
     adds the same `cache.retention`, and are guarded before and after using confirmed receipts.
 

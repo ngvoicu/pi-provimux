@@ -52,6 +52,10 @@ Technical reference for `pi-provimux` internals and extension integrations. For 
   - **Cache-preserving effort changes:** when `providers.dev` publishes `effort_updates: true` for `responses`, the
     first turn's effort stays on request-level `reasoning.effort` and later changes ride as `configuration_update` input
     items immediately before the user message they apply to.
+  - **Grammar tools:** where the gateway lists the model with `supports_openai_grammar_tools: true`, Pi sends tools
+    that carry an OpenAI grammar as `type: "custom"` with their raw text, not as JSON-escaped function arguments. Without
+    that field, or with any other value, they go as functions. `apply_patch_tool_type` is not read: a gateway also lists
+    `freeform` for models whose tools it translates.
   - **Per-instance socket isolation:** WebSocket caches, SSE fallback sets, debug stats, and `continuation` state are
     partitioned by `pmx:<instanceId>:<sha256(canonicalAgentDir, wsUrl, apiKey, jwtAccountId)>`. Shutdown, compaction,
     and `/provimux-route release` close only that instance's sockets (never another same-process folder's socket, even
@@ -71,8 +75,8 @@ Technical reference for `pi-provimux` internals and extension integrations. For 
 Startup, `/login`, and `/provimux-refresh` run two parallel model-list fetches:
 
 1. `GET {root}/v1/models?client_version=pi` (unnegotiated Codex client descriptor list: `slug`/`id`, `display_name`,
-   `visibility`, `supports_decisions`). A model listed with `visibility: "hide"` is not registered for chat; one with
-   `supports_decisions: true` still registers as a classifier, whatever its `visibility`.
+   `visibility`, `supports_decisions`, `supports_openai_grammar_tools`). A model listed with `visibility: "hide"` is not
+   registered for chat; one with `supports_decisions: true` still registers as a classifier, whatever its `visibility`.
 2. `GET {root}/v1/models` with header `X-Provimux-Protocol: 3`.
 
 | Gateway response | Protocol status | Behavior |

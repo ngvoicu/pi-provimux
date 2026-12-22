@@ -184,6 +184,9 @@ lines stops in a conflict, and the resolution keeps the fork's side:
   `~/.pi/runtime`, `~/.pi/bin/pi` and a flat `dist/openai-codex-responses.js` is gone from the fork.
 - **Provimux 8.1.1-pmx.1 or newer names what answered.** An answer that gives the kind without the provider names
   nobody; the original's guess from the credential list for such an answer is gone.
+- **Grammar tools follow `supports_openai_grammar_tools`** (`extensions/model-map.ts`), which the gateway sets only where
+  every account that may answer is on its Codex executor. The original reads `apply_patch_tool_type: "freeform"`, which
+  the gateway also lists for models whose tools it translates.
 - **No guard for an API pi 1.6.0 has.** `getPackageDir`, `closeOpenAICodexWebSocketSessions` (`codex-stream.ts`),
   `theme.getColorMode` (`fast-footer.ts`), `getBuiltinModels` (`lib.ts`, `upstreams.ts`), pi's model resolvers and
   the registry's `getAvailable`/`hasConfiguredAuth` (`thinking-levels.ts`) are called without a `typeof` or `?.`

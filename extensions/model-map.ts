@@ -220,6 +220,7 @@ export function toPiModel(
 	const compat: fmt.PiProviderModelCompat = {
 		...(values.max_output === null ? { supportsMaxOutputTokens: false } : {}),
 		...(reasoning && values.effort_updates !== null ? { supportsMidConvoEffort: values.effort_updates } : {}),
+		...(model.supports_openai_grammar_tools === true ? { supportsOpenAIGrammarTools: true } : {}),
 	};
 	return {
 		...common,

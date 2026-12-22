@@ -22,6 +22,7 @@ export type ThinkingLevelMap = Partial<
 
 export interface PiProviderModelCompat {
 	supportsMidConvoEffort?: boolean;
+	supportsOpenAIGrammarTools?: boolean;
 	[key: string]: unknown;
 }
 
@@ -51,6 +52,8 @@ export interface CodexClientModel {
 	supported_reasoning_levels?: CodexReasoningLevel[] | string[];
 	supports_reasoning_effort_updates?: boolean;
 	supports_decisions?: boolean;
+	/** Whether every account that may answer takes OpenAI's grammar tools as they are, untranslated by the gateway. */
+	supports_openai_grammar_tools?: boolean;
 	default_service_tier?: string | null;
 	service_tiers?: Array<CodexServiceTier | string>;
 	additional_speed_tiers?: string[];
