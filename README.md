@@ -19,7 +19,7 @@ versions before `8.1.15-pmx.2` provide basic model listing without Provimux foot
 
 ## Requirements
 
-- **Pi** `>= 1.8.0` (`@earendil-works/pi-ai` and `@earendil-works/pi-coding-agent`, tested on `1.9.0`)
+- **Pi** `>= 1.8.0` (`@earendil-works/pi-ai` and `@earendil-works/pi-coding-agent`, tested on `1.11.0`)
 - **Node.js** `>= 22.19.0`
 - **Gateway** with a client key for Pi. Use plain CLIProxyAPI for basic listing or Provimux for these features.
   - `>= 8.1.15-pmx.2` for `X-Provimux-Protocol: 3`
@@ -274,7 +274,7 @@ environment variables.
 
 ## Multi-folder SDK usage
 
-Pi's `DefaultResourceLoader` (`1.8.0` through `1.9.0`) does not pass `agentDir` onto `ExtensionAPI`, so
+Pi's `DefaultResourceLoader` (`1.8.0` through `1.11.0`) does not pass `agentDir` onto `ExtensionAPI`, so
 `getAgentDir()` reads only process-level environment (`PI_CODING_AGENT_DIR`). In a same-process Pi SDK host running
 multiple agent folders (or sharing one `EventBus`), pass explicit `agentDir` (and optional `instanceScope` when sharing
 an `EventBus`) using the named `createProvimuxExtension` factory exported alongside `export default` from
