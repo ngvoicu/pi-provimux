@@ -4,6 +4,26 @@ To update an installed pi-provimux to any version below: `pi update --extension 
 `pi update --extension git:github.com/ngvoicu/pi-provimux` for a Git install), then restart each Pi that is open (quit
 it and start it again; `/reload` is not enough). A bare `pi update` updates Pi itself, not this extension.
 
+## 105.3.1
+
+**Models on a ChatGPT login now take grammar tools as raw text.** Pi sends a tool that carries an OpenAI grammar, such
+as `codemode`, as a custom tool with its raw text only where the model is marked for it. API-key models on OpenAI
+Responses already were; models on the Codex format never were, so Pi sent that text as JSON-escaped function arguments.
+
+- pi-provimux marks a Codex-format model where the gateway's list says `supports_openai_grammar_tools: true`. The
+  gateway says so only where every account that may answer is on its Codex executor. Other Codex-format models keep
+  function tools.
+- `apply_patch_tool_type: "freeform"` marks nothing: the gateway also sends it for models whose tools it translates.
+- It needs a gateway that sends the field: Provimux `>= 8.1.33-pmx.1` or CLIProxyAPI `>= 8.1.26`. With an older one
+  nothing changes.
+- The mark comes with the gateway's model list at start. If that list takes more than three seconds, Pi starts with the
+  list saved before and the mark applies from the next start.
+
+This follows upstream pi-cliproxyapi-provider 1.5.2 and 1.5.3. Its per-session Codex WebSocket cleanup was already
+covered: each loaded extension closes only its own sockets.
+
+**Update** with `pi update --extension npm:pi-provimux`, then restart Pi.
+
 ## 105.1.8
 
 **Update both extensions together.** Install `pi-cache-keeper` **`0.15.0`** alongside `pi-provimux 105.1.8`.
