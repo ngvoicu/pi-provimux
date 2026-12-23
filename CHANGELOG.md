@@ -4,7 +4,7 @@ To update an installed pi-provimux to any version below: `pi update --extension 
 `pi update --extension git:github.com/ngvoicu/pi-provimux` for a Git install), then restart each Pi that is open (quit
 it and start it again; `/reload` is not enough). A bare `pi update` updates Pi itself, not this extension.
 
-## Unreleased
+## 105.3.2
 
 **Answers that write a cache with no published write price now have a cost.** Some entries, such as
 `openrouter/openai/gpt-chat-latest`, publish an input and a cache-read price but no cache-write price. An answer that
@@ -14,6 +14,8 @@ reported cache writes on one of them was shown with an unknown price and counted
   `pi-cache-keeper` already counts them this way.
 - A published cache-write price is used as before. An entry that publishes one only for some requests keeps an unknown
   price for the others, and so does an entry with no input price.
+
+**Update** with `pi update --extension npm:pi-provimux`, then restart Pi.
 
 ## 105.3.1
 
