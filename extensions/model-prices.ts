@@ -58,15 +58,29 @@ export function serviceTierOf(preference: FastPreference | undefined): FastServi
 	return preference === "ultrafast" ? "ultrafast" : "priority";
 }
 
-/** Pi cost from a providers.dev price tuple `[input, output, cacheRead, cacheWrite]`; an unpublished rate is 0. */
+/**
+ * Whether these entries' cache writes cost plain input, on a request in the readings API `api`: no price of theirs
+ * states a cache-write rate. A rate stated for some requests only leaves the others' unknown, and Messages reports
+ * writes by lifetime, each at its own rate. pi-cache-keeper prices writes by the same rule.
+ */
+export function writesCostInput(readings: readonly Reading[], api: unknown): boolean {
+	const statesWriteRate = (card: Card | null) => Object.values(card?.cache_write ?? {}).some((rate) => rate !== null);
+	return api !== "messages" && !readings.some(({ price }) => price.text.some(({ value }) => statesWriteRate(value)));
+}
+
+/**
+ * Pi cost from a providers.dev price tuple `[input, output, cacheRead, cacheWrite]`; an unpublished rate is 0, except
+ * a cache write's where `writeAsInput` (`writesCostInput`) prices it at the input rate.
+ */
 export function piPrice(
 	price: readonly [number | null, number | null, number | null, number | null],
+	writeAsInput = false,
 ): Omit<PiProviderCost, "tiers"> {
 	return {
 		input: price[0] ?? 0,
 		output: price[1] ?? 0,
 		cacheRead: price[2] ?? 0,
-		cacheWrite: price[3] ?? 0,
+		cacheWrite: (writeAsInput ? price[0] : price[3]) ?? 0,
 	};
 }
 
@@ -93,14 +107,15 @@ export function piCostOf(
 	const estimateFor = (facts: Record<string, unknown>) =>
 		combineRoute(catalog, accounts, { facts, client: CLIENT_PATH, claudeBlock: options.claudeBlock });
 	const estimate = estimateFor(options.facts);
-	const basePrice = piPrice(estimate.price);
 	const readings = estimate.entries
 		.map((ref) => catalog.lookup(ref))
 		.filter((reading): reading is Reading => reading !== undefined);
+	const writeAsInput = writesCostInput(readings, options.facts.api);
+	const basePrice = piPrice(estimate.price, writeAsInput);
 	const tiers: PiProviderCostTier[] = [];
 	let priceBelow: Omit<PiProviderCost, "tiers"> = basePrice;
 	for (const threshold of priceSizeThresholds(readings)) {
-		const priceAbove = piPrice(estimateFor({ ...options.facts, input_tokens: threshold + 1 }).price);
+		const priceAbove = piPrice(estimateFor({ ...options.facts, input_tokens: threshold + 1 }).price, writeAsInput);
 		if (JSON.stringify(priceAbove) === JSON.stringify(priceBelow)) continue;
 		tiers.push({ ...priceAbove, inputTokensAbove: threshold });
 		priceBelow = priceAbove;

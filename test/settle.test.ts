@@ -2,18 +2,22 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { calculateCost } from "@earendil-works/pi-ai";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ConfirmedAttempt } from "../extensions/attempt-tracker.ts";
 import { ProvimuxBridgeHost } from "../extensions/bridge.ts";
 import type { ConfirmedTurnOutcomeEvent } from "../extensions/bridge-contract.ts";
+import { PROVIMUX_CODEX_API } from "../extensions/codex-stream.ts";
 import { PROVIDER_ID } from "../extensions/config.ts";
 import { type GatewayAccount, GatewayState } from "../extensions/gateway.ts";
 import { pricesAt, resolveBillingRegion } from "../extensions/model-prices.ts";
 import {
+	type Card,
 	type ClaudeTtl,
 	type Reading,
 	ReadingsClient,
 	type Ref,
+	type Table,
 	type WriteTokens,
 } from "../extensions/readings/index.ts";
 import { settleConfirmedAttempt } from "../extensions/settle.ts";
@@ -24,6 +28,8 @@ import {
 	gatewayReadingsAnswer,
 	gatewayReadingsClient,
 	makeReading,
+	readingOf,
+	withEntry,
 } from "./providers-dev-fixture.ts";
 import { accountRow, answeredAttempt, marker } from "./provimux-fixture.ts";
 
@@ -39,6 +45,7 @@ function makeAttempt(opts: {
 	usage: { input: number; output: number; cacheRead: number; cacheWrite: number };
 	dispatchAt?: string;
 	api?: string | null;
+	registeredApi?: string;
 	billing_mode?: string | null;
 	block_ttls?: readonly (ClaudeTtl | null)[] | null;
 	write_tokens?: WriteTokens | null;
@@ -49,7 +56,7 @@ function makeAttempt(opts: {
 		version: 3,
 		providerId: "provimux",
 		modelId: "test-model",
-		registeredApi: opts.api === "messages" ? "anthropic-messages" : "openai-responses",
+		registeredApi: opts.registeredApi ?? (opts.api === "messages" ? "anthropic-messages" : "openai-responses"),
 		operation: "ordinary",
 		protocolNegotiated: true,
 		dispatchAt: opts.dispatchAt ?? at,
@@ -455,6 +462,149 @@ describe("scoped billing region resolution", () => {
 		} finally {
 			rmSync(dir, { recursive: true, force: true });
 		}
+	});
+});
+
+describe("a cache write where the entry publishes no cache-write rate", () => {
+	const CHAT = "openrouter/openai/gpt-chat-latest" as Ref;
+	const MINI = "openrouter/~openai/gpt-mini-latest" as Ref;
+	const QWEN = "openrouter/qwen/qwen3.8-27b" as Ref;
+	const GROK = "openrouter/~x-ai/grok-latest" as Ref;
+	const HAIKU = "openrouter/anthropic/claude-haiku-5.5" as Ref;
+	const ALIBABA = "alibaba/qwen3.8-max" as Ref;
+	const NO_INPUT = "openrouter/acme/no-input" as Ref;
+	const card = (
+		input: number | null,
+		output: number,
+		cache_read: number,
+		cache_write?: Card["cache_write"],
+	): Card => ({
+		input,
+		output,
+		cache_read,
+		...(cache_write ? { cache_write } : {}),
+	});
+	// The prices providers.dev published on 2026-12-22, but for the made-up entry with no input price.
+	const PRICES: Record<Ref, Table<Card | null>> = {
+		[CHAT]: [{ when: {}, value: card(5, 30, 0.5) }],
+		[MINI]: [{ when: {}, value: card(0.75, 4.5, 0.075) }],
+		[QWEN]: [{ when: {}, value: card(0.06, 1.96, 0.059) }],
+		[GROK]: [
+			{ when: { context_tokens_gt: 200_000 }, value: card(4, 12, 1) },
+			{ when: {}, value: card(2, 6, 0.5) },
+		],
+		[HAIKU]: [
+			{ when: { context_tokens_gt: 100_000 }, value: card(0.5, 2.5, 0.05, { "5m": 0.625, "1h": 1 }) },
+			{ when: {}, value: card(0.1, 0.5, 0.01, { "5m": 0.125, "1h": 0.2 }) },
+		],
+		[ALIBABA]: [
+			{ when: { request_option: "cache:explicit" }, value: card(2, 6, 0.17, { "*": 2.5 }) },
+			{ when: {}, value: card(2, 6, 0.25, { "*": null }) },
+		],
+		[NO_INPUT]: [{ when: {}, value: card(null, 6, 0.5) }],
+	};
+	const data = exampleDataset();
+	for (const [ref, text] of Object.entries(PRICES)) {
+		withEntry(data, ref);
+		(readingOf(data, ref) as { price: { text?: Table<Card | null> } }).price.text = text;
+	}
+	const catalog = catalogOf(data);
+
+	const answer = { input: 100, output: 200, cacheRead: 3_000, cacheWrite: 40_000 };
+	const settle = (
+		entry: Ref,
+		{
+			adds = {},
+			...opts
+		}: Partial<Parameters<typeof makeAttempt>[0]> & { adds?: Record<string, string> | null } = {},
+	) =>
+		settleConfirmedAttempt(
+			catalog,
+			makeAttempt({
+				entry,
+				api: "chat-completions",
+				registeredApi: PROVIMUX_CODEX_API,
+				sentBody: {},
+				usage: answer,
+				...opts,
+			}),
+			{ adds },
+		)!;
+	// Pi's registered cost; a model on the Codex format is priced with no `api`.
+	const modelCost = (entry: Ref, adds: Record<string, string> | null = {}, api?: string) => {
+		const account = accountRow(
+			{ provider: "p", kind: "apikey", expected: entry, adds },
+			entry,
+			"m",
+		) as GatewayAccount;
+		return pricesAt(catalog, [account], api, [], at).standardCost;
+	};
+	const usd = (tokens: typeof answer, [input, output, read, write]: [number, number, number, number]) =>
+		(tokens.input * input + tokens.output * output + tokens.cacheRead * read + tokens.cacheWrite * write) / 1e6;
+
+	it.each([
+		[CHAT, answer, [5, 30, 0.5, 5]],
+		[MINI, answer, [0.75, 4.5, 0.075, 0.75]],
+		[QWEN, answer, [0.06, 1.96, 0.059, 0.06]],
+		[GROK, answer, [2, 6, 0.5, 2]],
+		[GROK, { ...answer, cacheWrite: 200_000 }, [4, 12, 1, 4]],
+	] as const)("%s: billed at the input rate, and Pi's own cost of the answer is the same", (entry, tokens, rates) => {
+		const settled = settle(entry, { usage: tokens });
+		expect(settled.priceUnknown).toBe(false);
+		expect(settled.cost.cacheWrite).toBeCloseTo((tokens.cacheWrite * rates[3]) / 1e6, 12);
+		expect(settled.cost.total).toBeCloseTo(usd(tokens, [...rates]), 12);
+		expect(settled.cost.total).toBeGreaterThan(0);
+
+		const piUsage = { ...tokens, totalTokens: 0, cost: { ...settled.cost } };
+		const pi = calculateCost({ cost: modelCost(entry) } as Parameters<typeof calculateCost>[0], piUsage);
+		expect(pi.cacheWrite).toBeCloseTo(settled.cost.cacheWrite, 12);
+		expect(pi.total).toBeCloseTo(settled.cost.total, 12);
+	});
+
+	it("the same whatever the gateway may add, and where it reached the entry over Messages", () => {
+		const total = usd(answer, [5, 30, 0.5, 5]);
+		expect(settle(CHAT, { adds: null }).cost.total).toBeCloseTo(total, 12);
+		expect(modelCost(CHAT, null).cacheWrite).toBe(5);
+		expect(settle(CHAT, { api: "messages" }).cost.total).toBeCloseTo(total, 12);
+	});
+
+	it("a published rate is used as it is", () => {
+		const settled = settle(HAIKU);
+		expect(settled.cost.cacheWrite).toBeCloseTo((40_000 * 0.125) / 1e6, 12);
+		expect(settled.cost.total).toBeCloseTo(usd(answer, [0.1, 0.5, 0.01, 0.125]), 12);
+		expect(settled.priceUnknown).toBe(false);
+		expect(modelCost(HAIKU)).toEqual({
+			input: 0.1,
+			output: 0.5,
+			cacheRead: 0.01,
+			cacheWrite: 0.125,
+			tiers: [{ inputTokensAbove: 100_000, input: 0.5, output: 2.5, cacheRead: 0.05, cacheWrite: 0.625 }],
+		});
+	});
+
+	it("a rate published for other requests, or one the gateway may change, stays unknown", () => {
+		for (const settled of [settle(ALIBABA), settle(HAIKU, { adds: null })]) {
+			expect(settled).toMatchObject({ priceUnknown: true, writeUsd: null, cost: { cacheWrite: 0, total: 0 } });
+		}
+		expect(modelCost(ALIBABA).cacheWrite).toBe(0);
+		expect(modelCost(HAIKU, null).cacheWrite).toBe(0);
+	});
+
+	it("with no input price either, the answer's price stays unknown", () => {
+		for (const tokens of [answer, { ...answer, input: 0 }]) {
+			expect(settle(NO_INPUT, { usage: tokens })).toMatchObject({
+				priceUnknown: true,
+				writeUsd: null,
+				cost: { cacheWrite: 0, total: 0 },
+			});
+		}
+		expect(modelCost(NO_INPUT).cacheWrite).toBe(0);
+	});
+
+	it("on Pi's Messages format, whose writes are priced by lifetime, a missing rate stays unknown", () => {
+		const settled = settle(CHAT, { api: "messages", registeredApi: "anthropic-messages", block_ttls: ["5m"] });
+		expect(settled).toMatchObject({ priceUnknown: true, writeUsd: null, cost: { total: 0 } });
+		expect(modelCost(CHAT, {}, "anthropic-messages").cacheWrite).toBe(0);
 	});
 });
 

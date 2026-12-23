@@ -13,12 +13,13 @@
  *   stay `undefined`).
  * - Uses `observeCacheBody` on `attempt.sentBody` for non-Claude cache controls and `settleClaudeWrite` for Claude
  *   multi-bucket (`5m` / `1h`) cache writes.
+ * - Prices cache writes at the input rate where the entry publishes no cache-write rate (`writesCostInput`).
  */
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { type ConfirmedAttempt, confirmedAttemptOf } from "./attempt-tracker.ts";
 import type { GatewayAccount } from "./gateway.ts";
-import { CLIENT_PATH } from "./lifetimes.ts";
-import { resolveBillingRegion } from "./model-prices.ts";
+import { CLIENT_PATH, piApiToReadingsApi } from "./lifetimes.ts";
+import { resolveBillingRegion, writesCostInput } from "./model-prices.ts";
 import {
 	type Billing,
 	evaluateReading,
@@ -176,6 +177,8 @@ export function settleConfirmedAttempt(
 
 	const ev = evaluateReading(reading, evalFacts, genAt, CLIENT_PATH, unknownRewrite);
 	const [pIn, pOut, pRead, pWrite] = ev.price;
+	const writeAsInput = writesCostInput([reading], piApiToReadingsApi(attempt.registeredApi));
+	const writtenAt = (rate: number | null) => (rate !== null ? (rate / 1_000_000) * usage.cacheWrite : null);
 
 	let writeUsd: number | null;
 	let billing: Billing | null = ev.billing;
@@ -194,10 +197,11 @@ export function settleConfirmedAttempt(
 			usage.cacheWrite,
 		);
 		billing = claude.billing;
-		writeUsd = usage.cacheWrite === 0 ? 0 : claude.write_usd;
+		writeUsd = writeAsInput ? writtenAt(pIn) : claude.write_usd;
 	} else {
-		writeUsd = usage.cacheWrite === 0 ? 0 : pWrite !== null ? (pWrite / 1_000_000) * usage.cacheWrite : null;
+		writeUsd = writtenAt(writeAsInput ? pIn : pWrite);
 	}
+	if (usage.cacheWrite === 0) writeUsd = 0;
 
 	const matchedCard = price(reading.price.text, evalFacts, genAt, (c) => c);
 	const noCacheWriteRates =

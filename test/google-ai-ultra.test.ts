@@ -217,12 +217,12 @@ describe("once the gateway names the login's entry: google-ai-ultra/<model>", ()
 		expect(loaded.effortGaps).toEqual(IDS.map((id) => ({ id, switchUnknown: true, defaultUnknown: true })));
 	});
 
-	it("priced at the entry's published standard rates; no cache-write rate, no service tier and no cache lifetime", async () => {
+	it("priced at the entry's published standard rates, a cache write at the input rate; no service tier and no cache lifetime", async () => {
 		const { models } = await load(true);
 		for (const id of IDS) {
 			const { input, output, cacheRead } = PUBLISHED[id]!;
 			const model = models[id]!;
-			expect(model.cost).toEqual({ input, output, cacheRead, cacheWrite: 0 });
+			expect(model.cost).toEqual({ input, output, cacheRead, cacheWrite: input });
 			expect(model.serviceTiers).toBeUndefined();
 			expect(model.serviceTiersUnknown).toBe(true);
 			expect(model.promptCache).toBeUndefined();

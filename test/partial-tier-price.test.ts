@@ -258,7 +258,7 @@ describe("each shape of a tier's price, on Ultra Fast", () => {
 		{
 			label: "no output price (input stated)",
 			ultra: rates(12, null),
-			cost: { input: 12, output: 0, cacheRead: 0, cacheWrite: 0 },
+			cost: { input: 12, output: 0, cacheRead: 0, cacheWrite: 12 },
 			missing: ["output"],
 			footer: "Ultra Fast · output price missing",
 			command: partialSentence("output"),
@@ -294,7 +294,7 @@ describe("each shape of a tier's price, on Ultra Fast", () => {
 		{
 			label: "input and output stated, cache prices missing",
 			ultra: rates(12, 60),
-			cost: { input: 12, output: 60, cacheRead: 0, cacheWrite: 0 },
+			cost: { input: 12, output: 60, cacheRead: 0, cacheWrite: 12 },
 			missing: [],
 			footer: "Ultra Fast",
 			command: "",
@@ -341,7 +341,7 @@ describe("a saved list repriced across the day and back", () => {
 
 		const first = savedAt(BEFORE);
 		expect(first.tierRatesUnknown).toEqual({ ultrafast: ["output"] });
-		expect(first.cost).toEqual({ input: 5.4, output: 27, cacheRead: 0.27, cacheWrite: 0 });
+		expect(first.cost).toEqual({ input: 5.4, output: 27, cacheRead: 0.27, cacheWrite: 5.4 });
 
 		const later = savedAt(AT);
 		expect(later.tierRatesUnknown).toEqual({ priority: ["input"], ultrafast: ["output"] });
@@ -350,7 +350,7 @@ describe("a saved list repriced across the day and back", () => {
 		saveModelsCache(agentDir, { ...(await mapAt(BEFORE, catalog)), models: [later] }, Date.now(), KEY);
 		const back = savedAt(BEFORE);
 		expect(back.tierRatesUnknown).toEqual({ ultrafast: ["output"] });
-		expect(back.cost).toEqual({ input: 5.4, output: 27, cacheRead: 0.27, cacheWrite: 0 });
+		expect(back.cost).toEqual({ input: 5.4, output: 27, cacheRead: 0.27, cacheWrite: 5.4 });
 
 		// One controller across those registrations: each set of models replaces the last one's status.
 		const fastMode = new FastModeController(true);

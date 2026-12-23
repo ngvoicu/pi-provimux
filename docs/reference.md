@@ -193,6 +193,10 @@ previous complete snapshot stays untouched (`latest: false`).
   normalization via `observeCacheBody`). Claude multi-bucket `5m` / `1h` cache writes settle via `settleClaudeWrite`
   over `receipt.block_ttls`, `receipt.write_tokens`, and `usage.cacheWrite`; unsplit mixed or unknown TTLs yield
   `priceUnknown: true` (`0`).
+- **Cache writes with no published rate (`writesCostInput`):** where an entry publishes no `cache_write` rate in any of
+  its prices, a reported write costs the `input` rate, both in the settled answer and in the model cost Pi registers
+  (there only when no entry of the route publishes one). A rate published for some requests only stays unknown for the
+  others, and so does a missing rate on `anthropic-messages`. `pi-cache-keeper` prices writes by the same rule.
 
 ## Cache refreshes during a long wait
 

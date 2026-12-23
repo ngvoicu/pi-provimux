@@ -190,8 +190,8 @@ describe("one identified entry across a dated change that withdraws its input pr
 		const accounts = [gatewayAccount("apikey", [KEY])];
 		const at = (when: string) => pricesAt(catalog, accounts, undefined, ["priority"], when);
 		const before = at(BEFORE);
-		expect(before.standardCost).toEqual({ input: 3, output: 15, cacheRead: 0.15, cacheWrite: 0 });
-		expect(before.tierCosts.priority).toEqual({ input: 5.4, output: 27, cacheRead: 0.27, cacheWrite: 0 });
+		expect(before.standardCost).toEqual({ input: 3, output: 15, cacheRead: 0.15, cacheWrite: 3 });
+		expect(before.tierCosts.priority).toEqual({ input: 5.4, output: 27, cacheRead: 0.27, cacheWrite: 5.4 });
 		const after = at(AT);
 		expect(after.standardCost).toEqual({ input: 0, output: 15, cacheRead: 0, cacheWrite: 0 });
 		expect(after.tierCosts.priority).toEqual({ input: 0, output: 27, cacheRead: 0, cacheWrite: 0 });
