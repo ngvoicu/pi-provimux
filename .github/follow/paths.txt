@@ -1,6 +1,6 @@
 # The exact paths the original may change without the owner (docs/FOLLOWING.md, 2.6). One path per line; no
 # wildcards (a line with * or ? is ignored). A change of the original to any other path, a new file included, stops
-# the follow run until the owner adds the path here in a commit of his own.
+# the guard until the owner adds the path here in a commit of his own.
 # Refused whatever this list says (follow.sh, denied): .npmrc, .npmignore, .gitattributes, .gitignore, .gitmodules
 # and other package or git configuration at any depth; tsconfig*.json, biome.json, vitest.config.* and other check
 # configuration; anything under .github/, .forgejo/ or docs/. Deliberately not here: LICENSE, CHANGELOG.md.

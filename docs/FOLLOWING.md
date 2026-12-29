@@ -1,8 +1,11 @@
 # pi-provimux: following the original, versions, npm, the mirror, the rename
 
-**Status: live.** Scheduled `follow` runs land a release of the original that passes, and `publish.yml` publishes
-it, with no person in between: the owner's choice of fully automatic releases (2.8, the risk he accepted in 6.2). A
-dry run is only one asked for by hand with `dry_run=yes` (4.5). When a build shows this file wrong, it is corrected.
+**Status:** `.github/workflows/follow.yml` (the 3-hour upstream auto-sync/auto-land bot) was **retired on
+2026-12-29**; upstream checks and merges are now run manually via `.github/follow/follow.sh` (`select`, `merge`,
+`stamp`, `guard`). **`.github/workflows/publish.yml` (npm OIDC trusted publishing) and
+`.forgejo/workflows/follow-github.yml` (hourly NAS mirror) remain live.** A push to `main` takes `dry_run: 'no'` and
+publishes the version `main` names if npm lacks it (4.5). A dry run is one started by hand with `dry_run=yes`. When a
+build shows this file wrong, it is corrected.
 
 **pi 1.8.0 or newer only, tested on the latest pi** (the owner's decision of 2026-12-03, replacing 1.6.0 of
 2026-11-24). `peerDependencies` say `>=1.8.0`; the lockfile's pi is the latest pi (1.11.0), and every check runs on it. The fork carries no code for older pi, and none for its own older versions or
@@ -20,25 +23,25 @@ documentation) and checked while building ([9](#9-what-was-checked-while-buildin
 
 ## 1. In short
 
-1. Every 3 hours a workflow looks at the original's newest **release**: the version npm calls `latest`, and the
-   commit on the original's `main` that set that version. Not the head of its `main`.
-2. A release is taken once it has been public for 24 hours.
-3. It is **merged** into `main`, never rebased: `main` only ever moves forward.
-4. Before anything lands, the merged tree must pass `npm run check` (typecheck, lint and all tests, the fork's
-   included) and a guard that refuses what tests cannot judge: new runtime dependencies, install scripts, new kinds
-   of files, workflow files, a licence change.
-5. A conflict, a failed check or a refusal lands **nothing**; the owner is told in an issue, once per state.
-6. A clean update lands on `main` by itself and is published to npm by itself, with provenance, through npm trusted
-   publishing. The repository holds **no secret at all**.
-7. The version shows the original's version: `105.0.1` is the first pi-provimux release on the original's `1.5.0`.
-8. The owner's Forgejo mirror follows GitHub hourly, fast-forward only. People push to GitHub only.
+1. Upstream tracking follows the original's newest **release**: the version npm calls `latest`, and the commit on
+   the original's `main` that set that version. Not the head of its `main`.
+2. Upstream checks and merges are performed manually (`.github/workflows/follow.yml` was retired on 2026-12-29),
+   using the local `.github/follow/follow.sh` helpers (`select`, `merge`, `stamp`, `guard`) with the default 24-hour
+   wait from npm's publish time.
+3. Releases are **merged** into `main`, never rebased: `main` only ever moves forward.
+4. Before anything is pushed, the merged tree passes `npm run check` (typecheck, lint and all tests, the fork's
+   included) and `follow.sh guard`, which refuses what tests cannot judge: new runtime dependencies, install scripts,
+   new kinds of files, workflow files, a licence change.
+5. Pushes to `main` with a new version are verified and published to npm by `.github/workflows/publish.yml`, with
+   provenance, through npm trusted publishing (OIDC). The repository holds **no secret at all**.
+6. The version shows the original's version: `105.0.1` is the first pi-provimux release on the original's `1.5.0`.
+7. The owner's Forgejo mirror follows GitHub hourly, fast-forward only. People push to GitHub only.
 
 | Piece | File | What it is |
 |---|---|---|
-| Follow | `.github/workflows/follow.yml` | Finds the release, merges, checks, lands, starts the publish, reports. |
 | Publish | `.github/workflows/publish.yml` | Publishes the version `main` names when npm lacks it; tags it. The only workflow npm trusts. |
-| The scripts | `.github/follow/` | What both workflows and the owner's Mac run: select, merge, manifest rule, guard, stamp, report. |
-| The path list | `.github/follow/paths.txt` | The paths the original may change without the owner. |
+| The scripts | `.github/follow/` | What `publish.yml` (`plan`, `archive`, `tag`, `report-publish`, `load.mjs`, `tarball.mjs`, `headers.mjs`, `nodetar.mjs`) and manual upstream syncs (`select`, `merge`, `stamp`, `guard`, `manifest.mjs`) run. |
+| The path list | `.github/follow/paths.txt` | The paths the original may change without explicit review during a guard check. |
 | The mirror | `.forgejo/workflows/follow-github.yml` | Runs on the NAS only: brings its `main` and tags up to GitHub's. |
 
 ## 2. Following the original
@@ -117,16 +120,13 @@ is an ancestor of `main`, and the version in its `package.json`.
 
 ### 2.2 When
 
-- **Schedule:** every 3 hours (`cron: '47 */3 * * *'`), and by hand (`workflow_dispatch`). One run at a time.
-- **The wait:** `V` is taken when npm published it at least **24 hours** ago (`FOLLOW_WAIT_HOURS` in `follow.yml`).
-  A run that finds a younger `V` ends green and says when it will be taken; no issue. Because only `latest` is
-  looked at, two releases in quick succession (1.4.26 and 1.5.0 came 54 minutes apart) make the fork wait for the
-  second one and skip publishing the first on its own.
-- **By hand:** `gh workflow run follow.yml -R ngvoicu/pi-provimux`, with the inputs `version` (a published version
-  of the original newer than the old base; empty = `latest`) and `no_wait` (take it now).
-
-GitHub disables scheduled workflows of a public repository after 60 days without repository activity, and mails the
-owner before it does. If the original is silent that long: `gh workflow enable follow.yml -R ngvoicu/pi-provimux`.
+- **Manual / routine check:** the 3-hour GitHub Actions auto-sync workflow (`.github/workflows/follow.yml`) was
+  retired on 2026-12-29. Upstream releases are checked on demand or via the owner's release-check routine using
+  `follow.sh select`.
+- **The wait:** `follow.sh select` takes `V` once npm published it at least **24 hours** ago (`FOLLOW_WAIT_HOURS`,
+  default `24`; pass `--no-wait` to skip). Because only `latest` is looked at by default, two releases in quick
+  succession (1.4.26 and 1.5.0 came 54 minutes apart) settle on the newest one rather than publishing the first on
+  its own.
 
 ### 2.3 Merge, not rebase
 
@@ -141,8 +141,8 @@ owner before it does. If the original is silent that long: `gh workflow enable f
   `ensureGitRef`): it fetches the branch, then `git reset --hard` to it, `git clean -fdx`, and installs
   dependencies. So pi itself would survive a rewritten `main`. Everything else would not: a plain clone or a fork
   of this repository, a `git pull`, and the Forgejo mirror, which is fast-forward only by design and would stop.
-- **Nothing forces.** The automation pushes with a plain `git push`, which git refuses unless it is a
-  fast-forward, and a ruleset forbids force pushes to `main` for everyone.
+- **Nothing forces.** Updates are pushed with a plain `git push` (fast-forward only), and a ruleset forbids force
+  pushes to `main` for everyone.
 - **A conflict is resolved once.** With a rebase, every patch of the fork meets every release again.
 - **The cost:** the fork is no longer "the original plus N patches" in the log. What the fork changes is read with
   `git diff router-for-me/main...main`.
@@ -195,68 +195,34 @@ lines stops in a conflict, and the resolution keeps the fork's side:
 The CLI test (`test/cli.test.ts`, "the provider id, in pi's CLI") fails if the models stop showing under `provimux`
 or the owner-shaped setup stops answering.
 
-### 2.4 The run: `follow.yml`
+### 2.4 Merge commit shape and workflow isolation
 
-Every job checks out the run's own commit (`github.sha`, the `main` the run names) and runs **that commit's**
-`.github/follow/` scripts, never a copy from the candidate.
+`.github/workflows/follow.yml` (which previously ran `prepare`, `test (candidate)`, `test (original)`, `land`, and
+`report`) was retired on 2026-12-29. Upstream releases are merged locally with `.github/follow/follow.sh` (`select`,
+`merge`, `stamp`, `guard`) run from a copy outside the work tree, then pushed to `main` by the owner.
 
-| Job | What it does | What it runs | Permissions |
-|---|---|---|---|
-| `prepare` | Selects the release and binds it to npm's tarball (2.1, 2.2). Decides whether there is anything to do. Runs the guard on git objects (paths and kinds of file) before anything is written, then merges `B` into `main` in a temporary worktree, applies the file rules (2.5), stamps the version and the changelog (3) and runs the whole guard (2.6). Uploads the candidate as a git bundle. | git, `npm view` and npm's tarball (data, never run), `npm pack --dry-run --ignore-scripts` on `B`'s regular files written out (a list, nothing run), `jq`, the run's own scripts. No code of the original or of the candidate. | `contents: read` |
-| `test (candidate)` | Writes the candidate's tree with `git checkout-index` (no `.git`, no export attribute) to a folder of its own, then **in a container** (pinned `node:24` image) that gets that tree, this run's scripts read-only and the network, and none of the runner's variables, tokens or caches: `npm pack` of the clean tree, before anything is installed; `npm ci`; **that archive loaded by pi's own loader** from a consumer folder of its own (`load.mjs`, 4.2); `npm run check`, on the lockfile's pi, the latest, 1.11.0 (4.2, "The pi version"). | **The original's and the fork's code, and their dev dependencies**, in the container. | `contents: read`, `actions: read` |
-| `test (original)` | The same on `B` alone. Information only: it tells the owner whether a failure is the original's own. It never decides. | **The original's code**, in the container. | `contents: read` |
-| `land` | Needs `prepare` and a successful `test (candidate)`. Takes the bundle by the id and digest `prepare` output, checks it is the commit `prepare` named, then **checks it again by content** (`follow.sh recheck`: the whole guard, and npm's tarball against `M`'s second parent), pushes it to `main` without force, then starts `publish.yml`. | git, `gh`, the run's own scripts. | `contents: write`, `actions: write`; environment `main-only` |
-| `report` | Always. Writes the issue (2.7). | The run's own script, `gh`. | `issues: write`; environment `main-only` |
-
-**The candidate** is two commits on top of `main`:
+**The candidate** produced by `follow.sh merge` and `follow.sh stamp` is two commits on top of `main`:
 
 - `M`, the merge: parents `main` and `B`, message `Merge pi-cliproxyapi-provider <V>`.
 - `R`, the release commit: `pi-provimux <new version> (pi-cliproxyapi-provider <V>)`. It changes only the version
   in `package.json` and `package-lock.json`, and `CHANGELOG.md`.
 
-Both carry the bot's identity and `B`'s committer date, so the same inputs give the same commits and a rerun
-reproduces the candidate instead of making a second one.
+Both carry the deterministic author/committer identity and `B`'s committer date, so the same inputs give the same
+commits across runs.
 
-**Hand-over between jobs.** A job that runs the original's code holds the run's artifact token and could upload an
-artifact under any name. So `land` reads the bundle by the artifact **id and digest** that `prepare` wrote as job
-outputs, and takes from the test jobs nothing but their conclusion. No job uses a cache. `follow.sh fetch-candidate`
-prints exactly the commit on standard output, inside Actions too: its runner-command markers (`::stop-commands::`)
-go to standard error, which the runner reads for commands as well.
-
-**The push.** `git push origin <R>:refs/heads/main`, no force. If `main` moved since `prepare` (the owner pushed),
-git refuses, the run ends without landing, and the next run starts from the new `main`. A push made with the
-workflow's `GITHUB_TOKEN` starts no workflow, so `land` then runs `gh workflow run publish.yml --ref main`
-(`workflow_dispatch` is one of the two events that token may start).
-
-**Nothing to do** (green, no issue): `B` is already in `main`; `V` is not newer than the old base; `V` is waiting.
-When `B` is in `main` but npm lacks the version `main` names, `land` only starts `publish.yml` again.
-
-`land` tells `report` what it did, each only once its step is done: `landed` (pushed, and `publish.yml` started),
-`dispatched` (only `publish.yml` started), `dry-run` (it pushed nothing; `git push --dry-run` checked the push),
-`moved` (`main` moved since the run started, or while the push was on its way: nothing lands, green, the next run
-starts from the new `main`), `refused` (the recheck refused), `push-failed`, or `dispatch-failed` (`publish.yml`
-did not start: red, whether the release was just landed or `land` only retried the publish of a `main` that already
-had it; the issue says `publish not started`).
-
-**Where and by whom.** Every job of both workflows runs only on github.com (`github.server_url`) and only from
-`refs/heads/main`: its first step compares `GITHUB_REF` with `refs/heads/main` in the shell, exactly and
+**Where and by whom (`publish.yml`).** Every job of `publish.yml` runs only on github.com (`github.server_url`) and
+only from `refs/heads/main`: its first step compares `GITHUB_REF` with `refs/heads/main` in the shell, exactly and
 case-sensitively (Actions' own `==` ignores case). That check is part of the workflow file, and a dispatch of
 another branch runs that branch's file; so **every job that can write or holds the OIDC token is also in a GitHub
-environment whose deployment-branch policy admits the branch `main` alone** (6.3): `publish` in `npm`, and `land`,
-`report`, `tag` and `notify` in `main-only`. GitHub refuses such a job from any other ref before it starts. What
-this binds outside the YAML, and what it does not, is in 6.3.
+environment whose deployment-branch policy admits the branch `main` alone** (6.3): `publish` in `npm`, and `tag` and
+`notify` in `main-only`. GitHub refuses such a job from any other ref before it starts.
 
-`land`, `publish` and `tag` share the concurrency group `pi-provimux-main`, so only one of them writes at a time.
-**The owner's direct pushes to `main` are outside that group**, and nothing serializes them with it. What makes that
-safe is that every write re-reads `main` at the last moment: `land` pushes without force, so git refuses a push
-onto a `main` that moved, and `land` reports `moved` (green; the next run starts from the new `main`); `publish`
-checks, in the same step and right before `npm publish`, that the live `main` is the commit it tests, and otherwise
+`publish` and `tag` share the concurrency group `pi-provimux-main`, so only one writes at a time. **The owner's
+direct pushes to `main` are outside that group**, and every write re-reads `main` at the last moment: `publish`
+checks, in the same step and right before `npm publish`, that the live `main` is the commit it tested, and otherwise
 publishes nothing; `tag` tags only a commit of the live `main` whose `package.json` names the version. An owner's
 push can still land between that last read and the registry write (seconds); the version then published is the
 one that was `main` a moment before, and the owner's push starts its own `publish.yml` run.
-
-**Self-test.** `prepare` first runs `.github/follow/test.sh` (11), so a run whose scripts are broken stops before it
-merges anything.
 
 ### 2.5 Three files have a rule instead of a textual merge
 
@@ -266,8 +232,8 @@ conflict every time (the worker's merge of 1.5.0 did, on the version). They are 
 
 **`README.md` is the fork's.** The merge keeps `main`'s README byte for byte, whatever the original did to its own,
 conflict or not: a "clean" textual merge would put the original's install lines into pi-provimux's README. When the
-original changed its README in the release, the run opens a second, non-blocking issue, `README: after <V>`, with
-the original's README diff, so that what is new gets described in the fork's words. It blocks nothing.
+original changed its README in the release, `follow.sh merge` saves the upstream README diff to `$OUT/readme.diff`
+and prints its path so what is new can be reviewed and described in the fork's words.
 
 **`package.json` is merged key by key**, three ways (old base, `main`, `B`):
 
@@ -338,65 +304,33 @@ on `main`'s line (`git rev-list --first-parent main..R` is `R`, `M`): `main..R` 
 commits.
 
 What pi loads from the package is not judged from the source (an import can be written many ways, and a comment
-can name a file that is gone): the test jobs pack the package and load it with pi's own loader (4.2), and a package
-that does not load fails the test.
+can name a file that is gone): `publish.yml`'s `test` job packs the package and loads it with pi's own loader (4.2),
+and a package that does not load fails the test.
 
-### 2.7 What the owner is told
+### 2.7 Issues and manual recovery
 
-One issue per release of the original, `follow: <V> — <state>`, updated in place, with a comment only when the state
-changes (a refusal that repeats every 3 hours says it once). The run is red for every state in this table.
+A failed publish opens or updates `publish: <version> — failed` from `publish.yml`'s `notify` job (`follow.sh
+report-publish`, 4.3). It is closed only by a live publish (not a dry run), once npm shows the version.
 
-The automation finds its issues by **the label `follow-bot` (checked on each issue, not only asked of the API), its
+`report-publish` finds its issues by **the label `follow-bot` (checked on each issue, not only asked of the API), its
 own author (`github-actions[bot]`) and a hidden key that is the body's very first line**
-(`<!-- follow-bot:key=follow:1.5.1 -->`; the second line holds the state, `<!-- follow-state: conflict -->`), over
-every page of issues, open and closed; never by title. A key anywhere else, in a quoted diff or log, counts for
-nothing. It never edits an issue someone else opened. A closed issue of the same key is reopened rather than
-duplicated. The failure issue is written first; the `README: after <V>` issue (its own key, `readme:<V>`) after it,
-and a failed write of either does not stop the other (the run is red). Text from upstream or from a log is cut to a
-budget (lists to 40 items of 300 characters, the log to its last 80 lines and 16 kB, the body to 60 kB).
+(`<!-- follow-bot:key=publish:105.0.1 -->`; the second line holds the state, `<!-- follow-state: failed -->`), over
+every page of issues, open and closed; never by title. A key anywhere else counts for nothing. It never edits an
+issue someone else opened. A closed issue of the same key is reopened rather than duplicated.
 
-| State | The issue gives |
-|---|---|
-| `conflict` | The files that conflicted. |
-| `check failed` | The step that failed (install, the packed package's load, typecheck, lint, tests) with its output, and whether the original's own tree fails the same step. |
-| `refused` | Each guard reason, and what accepting it means. |
-| `no release commit` | npm's `latest` has no single bump commit on the original's `main`, or is not a plain `X.Y.Z`. |
-| `land failed` | The candidate passed, the job `land` did not: see the run. |
-| `landed, publish not started` | `main` has the release, `publish.yml` could not be started: start it by hand. |
-| `publish not started` | `main` already had the release and npm lacked its version; `land` retried the publish and could not start `publish.yml`: start it by hand. |
-| `error` | The run failed before it had a result (a fetch, npm's registry): see the run. |
-
-A failed publish has its own issue, `publish: <version> — failed`, from `publish.yml` (4.3). It is closed only by a
-publish that is not a dry run, once npm shows the version. When a release lands, its open `follow:` issue, if any, becomes `follow: <V> — landed`.
-
-The issue is closed by the first run that finds `B` in `main` and `main`'s version on npm.
-
-**When a run stops, the automation stops.** On a conflict, a failed check or a refusal it writes its issue and does
-nothing more with that release; every later run finds the same state and says nothing new. There is **no scripted
-recovery**: taking such a release is done by hand, by the owner's staff, on request, and the issue carries no
-commands to run. (Until 2026-11-22 the issue and this section gave commands that ran the original's code in a
-container over the operator's whole checkout and pushed `HEAD` from it; both are removed.) The subcommands `merge`,
-`stamp` and `guard` of `follow.sh` stay, because `prepare` and the tests use them, and they refuse to run from inside
-the tree they merge; `stamp` ends with the guard, which checks the effective change (2.6), so a key added while
-resolving a conflict is refused.
+**Manual upstream merges.** Taking an upstream release (including resolving any conflict, failed check, or guard
+refusal) is done by hand, by the owner's staff, on request. The subcommands `select`, `merge`, `stamp` and `guard` of
+`follow.sh` stay for manual upstream syncs, and `merge`/`stamp` refuse to run from inside the tree they merge;
+`stamp` ends with the guard, which checks the effective change (2.6), so a key added while resolving a conflict is
+refused.
 
 ### 2.8 Does it land and publish by itself?
 
-**Yes, as designed:** a release of the original that has waited 24 hours, merges cleanly, passes the guard and the
-check, lands on `main` and is published to npm with no step by the owner.
-
-What that accepts, said plainly: the original's code is a third party's, and this extension handles the user's
-proxy address and client key. Tests find a broken release; they do not find a well-made hostile one. The wait, the
-guard and npm's provenance (6) narrow that; they do not close it. It is the same decision the owner made for
-Provimux, with the same upstream.
-
-If the owner wants a human step, there are two places for one, and they are not equal:
-
-- **At the landing** (the place that actually gates): `land` opens a pull request `follow: <V>` instead of pushing,
-  and the owner merges it. Git users and npm users both wait for him. One click per release of the original.
-- **At the publish only:** the environment `npm` gets the owner as required reviewer, or the trusted publisher is
-  left at staging only (4.2) and he approves each version on npm with 2FA. npm users wait; git users already have
-  the code from `main`. This gates the smaller half and is not recommended on its own.
+- **Upstream merges:** **no** (`.github/workflows/follow.yml` was retired on 2026-12-29). Upstream releases are
+  checked and merged manually before being pushed to `main`.
+- **npm publishing:** **yes.** Pushing a commit on `main` whose `package.json` version is not yet on npm triggers
+  `.github/workflows/publish.yml`, which runs the publish guard, tests the packed archive in an isolated container,
+  publishes to npm via OIDC trusted publishing, and creates the `v<version>` tag and GitHub release.
 
 ## 3. Versions
 
@@ -435,15 +369,15 @@ In one place: `"version"` in `package.json` on `main` (and its two copies in `pa
 what npm gets; nothing is stamped at publish time.
 
 - **The original's bump commits never conflict there**, because that key is the fork's by rule (2.5).
-- **A new base:** `follow` writes `<base>.1` in the commit `R`.
+- **A new base:** `follow.sh stamp` writes `<base>.1` in the commit `R`.
 - **The fork's own release:** whoever makes it raises the third number (`npm version patch --no-git-tag-version`
   does exactly that), adds the changelog entry, and pushes `main`. `publish.yml` publishes it. A push that leaves
   the version alone publishes nothing to npm (git installs still get it).
 - **The base is never written down.** It is read from git (2.1), and the guard requires the number to agree with
-  it, in `follow` and in `publish`.
+  it, in `follow.sh guard` and in `publish.yml`.
 
-`R` also prepends the changelog entry: `## <version>`, then "From pi-cliproxyapi-provider `<V>` (merged
-automatically):" and the subjects of the original's commits in the release, bump commits left out. The subjects are
+`R` also prepends the changelog entry: `## <version>`, then "From pi-cliproxyapi-provider `<V>`:" and the subjects of
+the original's commits in the release, bump commits left out. The subjects are
 the original's text: written as plain list items, escaped, cut to one line each, evaluated by nothing.
 
 When an update lands, any commits of the fork that were on `main` but not yet released go out with it. `main` is
@@ -480,13 +414,13 @@ Read on 2026-11-21 in npm's documentation (9).
 It publishes **the version `main` names, if npm does not have it**. It reads state, not events, so a rerun is
 always safe.
 
-Triggers: `push` to `main` (the owner's pushes), `workflow_dispatch` (how `follow` starts it, and "publish now").
+Triggers: `push` to `main` (the owner's pushes), `workflow_dispatch` ("publish now" or dry run by hand).
 One run at a time, never cancelled midway.
 
 | Job | What it does | What it runs | Permissions |
 |---|---|---|---|
 | `plan` | Names `main`'s version first, from git alone, so that every outcome, an early refusal included, reaches `notify`. Refuses an `.npmrc` anywhere in the tree before npm runs on it (only the version check, 6.1, comes first). Asks npm, from a neutral folder with no configuration and `--registry=https://registry.npmjs.org/`, whether it has that version: yes, nothing to publish, go to `tag`. Otherwise the publish guard (below). | git, `jq`, `npm view`, `npm pack --dry-run --ignore-scripts`. No repository code. | `contents: read` |
-| `test` | Writes that commit's tree with `git checkout-index` to a folder of its own (no `.git`; the workspace, whose `.git` the checkout action's cleanup opens afterwards with a credential, is never given to the container). In the same container as `follow`'s tests: `npm pack` of the clean tree, before anything is installed; then, on the runner and still before any dependency code runs, that archive's sha512 recorded as the job's output and the archive uploaded as the artifact `publish-archive` ("The tested archive", below); `npm ci`; that archive loaded by pi (below); `npm run check`, on the lockfile's pi (below). | **The repository's code and dev dependencies**, in the container. | `contents: read` |
+| `test` | Writes that commit's tree with `git checkout-index` to a folder of its own (no `.git`; the workspace, whose `.git` the checkout action's cleanup opens afterwards with a credential, is never given to the container). In an isolated container (pinned `node:24` image): `npm pack` of the clean tree, before anything is installed; then, on the runner and still before any dependency code runs, that archive's sha512 recorded as the job's output and the archive uploaded as the artifact `publish-archive` ("The tested archive", below); `npm ci`; that archive loaded by pi (below); `npm run check`, on the lockfile's pi (below). | **The repository's code and dev dependencies**, in the container. | `contents: read` |
 | `publish` | Needs `plan` and `test`. Checks out the commit with no stored credential. Takes **the archive `test` packed, loaded and checked** (`follow.sh archive`, below). Then **in one step** checks that archive's sha512 again, that the tree is clean and that the live `main` is still that commit, and runs `npm publish --ignore-scripts --access public --registry https://registry.npmjs.org/ <that archive>`. | `git`, the npm CLI, the run's own scripts (`follow.sh archive`, `tarball.mjs`). **No code of the package:** no `npm ci`, no lifecycle script, no build, no pack. | `id-token: write`, `contents: read`, `actions: read` (the artifact); environment `npm` |
 | `tag` | `follow.sh tag`: the tag `v<version>` at the commit just published, which must be in the live `main` and whose `package.json` must name that version, and the GitHub release with the changelog entry; a missing release is made even when the tag exists. When the version was already on npm (repair), the commit npm recorded (`gitHead`), else the existing tag, each only if it is in the live `main` **and its `package.json` names the version**; with neither, the job **fails** and `notify` tells the owner to make the tag. An annotated tag is followed to its commit. | git, `gh`, `npm view`, the run's own script. | `contents: write`; environment `main-only` |
 | `notify` | After a failure: the issue `publish: <version> — failed` (`publish: unknown — failed` when `main`'s version is not plain). After a success that is not a dry run, and only once npm shows the version, it closes that issue. npm lists a version a while after its upload, so `notify` asks again every 30 s for up to 15 minutes (`FOLLOW_NPM_SHOW_WAIT`, `FOLLOW_NPM_SHOW_POLL`); only a version still missing then counts as a failed publish. | The run's own script, `gh`, `npm view`. | `issues: write`; environment `main-only` |
@@ -503,7 +437,7 @@ One run at a time, never cancelled midway.
   `CHANGELOG.md`, and it holds every extension `pi.extensions` registers (a nested `.npmignore` cannot leave one
   out).
 
-**The packed package loads** (the `test` job, and `follow`'s `test (candidate)` before landing). **Before
+**The packed package loads** (the `test` job before publishing). **Before
 `npm ci`**, a container packs the clean export (`npm pack --ignore-scripts`, the tree mounted read-only) into a
 folder of its own: what publication builds from the same commit, never a tree an install has written into (an
 install that generates a file under `extensions/` would otherwise make a package load that npm would ship without
@@ -513,12 +447,10 @@ as in 2.1) into a consumer folder of its own (`node_modules/pi-provimux`, nothin
 in only the package's `peerDependencies` from the tree's `node_modules` (what pi provides at run time), clears
 `HOME`, pi's agent folder and the `PROVIMUX_*` variables, and has **pi's own loader**
 (`discoverAndLoadExtensions` of `@earendil-works/pi-coding-agent`) load the package. Every registered extension must
-load with no error, or the job fails and nothing lands or is published. A file the extension imports that the
+load with no error, or the job fails and nothing is published. A file the extension imports that the
 tarball lacks fails here however the import is written (a template literal included); a comment naming a file
 that is gone does not. This replaced a scan of the source for imports. What it does not do: run the extension's
 commands or talk to a proxy; a module imported only later, on use, is not loaded.
-
-The same publish guard applies to every route: the owner's own pushes and `follow`'s landings alike.
 
 **The tested archive is the one published.** npm versions compress differently: on the same commit, npm 11.19.1 and
 11.5.1 pack the same 16 files, byte for byte, into archives with different sha512s. So `publish` never packs
@@ -527,7 +459,7 @@ the one file `pi-provimux-<version>.tgz`, records its sha512 as the job's output
 folder no container sees, from which `actions/upload-artifact` uploads it as `publish-archive` (its id and digest
 are the job's outputs too). Nothing of the package or its dependencies has run by then; the loads and checks that
 follow read the same bytes. `publish` runs `follow.sh archive` with those outputs: the artifact must be
-`publish-archive` of this run with that digest (as `land` takes `prepare`'s bundle, 2.4), hold that one file alone,
+`publish-archive` of this run with that digest, hold that one file alone,
 have the recorded sha512, and ship exactly the files npm packs from the commit, each with the commit's bytes
 (`tarball.mjs compare`, the check of 2.1). Anything else refuses, and nothing is published. The publishing step
 checks the sha512 once more, then runs `npm publish` on that file. With a file argument npm uploads the file's own
@@ -537,15 +469,14 @@ package the manifest names, and the provenance statement's subject is that name,
 sha512. The trusted publisher accepts it: every version since 105.0.2 was published this way.
 
 **The pi version.** `npm ci` gives the lockfile's pi, the latest (1.11.0); `peerDependencies` name the floor; the check step
-first names it (`npm ls @earendil-works/pi-ai @earendil-works/pi-coding-agent`). `follow`'s `test (candidate)` runs
-the same steps, so that nothing lands that this test would refuse. A change to that pi is a change to a lockfile
-entry the root's peers reach, so the original cannot make it without the owner (2.6).
+first names it (`npm ls @earendil-works/pi-ai @earendil-works/pi-coding-agent`). A change to that pi is a change to a
+lockfile entry the root's peers reach, so `follow.sh guard` requires explicit owner approval (2.6).
 
 The file keeps its name and the publish job its environment `npm`: the trusted publisher names both.
 
 **The environments** (GitHub, 6.3): `npm` for the job `publish`, which the trusted publisher names; `main-only` for
-`tag` and `notify` here and `land` and `report` in `follow.yml`. Both admit the branch `main` alone; no secret; no
-reviewer (unless the owner chooses the human step of 2.8). No job runs on a tag ref (the tag job makes the tag
+`tag` and `notify` in `publish.yml`. Both admit the branch `main` alone; no secret; no
+reviewer. No job runs on a tag ref (the tag job makes the tag
 through the API from a `main` run), so neither environment has, or needs, a tag pattern.
 
 **The npm CLI:** Node 24 from `actions/setup-node`, pinned; the job asserts `npm --version` is at least 11.5.1 and
@@ -568,15 +499,15 @@ hand.
 **Taking a release back.** pi installs a version only when it is *greater* than the installed one, so moving
 `latest` back helps new installs only. The fix is always a new, greater version: revert on `main`
 (`git revert -m 1 <M>` for a merged release), raise the third number, push. `npm deprecate pi-provimux@<bad> "…"`
-marks the bad one. To stop following meanwhile: `gh workflow disable follow.yml -R ngvoicu/pi-provimux`. A reverted
-merge stays merged for git: the original's next release is then merged by hand (2.7), reverting the revert first.
+marks the bad one. A reverted merge stays merged for git: the original's next release is then merged by hand (2.7),
+reverting the revert first.
 
 ### 4.4 Settings outside the repository
 
 Made once (2026-11-22); the commands rebuild or check them.
 
-1. **The two environments** (GitHub), each admitting the branch `main` alone (6.3). Before any run of either
-   workflow, they must exist with this rule: a job that names an environment GitHub does not know makes GitHub
+1. **The two environments** (GitHub), each admitting the branch `main` alone (6.3). Before any run of `publish.yml`,
+   they must exist with this rule: a job that names an environment GitHub does not know makes GitHub
    create it with no rule.
    ```sh
    gh api -X PUT repos/ngvoicu/pi-provimux/environments/npm \
@@ -606,31 +537,26 @@ There is no secret to store on GitHub.
 
 ### 4.5 The dry-run switch
 
-Both workflows have an input `dry_run` (`yes` or `no`, default `no`) and the line
-`DRY_RUN: ${{ inputs.dry_run || 'no' }}`. A run by hand chooses; a scheduled `follow` run and a `push` to `main` have
-no input and take the fallback, `no`: **they are live.** A dry run is one started by hand:
-`gh workflow run follow.yml -R ngvoicu/pi-provimux --ref main -f dry_run=yes` (or `publish.yml`).
+`publish.yml` has an input `dry_run` (`yes` or `no`, default `no`) and the line
+`DRY_RUN: ${{ inputs.dry_run || 'no' }}`. A run by hand chooses; a `push` to `main` has
+no input and takes the fallback, `no`: **it is live.** A dry run is one started by hand:
+`gh workflow run publish.yml -R ngvoicu/pi-provimux --ref main -f dry_run=yes`.
 
-In a dry run everything is checked and nothing changes: `follow`'s `land` fetches and rechecks the candidate, checks
-the push with `git push --dry-run`, and says what it would push and start; `publish` runs every check and
+In a dry run everything is checked and nothing changes: `publish` runs every check and
 `npm publish --dry-run` on the tested archive, run with `ACTIONS_ID_TOKEN_REQUEST_URL`,
 `ACTIONS_ID_TOKEN_REQUEST_TOKEN` and `NPM_ID_TOKEN` removed from its environment: npm asks for the OIDC token before
 it looks at `--dry-run`, and without those variables it skips that exchange (npm 11.20.0, `lib/utils/oidc.js`), so
 nothing is exchanged and nothing uploaded; `tag` says which tag
-and release it would make. Failure issues are still written; a dry run never closes one, neither `follow`'s
-`report` nor `publish`'s `notify` (`DRY_RUN` unset counts as a dry run). The `publish` job still
+and release it would make. Failure issues are still written; a dry run never closes one
+(`DRY_RUN` unset counts as a dry run). The `publish` job still
 enters the environment `npm` and holds `id-token: write`; it uses neither.
 
-**The switch** is one commit: in `.github/workflows/follow.yml` and `.github/workflows/publish.yml`,
-`default: '…'` ("the switch (1 of 2)") and `inputs.dry_run || '…'` ("the switch (2 of 2)"), four lines in all.
-**To put the dry run back**, for example while a
-release of the original is in doubt, change the four lines back to `'yes'`, in one commit pushed by a person (the
-workflows' own token cannot change workflow files); or, at once and without a commit,
-`gh workflow disable follow.yml -R ngvoicu/pi-provimux` stops the scheduled runs. A single dry run without the
-commit: `gh workflow run follow.yml -R ngvoicu/pi-provimux --ref main -f dry_run=yes` (and `publish.yml`
-likewise).
+**The switch** is one commit: in `.github/workflows/publish.yml`,
+`default: '…'` ("the switch (1 of 2)") and `inputs.dry_run || '…'` ("the switch (2 of 2)"), two lines in all.
+**To put pushes back in dry-run mode**, change both lines back to `'yes'` in one commit pushed by a person.
+A single dry run without the commit: `gh workflow run publish.yml -R ngvoicu/pi-provimux --ref main -f dry_run=yes`.
 
-Before **any** run of either workflow, dry or not, the environments `npm` and `main-only` must exist with their
+Before **any** run of `publish.yml`, dry or not, the environments `npm` and `main-only` must exist with their
 branch rule (4.4, 6.3): a job that names an environment GitHub does not know makes GitHub create it with no
 rule.
 
@@ -640,8 +566,8 @@ rule.
 
 - **Where it runs:** on the owner's Forgejo (the NAS) only. GitHub reads `.github/workflows/` and never sees it.
   Forgejo, while `.forgejo/workflows/` exists, ignores `.github/workflows/` (as the site's workflow states and its
-  NAS shows, and Forgejo's documentation now says): on the NAS this is the only workflow, so `follow` and `publish`
-  never run there. **Every revision of this repository that has `.github/workflows/` without
+  NAS shows, and Forgejo's documentation now says): on the NAS this is the only workflow, so `publish`
+  never runs there. **Every revision of this repository that has `.github/workflows/` without
   `.forgejo/workflows/` has exactly one of two known files there**: `main`'s 105.0.1 revisions, whose only workflow is
   the tag-triggered `publish.yml` of `dad67d5` or of `ecce622` (blobs `67b7efe` and `96781b1`), each checking the
   server in both its jobs; the branch `follow`'s history was arranged so that it has none, and `test.sh` checks every
@@ -675,62 +601,54 @@ The Forgejo repository needs Actions switched on and a runner that serves `ubunt
 
 ## 6. Security
 
-### 6.1 Which jobs run the original's code
+### 6.1 Which jobs run repository code
 
 | Job | Runs | Token | Secrets | Can push or publish |
 |---|---|---|---|---|
-| `follow.yml` → `test (candidate)` | the merged tree: `npm ci`, `npm run check` | `contents: read` | none | no |
-| `follow.yml` → `test (original)` | the original's release alone | `contents: read` | none | no |
-| `publish.yml` → `test` | `main`: `npm ci`, `npm run check` | `contents: read` | none | no |
+| `publish.yml` → `test` | `main`: `npm ci`, `load.mjs`, `npm run check` | `contents: read` | none | no |
 
-These three are the only jobs that install dependencies or execute anything from the tree. None has `id-token`,
-none declares an environment, and there is no secret in the repository for them to find. The code runs **in a
+This is the only job that installs dependencies or executes anything from the tree. It has no `id-token`,
+declares no environment, and there is no secret in the repository for it to find. The code runs **in a
 container** (`node:24.22.3-bookworm-slim`, pinned by digest) that is given the network and two folders: the tree,
 written by `git checkout-index` into a folder of its own under `$RUNNER_TEMP` (no `.git`), and this run's
 `.github/follow` scripts, read-only. Never the workspace: its `.git` is what the checkout action's post-step opens,
 with the job's credential, after the dependency code is done; nothing a later step reads or runs is in a folder the
 container can write. Nothing of the runner: no `GITHUB_TOKEN`, no Actions runtime token (so no artifact or cache
 writes), no `GITHUB_*` file, no sudo, all capabilities dropped. No job uses a cache, and every `setup-node` has
-`package-manager-cache: false`. What leaves them is their conclusion and nothing else: no later job reads a file
-they wrote (2.4). The one exception is `publish.yml`'s `test`, whose archive `publish` uploads: it is fixed (its
-sha512 recorded, the archive uploaded) by steps on the runner before any dependency code runs, and `publish` checks
-it against that record and against the commit (4.2).
+`package-manager-cache: false`. The tested archive `publish` uploads is fixed (its sha512 recorded, the archive
+uploaded) by steps on the runner before any dependency code runs, and `publish` checks it against that record and
+against the commit (4.2).
 
-**No job that holds a credential installs dependencies or runs their scripts.** `npm ci` runs only in these three
-jobs, inside the container, which is the one place development dependencies and their install scripts run. The
-credentialed jobs (`land`, `report`, `plan`, `publish`, `tag`, `notify`, and `prepare` with its read token) run
-`npm view`, and `npm pack` / `npm publish` with `--ignore-scripts`, which install nothing; this was already so and
-needed no change. `test.sh` checks it in the workflows and in `follow.sh`.
+**No job that holds a credential installs dependencies or runs their scripts.** `npm ci` runs only in `test`,
+inside the container, which is the one place development dependencies and their install scripts run. The
+credentialed jobs (`plan`, `publish`, `tag`, `notify`) run `npm view`, and `npm pack` / `npm publish` with
+`--ignore-scripts`, which install nothing. `test.sh` checks it in `publish.yml` and in `follow.sh`.
 
-**`--ignore-scripts` is not enough on npm 10, so the follow scripts hold two more locks.** npm 10.9.3 (Node
+**`--ignore-scripts` is not enough on npm 10, so `follow.sh` holds two more locks.** npm 10.9.3 (Node
 22.19.0's) still starts a tree's `prepare` script on `npm pack --dry-run --ignore-scripts`, even with
-`npm_config_ignore_scripts=true`. That shell inherits the caller's environment, so `GH_TOKEN` in `land`'s
-environment would reach upstream code. npm 11.19.1 starts no hook.
+`npm_config_ignore_scripts=true`. That shell inherits the caller's environment. npm 11.19.1 starts no hook.
 1. **One helper for every npm call** (`follow.sh`'s `npm_env`; `nodetar.mjs` does the same). npm runs from a
    neutral folder with `env -i`, given only `PATH`, a throwaway `HOME`, `npm_config_userconfig` and
    `npm_config_globalconfig` pointing at empty files, `npm_config_ignore_scripts=true` and the registry. No
    `GH_TOKEN`, `GITHUB_TOKEN`, `NODE_AUTH_TOKEN`, `ACTIONS_*` or any other variable reaches npm, or anything it
    starts.
 2. **npm 11.5.1 or later, or no run.** At the top of the dispatcher, **every command** first checks
-   `npm --version`. That includes `merge`, which selects and dry-packs the release like `prepare`, and any unknown
+   `npm --version`. That includes `merge`, which selects and dry-packs the release, and any unknown
    word. There is no list of commands to keep up to date; only a plain help (no command, `help`, `-h`, `--help`)
-   skips the check. Older npm stops the run with the reason, before any other npm call. Every job that runs
-   `follow.sh` sets up Node 24 with `actions/setup-node` first, and `test.sh` checks this. In `test (candidate)`
-   that is on the host, only for this check, before the candidate's tree is written out; its code still runs only
-   in the container.
+   skips the check. Older npm stops the run with the reason, before any other npm call. Every job in `publish.yml`
+   that runs `follow.sh` sets up Node 24 with `actions/setup-node` first, and `test.sh` checks this.
 
 **What remains:** the container has the network (npm needs it), so code in it can reach anything public; the
 runner around it still holds its runtime credential, which a container escape would expose; and the job's own
-token (`contents: read`, `actions: read`) is used by the step before, outside the container.
+token (`contents: read`) is used by the checkout step before, outside the container.
 
 The jobs that can change something run none of that code:
 
 | Job | Can | Runs |
 |---|---|---|
-| `follow.yml` → `land` | push `main` (fast-forward), start `publish.yml` (environment `main-only`) | git, `gh`, the run's scripts (recheck) |
-| `publish.yml` → `publish` | publish to npm (OIDC, environment `npm`, `main` only) | git, the npm CLI with `--ignore-scripts` |
-| `publish.yml` → `tag` | create a `v*` tag and a release (environment `main-only`, live `main` only) | git, `gh`, the run's script |
-| `report`, `notify` | write issues (environment `main-only`) | the run's own script, `gh` |
+| `publish.yml` → `publish` | publish to npm (OIDC, environment `npm`, `main` only) | git, the npm CLI with `--ignore-scripts`, `follow.sh archive` |
+| `publish.yml` → `tag` | create a `v*` tag and a release (environment `main-only`, live `main` only) | git, `gh`, `follow.sh tag` |
+| `publish.yml` → `notify` | write publish failure issues (environment `main-only`) | `follow.sh report-publish`, `gh` |
 
 There is no `pull_request_target` workflow and none is added. A workflow run for a pull request from a fork gets a
 read-only token and no `id-token`.
@@ -763,20 +681,21 @@ In the order a commit meets them:
    bad release is answered by a greater version (4.3).
 
 **What is left, and accepted by the owner.** Hostile code that merges cleanly, touches only existing source files,
-passes the tests and survives a day in public lands on `main` (git installs get it at their next
-`pi update --extension git:github.com/ngvoicu/pi-provimux`) and is published to npm. Nothing automatic sees it. A merge also makes the original's whole history reachable from
-`main`: an intermediate change the original later reverted stays in git history even though the guard, which
-compares trees, never sees it in the installed files.
+passes the tests and survives a day in public would still reach `main` and npm if merged and pushed without manual
+review spotting it. A merge also makes the original's whole history reachable from `main`: an intermediate change
+the original later reverted stays in git history even though the guard, which compares trees, never sees it in the
+installed files.
 
-**The owner's decision, 2026-11-22:** "make it fully automatic and write tests". Landing and publishing stay
-unattended: no pull request and no approval step (2.8's human steps are not taken). The security review of
-2026-11-22 (finding 1) found this residual risk; the owner accepts it. What narrows it, all automatic: only npm
-releases, bound byte for byte and both ways to their commit (2.1); the 24-hour wait; an exact list of paths and no
-new file without him; no runtime, optional or peer dependency, no lockfile entry users would get, no install script
-of the package itself and no check configuration changing without him (2.5, 2.6); development dependencies only on
-the terms below; the fork's tests, its changes to the original's tests included, kept; the original's code run in
-a container without the runner's credentials (6.1); the delivered package loaded by pi before it lands and before
-it is published (4.2); and the changelog entry and release of every update.
+**The owner's decision, 2026-11-22 (superseded for landing on 2026-12-29):** originally "make it fully automatic
+and write tests" (the security review of 2026-11-22, finding 1, noted the residual risk of unattended landing). On
+2026-12-29 `.github/workflows/follow.yml` was retired, so upstream syncs and pushes to `main` are now manual while
+npm publishing (`publish.yml`) stays automated on push to `main`. What narrows the risk before and during publish:
+only npm releases, bound byte for byte and both ways to their commit (2.1); the 24-hour wait; an exact list of paths
+and no new file without explicit approval; no runtime, optional or peer dependency, no lockfile entry users would
+get, no install script of the package itself and no check configuration changing without approval (2.5, 2.6);
+development dependencies only on the terms below; the fork's tests, its changes to the original's tests included,
+kept; repository code run in a container without the runner's credentials (6.1); the delivered package loaded by pi
+before it is published (4.2); and the changelog entry and release of every update.
 
 **Development dependencies, decided 2026-11-22 as part of the same acceptance, and narrowed the same day.** This is
 the one exception to "no dependency changes without him", and it holds only on these terms (2.6): a lockfile entry
@@ -794,18 +713,18 @@ install so configured gets them, install scripts included. npm installs (`pi ins
 affected. Today this covers 84 of the lock's 205 entries; the other 121, reached from the root's peers, stop
 for the owner.
 
-Two more residual points: the test jobs' result is produced by the code they run, so a hostile release can make
-its own tests pass (they guard against breakage, not intent); and whoever can push to this repository can publish,
-by pushing a new version to `main`. That is the owner alone: the repository has no collaborators.
+Two more residual points: `publish.yml`'s `test` job result is produced by the code it runs, so a hostile release
+can make its own tests pass (they guard against breakage, not intent); and whoever can push to this repository can
+publish, by pushing a new version to `main`. That is the owner alone: the repository has no collaborators.
 
 ### 6.3 Settings the design relies on
 
-- **Ruleset on `main`:** no force push, no deletion. (No required pull request: `land` pushes directly.)
+- **Ruleset on `main`:** no force push, no deletion.
 - **Ruleset on tags `v*`:** no update, no deletion.
 - **Environments `npm` and `main-only`:** each with a deployment-branch policy that admits the branch `main` alone
   (custom policies, one policy `main` of type `branch`; the `gh api` commands are in 4.4); no secret, no
   reviewer. `npm` holds the job `publish` (`id-token: write`); `main-only` holds every other job that can write:
-  `land` and `report` (`follow.yml`), `tag` and `notify` (`publish.yml`). The jobs that only read declare none. No
+  `tag` and `notify` (`publish.yml`). The jobs that only read declare none. No
   job runs on a tag ref, so neither needs a tag pattern; if a workflow ever published from a tag, its environment
   would need a `type=tag` policy for `v*`, which would also admit any `v*` tag ref anyone with push access creates.
   **What this binds outside the YAML, and what it does not.** GitHub refuses a job that names one of these
@@ -814,8 +733,7 @@ by pushing a new version to `main`. That is the owner alone: the repository has 
   publish: that binding holds even against a branch whose workflow drops the `environment:` line. The
   `GITHUB_TOKEN`'s write permissions are not bound that way: a branch's workflow that omits the environment still
   gets the permissions it asks for, for that run. That requires push access to the repository (the owner alone),
-  which can write `main` directly anyway. The in-job `GITHUB_REF` check stays in every job. Each job in an
-  environment records a deployment on GitHub (one per `report` run, every 3 hours); that is noise, not a cost.
+  which can write `main` directly anyway. The in-job `GITHUB_REF` check stays in every job.
 - **Issues:** on (they are off today, as on every GitHub fork).
 - **Repository secrets:** none, ever. A workflow that needs one is a change to this design.
 - **npm:** 2FA on the account; trusted publisher as in 4.4; tokens disallowed for the package.
@@ -834,8 +752,11 @@ itself and leaves extensions as they are; `pi update --all` updates both.
 
 ## 8. The owner's choices
 
-- A clean, passing update lands and is published by itself, as Provimux's are (2.8); no pull request, no approval.
-- A release of the original waits 24 hours before it is taken; `no_wait` skips that by hand.
+- **2026-12-29:** Retired `.github/workflows/follow.yml` (the 3-hour upstream auto-sync/auto-land bot); upstream
+  releases are now checked and merged manually (using `.github/follow/follow.sh` `select`, `merge`, `stamp`, `guard`),
+  while keeping `.github/workflows/publish.yml` (npm OIDC trusted publishing) and `.forgejo/workflows/follow-github.yml`
+  (NAS mirror).
+- A release of the original waits 24 hours before `follow.sh select` takes it; `--no-wait` skips that by hand.
 - The numbering `105.0.1` (3.1): the base is in the number and it is a plain version.
 - The trusted publisher may `npm publish` directly (no staging).
 - pi 1.6.0 or newer only, and no code for the extension's own older versions or their files (2026-11-24).
@@ -881,45 +802,44 @@ workflows of a public repository are still disabled after 60 days without activi
 
 `bash .github/follow/test.sh` (or `test.sh clean conflict …` for some) builds an "original" with releases and a
 "fork" built on its 1.5.0 in a temporary folder, with a stub npm registry (`FOLLOW_NPM_DIR`, with each release's
-tarball), a stub `gh` and a fake `npm`; no network. It also reads the workflows as text for what a local run cannot
-exercise, and checks every commit's tree (12). `FOLLOW_TEST_SCRIPTS` and `FOLLOW_TEST_TREE` point it at another
-revision's scripts and tree. **Every case runs twice, side by side: with `GITHUB_ACTIONS` unset and with
-`GITHUB_ACTIONS=true`**, because the scripts behave differently inside Actions (runner commands);
-`FOLLOW_TEST_ACTIONS=unset` or `=true` runs one way only. It runs on macOS's bash 3.2 and on Linux (bash 5, GNU
-tools), offline, with real `npm` for `npm pack` only, and `follow.yml` runs it before every `prepare`. It is not
-part of `npm run check`, which only `package.json`'s `scripts` decide. What only GitHub can show (environments,
-mounts, the container steps) is checked as text in `workflows`.
+tarball), a stub `gh` and a fake `npm`; no network. It also reads `publish.yml` and `.forgejo/workflows/follow-github.yml`
+as text for what a local run cannot exercise, and checks every commit's tree (12). `FOLLOW_TEST_SCRIPTS` and
+`FOLLOW_TEST_TREE` point it at another revision's scripts and tree. **Every case runs twice, side by side: with
+`GITHUB_ACTIONS` unset and with `GITHUB_ACTIONS=true`**, because the scripts behave differently inside Actions
+(runner commands); `FOLLOW_TEST_ACTIONS=unset` or `=true` runs one way only. It runs on macOS's bash 3.2 and on
+Linux (bash 5, GNU tools), offline, with real `npm` for `npm pack` only. It is not part of `npm run check`, which
+only `package.json`'s `scripts` decide. What only GitHub can show (environments, mounts, the container steps) is
+checked as text in `workflows`.
 
 **Under npm older than 11.5.1** (npm 10), `follow.sh` refuses every command, and the suite takes that refusal as
 the expected outcome. `run` asserts it: exit 1, the reason, and no npm call but `--version`. The case's later
-assertions about what would follow are skipped and counted, and a group whose next steps build on a candidate stops
-there and says so. Cases that do not run `follow.sh` (e.g. `tarball.mjs`'s header checks) run in full.
+assertions about what would follow are skipped and counted, and a group whose next steps build on a merged commit
+stops there and says so. Cases that do not run `follow.sh` (e.g. `tarball.mjs`'s header checks) run in full.
 
 | Case | What it shows |
 |---|---|
 | `numbers` | `1.5.0` → `105.0`, `2.0.3` → `200.3`, back again; a minor of 100 and other forms refused. |
-| `clean` | A clean release: `M` (main and `B`), `R` (`105.1.1`, the changelog entry with the subjects escaped and the bump commits left out), the bot and `B`'s date, README the fork's, the bundle; by hand (`merge`, `stamp`, `guard`) the same commits. |
-| `rerun` | Two runs, and a copy at another hour, give the same candidate. |
-| `waiting` | A release 2 hours old waits, with the time it is taken; `no_wait` and a shorter wait take it. |
-| `states` | Up to date, not newer, not on npm, not plain, no bump commit, two bump commits, a minor of 100. |
-| `conflict` | A conflict in a source file lands nothing and leaves the work tree alone; by hand it stops, and after resolving `stamp` and `guard` finish. |
-| `manifest_conflict`, `manifest_merge` | `devDependencies` changed on both sides is a conflict; changed on one side each, a merge by hand gets both keys, `description` stays the fork's, tabs kept, and the guard refuses it. |
+| `clean` | A clean release via `merge` and `stamp` (with `guard`): `M` (main and `B`), `R` (`105.1.1`, the changelog entry with the subjects escaped and the bump commits left out), the deterministic identity and `B`'s date, README the fork's. |
+| `rerun` | Running `merge` and `stamp` on a second clone at another hour gives the same release commit. |
+| `waiting` | `select`: a release 2 hours old waits, with the time it is taken; `FOLLOW_NO_WAIT` and a shorter wait take it. |
+| `states` | `select`: up to date, not newer, not on npm, not plain, no bump commit, two bump commits, a minor of 100. |
+| `conflict` | A conflict in a source file stops `merge` (exit 3), leaving the conflict in the work tree; after resolving, `stamp` and `guard` finish. |
+| `manifest_conflict`, `manifest_merge` | `devDependencies` changed on both sides is a conflict; changed on one side each, `merge` gets both keys, `description` stays the fork's, tabs kept, and `stamp`'s guard refuses an unmatched lockfile. |
 | `refusals` | Each refusal: `LICENSE`, a workflow, a new top-level file, `vitest.config.ts`, `.npmrc`, `docs/`, a symbolic link, `dependencies`, a `postinstall`, `license`, a new key, `pi`, `files`, a package from another registry. |
 | `f2_release` | The header pre-scan, then npm's own `node-tar`. Pass: a per-file PAX path, and `npm pack`'s own `path`, `mtime` and `size`. A PAX file name (`docs/café.md`, packed by `npm pack`) reads as npm's, and its PAX keys are exactly `path`, `mtime`, `size`. Refused before extraction, also with an npm that has no `node-tar`: the review's global-against-per-file PAX size on `README.md`, a PAX size longer than its base header's (the hidden `globalThis.stolen`), a regular-file header carrying a link target, a PAX global header, GNU `L`/`K`, hard and symbolic links, a FIFO, a file or directory outside `package/`, `package/../x/`, a tree under another root, a dangling PAX header, trailing data, a gzip name, two gzip members, and each PAX key `npm pack` does not write (`linkpath`, `uid`, `gid`, `uname`, `gname`, `atime`, `ctime`, `charset`, `comment`, a second `path`, a `size` other than the header's). No bundled `node-tar` refuses. Also refused: npm's tarball with a changed file, with a file the commit lacks, **without a file the commit ships**, with a wrong integrity, or missing, and a rewritten bump commit. |
-| `f3_strings`, `f3_handoff`, `f3_links`, `f3_checker` | A version string with a line break adds no record; a hostile old-base version is never evaluated; a version input with a runner command is not echoed; runner commands are stopped; `fetch-candidate` prints exactly the commit on standard output with `GITHUB_ACTIONS` unset and true, the stop markers on standard error; a link where the merge writes is refused and nothing is written through it; a checker that fails is an error, not a pass. |
-| `f4_deps`, `f4_dev_lands` | Refused: a development dependency moved to `dependencies`; a changed peer, new `optionalDependencies`; an entry the root's peer reaches, changed (with install scripts), marked `dev` and changed, removed, or shadowed by a new nested `dev` entry; another package's tarball and digest under a development dependency's name; a link; a local-file development dependency with no entry; an entry installing another package than its declaration asks for (a stale same-version alias), an alias declaration whose entry installs the alias's own name, a git declaration; a short or missing integrity; a root entry unlike `package.json`; a lock with no root. Lands: a bump of two development dependencies, one with install scripts; a development alias (`npm:a@1.0.0`). |
-| `f5_paths`, `f5_pack`, `f5_load`, `f5_order` | A nested `.npmrc`, `.npmignore`, `.gitattributes`; `tsconfig.json`; a new extension file; a test the fork changed; a nested `.npmignore` leaving the registered extension out of the tarball; a comment naming a retired import is no refusal; `load.mjs` loads a packed package with its files, refuses one whose template-literal import the tarball lacks, and gives the package nothing but its peers; the test jobs' container steps, replayed in the workflow's order with an install that generates a file the extension needs, fail at the load, and pass with the file in the commit. |
-| `f6_refs` | `plan`, `land`, `tag` refuse `refs/heads/Main` and a tag ref. |
-| `f8_recovery` | `merge` from inside the tree refused; a hand merge carrying a refused change ends in the guard's refusal; a key added while resolving a conflict is refused (the effective manifest); no container or push command in the issues or this file; `plan` refuses an `.npmrc` before npm runs (only `--version`, from the neutral folder), runs npm from a neutral folder against the public registry, and refuses a publish tag in `publishConfig`. |
-| `f9_issues` | Past 350 issues; a contributor's issue with the bot's title and key untouched; the bot's closed issue reopened, not duplicated; the failure issue first, written even when the README issue fails; a 5000-line list kept under GitHub's limit; a README issue quoting the failure key, and a bot issue without the label, untouched. |
-| `f10_publish`, `f10_land` | A dry run closes nothing; a success without the version on npm closes nothing; a version npm shows only after a delay opens no issue, one it never shows opens `publish: <v> — failed` once the wait is over, and a dry run does not wait; an annotated tag at the commit passes; a missing release is made; no `gitHead` and no tag fails; a long changelog; a commit outside the live `main` is not tagged; a tag or `gitHead` at a commit of `main` naming another version is not taken; `plan` names the version when it refuses an `.npmrc`; a failed retry dispatch is red with an issue; a failed dispatch is `dispatch-failed`, never `landed`; a tampered candidate is refused by `land` and nothing is pushed; `main` moved during the push is `moved`. |
+| `f3_strings`, `f3_links`, `f3_checker` | A version string with a line break adds no record; a hostile old-base version is never evaluated; a version input with a runner command is not echoed; runner commands are stopped; a link where the merge writes is refused and nothing is written through it; a checker that fails is an error, not a pass. |
+| `f4_deps`, `f4_dev_lands` | Refused: a development dependency moved to `dependencies`; a changed peer, new `optionalDependencies`; an entry the root's peer reaches, changed (with install scripts), marked `dev` and changed, removed, or shadowed by a new nested `dev` entry; another package's tarball and digest under a development dependency's name; a link; a local-file development dependency with no entry; an entry installing another package than its declaration asks for (a stale same-version alias), an alias declaration whose entry installs the alias's own name, a git declaration; a short or missing integrity; a root entry unlike `package.json`; a lock with no root. Passes: a bump of two development dependencies, one with install scripts; a development alias (`npm:a@1.0.0`). |
+| `f5_paths`, `f5_pack`, `f5_load`, `f5_order` | A nested `.npmrc`, `.npmignore`, `.gitattributes`; `tsconfig.json`; a new extension file; a test the fork changed; a nested `.npmignore` leaving the registered extension out of the tarball; a comment naming a retired import is no refusal; `load.mjs` loads a packed package with its files, refuses one whose template-literal import the tarball lacks, and gives the package nothing but its peers; `publish.yml`'s `test` job container steps, replayed in order with an install that generates a file the extension needs, fail at the load, and pass with the file in the commit. |
+| `f6_refs` | `plan`, `archive`, `tag` refuse `refs/heads/Main` and a tag ref. |
+| `f8_recovery` | `merge` from inside the tree refused; a hand merge carrying a refused change ends in the guard's refusal; a key added while resolving a conflict is refused (the effective manifest); no container or push command in `follow.sh` or this file; `plan` refuses an `.npmrc` before npm runs (only `--version`, from the neutral folder), runs npm from a neutral folder against the public registry, and refuses a publish tag in `publishConfig`. |
+| `f9_issues` | `report-publish` issue safety: past 350 issues; a contributor's issue with the bot's title and key untouched; the bot's closed issue reopened, not duplicated; reruns with the same state add no comment; an issue quoting the failure key in its body, and a bot issue without the label, untouched. |
+| `f10_publish` | A dry run closes nothing; a success without the version on npm closes nothing; a version npm shows only after a delay opens no issue, one it never shows opens `publish: <v> — failed` once the wait is over, and a dry run does not wait; an annotated tag at the commit passes; a missing release is made; no `gitHead` and no tag fails; a long changelog; a commit outside the live `main` is not tagged; a tag or `gitHead` at a commit of `main` naming another version is not taken; `plan` names the version when it refuses an `.npmrc`. |
 | `f11_mirror` | A tag the NAS refuses leaves `main` unmoved too; a tag named `origin/main` does not stand in for the branch; the mirror follows; in a reused workspace, a tag gone from GitHub is seen as on the NAS only; GitHub's `main` rewritten: the NAS's old `main` kept as `refs/nas-backup/main-<UTC time>`, `main` and the new tag GitHub's, GitHub untouched; a backup the server refuses leaves `main` unmoved; the NAS's `main` moved between the read and the push: the lease refuses, nothing changes. |
-| `workflows` | Read as text: every job's first step checks the exact ref, every job runs on GitHub only; every job that writes is in `main-only`, the OIDC job in `npm`, the others in none, and this file has the `gh api` commands for both; the version input checked; the test jobs in a container with no `setup-node` and no `git archive` (`test (candidate)`: one `setup-node`, for `follow.sh`'s npm gate, before the tree and any container); every job that runs `follow.sh` sets up Node 24 before it, mounting only the exported tree and the scripts, never the workspace; the clean tree packed read-only before `npm ci` and nothing packed after, and that archive given read-only to the loader, in `test (candidate)` and `publish`'s `test`; no cache; `land` by `follow.sh land`; no credentialed job (nor `follow.sh`) runs `npm ci`, `npm install` or `npm rebuild`, `npm pack` and `npm publish` only with `--ignore-scripts`, and the test jobs install only in the container (`npm ci`), and pack, `npm ci`, load, check on the lockfile's pi, in that order; `land`, `publish`, `tag` in one concurrency group; main checked in the publish step; the mirror atomic, qualified and pinned; every action pinned by SHA; `publish.yml`'s `test` records the archive's sha512 and uploads it before `npm ci`, and `publish` takes it by `follow.sh archive` by the test job's id and digest, packs nothing, checks the sha512 again in the publishing step, and publishes or dry-runs that file alone, the dry run without the OIDC request variables. |
+| `workflows` | Read as text: `follow.yml` is absent (retired); every `publish.yml` job's first step checks the exact ref and runs on GitHub only; every job that writes is in `main-only`, the OIDC job in `npm`, the others in none, and this file has the `gh api` commands for both; `publish.yml`'s `test` runs in a container with no `setup-node` and no `git archive`, mounting only the exported tree, archive folder, and scripts, never the workspace; the clean tree packed read-only before `npm ci` and nothing packed after, and that archive given read-only to the loader; no cache; every job that runs `follow.sh` sets up Node 24 before it; no credentialed job (nor `follow.sh`) runs `npm ci`, `npm install` or `npm rebuild`, `npm pack` and `npm publish` only with `--ignore-scripts`, and `test` installs only in the container (`npm ci`), in pack → `npm ci` → load → check order; `publish` and `tag` in one concurrency group; main checked in the publish step; the mirror atomic, qualified and pinned; every action pinned by SHA; `publish.yml`'s `test` records the archive's sha512 and uploads it before `npm ci`, and `publish` takes it by `follow.sh archive` by the test job's id and digest, packs nothing, checks the sha512 again in the publishing step, and publishes or dry-runs that file alone, the dry run without the OIDC request variables. |
 | `f12_history` | A commit with `.github/workflows/` but no `.forgejo/workflows/` has exactly `publish.yml`, one of the two known blobs of `main`'s 105.0.1 revisions; both are met in the history and run their two jobs on GitHub only; on a throwaway repository, another workflow beside it, a changed `publish.yml`, or the known bytes under another name fail the rule. |
-| `archive` | `follow.sh archive`: the tested archive is taken and its path alone printed; refused: a recorded sha512 of another archive (a digest mismatch, nothing written), the same files compressed again, another artifact digest, an artifact of another name, an artifact with another file, an archive whose files are not the commit's. |
+| `archive` | `follow.sh archive`: the tested archive is taken and its path alone printed (with `::stop-commands::` on stderr when `GITHUB_ACTIONS=true`); refused: a recorded sha512 of another archive (a digest mismatch, nothing written), the same files compressed again, another artifact digest, an artifact of another name, an artifact with another file, an archive whose files are not the commit's. |
 | `npm_gate` | Every command of `follow.sh`'s dispatcher, read from the script itself, and an unknown word, under a stand-in npm 10.9.3 with tokens in the environment: each exits 1 with the reason after exactly one `--version`, with no other npm call. The review's `merge` of a release whose tree has a `prepare` starts no hook and leaves the fork alone. `help`, `-h` and `--help` run without npm. |
-| `npm_boundary` | npm 10.9.3 (a stand-in that would start `prepare`) with tokens in the environment: `prepare` and `plan` stop at the version check, saying why, before any npm call, and no hook runs; 11.5.0 refused, 11.5.1 runs. An npm that starts `prepare` as npm 10 does, given synthetic `GH_TOKEN`, `GITHUB_TOKEN`, `NODE_AUTH_TOKEN`, `NPM_TOKEN`, `ACTIONS_*` and another variable: the upstream tree's and the fork's `prepare` and every npm call see none of them, only `PATH`, `HOME`, the two empty configurations, `ignore_scripts=true` and the registry. The real npm (11.5.1 or later) with tokens set and a `prepare` that prints its environment: no token. |
+| `npm_boundary` | npm 10.9.3 (a stand-in that would start `prepare`) with tokens in the environment: `select` and `plan` stop at the version check, saying why, before any npm call, and no hook runs; 11.5.0 refused, 11.5.1 runs. An npm that starts `prepare` as npm 10 does, given synthetic `GH_TOKEN`, `GITHUB_TOKEN`, `NODE_AUTH_TOKEN`, `NPM_TOKEN`, `ACTIONS_*` and another variable: the upstream tree's and the fork's `prepare` and every npm call see none of them, only `PATH`, `HOME`, the two empty configurations, `ignore_scripts=true` and the registry. The real npm (11.5.1 or later) with tokens set and a `prepare` that prints its environment: no token. |
 | `shape` | Candidates spoiled after the merge: the fork's own test changed, README changed, `R` changing another file or more than the version, a wrong version, a third commit, no merge. |
 | `readme` | The original's README change: the fork's README byte for byte, the diff kept; both sides changing it is no conflict. |
-| `report` | A conflict opens the issue (its key the first line, no recovery commands) and the README issue; a rerun writes no comment; a new state renames it with one comment; check failed with its log in a longer fence; dry run green; land failed; landed; up to date and published closes it only in a live run, never in a dry run; the publish issue opens and closes. |
 | `plan` | The publish guard: to publish, already published, first publish, a version of another form or base, a lifecycle script, an untracked file in the tarball, a dirty tree, an `.npmrc`. |

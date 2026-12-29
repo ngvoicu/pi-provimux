@@ -291,5 +291,5 @@ shared state uses a single global symbol: `Symbol.for("pi-provimux.runtime.v5")`
 
 ## Upstream tracking
 
-Release versioning (`<upstream major × 100 + minor>.<patch>.<fork release>`) and automated upstream tracking are
-documented in [docs/FOLLOWING.md](FOLLOWING.md).
+Release versioning (`<upstream major × 100 + minor>.<patch>.<fork release>`), manual upstream tracking, and npm
+publishing are documented in [docs/FOLLOWING.md](FOLLOWING.md).

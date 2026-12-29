@@ -51,7 +51,7 @@ SKIP=0
 GATED_CASE=''
 gated() { [[ -n $GATED_CASE && $GATED_CASE == "$CASE" ]] && SKIP=$((SKIP + 1)); }
 # past_gate: false (and says so) when the current case was refused by the npm gate; a group whose next steps build on
-# what follow.sh made (a candidate, a bundle) stops there: `past_gate || return 0`.
+# what follow.sh made (a merge commit) stops there: `past_gate || return 0`.
 past_gate() {
 	if [[ -n $GATED_CASE && $GATED_CASE == "$CASE" ]]; then
 		echo "  [$CASE] stops at the npm gate's refusal (asserted); the rest of the group needs npm 11.5.1 or later"
@@ -418,7 +418,10 @@ runc() { # runc CMD…: any command; output and exit code in RUN_OUT, RUN_RC
 }
 state() { jq -r '.state' "$OUT/result.json" 2>/dev/null || echo none; }
 field() { jq -r --arg k "$1" '.[$k] // "" | if type == "array" then .[] else tostring end' "$OUT/result.json" 2>/dev/null || true; }
-no_bundle() { if [[ -e $OUT/candidate.bundle ]]; then bad "$1: a bundle"; else ok; fi; }
+merge_stamp() {
+	run merge
+	if [[ $RUN_RC == 0 ]]; then run stamp; fi
+}
 
 # --- the cases ----------------------------------------------------------------------------------------------------
 t_numbers() {
@@ -435,16 +438,17 @@ t_clean() {
 	fresh clean
 	change extensions/lib.ts 'export const x = 3;' "fix: x is 3 *now* <b>@someone</b> (#45)"
 	release 1.5.1
-	run prepare
-	eq "$RUN_RC" 0 "prepare exits 0"
-	eq "$(state)" candidate "state"
-	eq "$(field new_version)" 105.1.1 "new version"
-	past_gate || return 0
-	local r m main
-	r=$(field candidate)
-	m=$(git rev-parse "$r^")
+	local main r m
 	main=$(git rev-parse HEAD)
-	eq "$(git rev-parse refs/follow/candidate)" "$r" "candidate ref"
+	run merge
+	eq "$RUN_RC" 0 "merge by hand"
+	past_gate || return 0
+	run stamp
+	eq "$RUN_RC" 0 "stamp by hand, with the guard: $RUN_OUT"
+	has "$RUN_OUT" "the guard passes" "stamp runs the guard"
+	eq "$(field new_version)" 105.1.1 "new version"
+	r=$(git rev-parse HEAD)
+	m=$(git rev-parse "$r^")
 	eq "$(git rev-list --parents -n 1 "$m" | cut -d' ' -f2-)" "$main $(git -C "$O" rev-parse HEAD)" "M's parents: main, B"
 	eq "$(git log -1 --format=%s "$m")" "Merge pi-cliproxyapi-provider 1.5.1" "M's message"
 	eq "$(git log -1 --format=%s "$r")" "pi-provimux 105.1.1 (pi-cliproxyapi-provider 1.5.1)" "R's message"
@@ -458,52 +462,41 @@ t_clean() {
 	eq "$(git diff --name-only "$m" "$r" | tr '\n' ' ')" "CHANGELOG.md package-lock.json package.json " "R's files"
 	local cl
 	cl=$(git show "$r:CHANGELOG.md")
-	has "$cl" "$(printf '# Changelog\n\n## 105.1.1\n\nFrom pi-cliproxyapi-provider `1.5.1` (merged automatically):')" "entry heading"
+	has "$cl" "$(printf '# Changelog\n\n## 105.1.1\n\nFrom pi-cliproxyapi-provider `1.5.1`:')" "entry heading"
 	has "$cl" '- fix: x is 3 \*now\* \<b\>\@someone\</b\> (\#45)' "subject, escaped"
 	hasnt "$cl" "bump version to 1.5.1" "bump commits left out"
 	has "$cl" "$(printf '\n## 105.0.1\n')" "the old entry stays"
 	eq "$(git diff "$main" "$r" -- package.json | grep -c '^[-+]	')" 2 "package.json: only the version line changes"
-	if [[ -s $OUT/candidate.bundle ]]; then ok; else bad "bundle"; fi
 	eq "$(field readme_changed)" false "README unchanged"
-	git clone -q --no-local "$F" "$T/clean/clone"
-	git -C "$T/clean/clone" fetch -q "$OUT/candidate.bundle" "+refs/follow/candidate:refs/follow/candidate"
-	eq "$(git -C "$T/clean/clone" rev-parse refs/follow/candidate)" "$r" "bundle fetch"
-	# By hand on the work tree: the same commits; stamp ends with the guard.
-	run merge
-	eq "$RUN_RC" 0 "merge by hand"
-	run stamp
-	eq "$RUN_RC" 0 "stamp by hand, with the guard: $RUN_OUT"
-	has "$RUN_OUT" "the guard passes" "stamp runs the guard"
-	eq "$(git rev-parse HEAD)" "$r" "by hand gives the same commits"
 }
 
 t_rerun() {
 	fresh rerun
 	change extensions/lib.ts 'export const x = 4;' "fix: x is 4"
 	release 1.5.1
-	run prepare
-	local first
-	first=$(field candidate)
-	run prepare
-	eq "$(field candidate)" "$first" "a rerun gives the same candidate"
 	cp -R "$F" "$T/rerun/fork2"
+	merge_stamp
+	eq "$RUN_RC" 0 "first merge and stamp"
+	past_gate || return 0
+	local first
+	first=$(git rev-parse HEAD)
 	cd "$T/rerun/fork2"
-	FOLLOW_NOW=$((NOW + 7200)) run prepare
-	eq "$(field candidate)" "$first" "another clone, later, the same candidate"
+	FOLLOW_NOW=$((NOW + 7200)) merge_stamp
+	eq "$RUN_RC" 0 "second clone merge and stamp"
+	eq "$(git rev-parse HEAD)" "$first" "another clone, later, the same candidate"
 }
 
 t_waiting() {
 	fresh waiting
 	change extensions/lib.ts 'export const x = 5;' "fix: x is 5"
 	release 1.5.1 2
-	run prepare
+	run select
 	eq "$RUN_RC" 0 "exit 0"
 	eq "$(state)" waiting "state"
 	eq "$(field ready_at)" "$(jq -rn --argjson s "$((NOW + 22 * 3600))" '$s | todate')" "taken 24 hours after npm's time"
 	has "$RUN_OUT" "it is taken from" "says when"
-	if git rev-parse -q --verify refs/follow/candidate >/dev/null; then bad "no candidate while waiting"; else ok; fi
-	FOLLOW_NO_WAIT=true run prepare
-	eq "$(state)" candidate "no_wait takes it now"
+	FOLLOW_NO_WAIT=true run select
+	eq "$(state)" take "no_wait takes it now"
 	FOLLOW_WAIT_HOURS=1 run select
 	eq "$(state)" take "a shorter wait"
 }
@@ -533,7 +526,7 @@ t_states() {
 	setver 1.5.9 && git add -A && commit "chore: oops"
 	setver 1.6.0 && git add -A && commit "chore: bump version to 1.6.0 again"
 	cd "$F"
-	run prepare
+	run select
 	eq "$(state)" no-release-commit "two bump commits"
 	has "$(field reason)" "2 commits" "says two"
 	eq "$(field fork_published)" true "the fork's version is on the stub npm"
@@ -542,7 +535,7 @@ t_states() {
 	npm_set @router-for-me/pi-cliproxyapi-provider 1.100.0 "1.100.0 48"
 	npm_done
 	cd "$F"
-	run prepare
+	run select
 	eq "$(state)" refused "minor 100"
 }
 
@@ -551,16 +544,10 @@ t_conflict() {
 	change extensions/index.ts "$(printf 'line 1\nline 2 (original 1.5.1)\nline 3')" "fix: line 2 again"
 	release 1.5.1
 	change extensions/index.ts "$(printf 'line 1\nline 2 (the fork)\nline 3')" "feat: the fork's line 2"
-	local main
-	main=$(git rev-parse HEAD)
-	run prepare
-	eq "$RUN_RC" 0 "prepare exits 0"
-	eq "$(state)" conflict "state"
-	eq "$(field conflicts)" "extensions/index.ts" "the file"
-	eq "$(git status --porcelain)" "" "the work tree is untouched by prepare"
-	if git rev-parse -q --verify refs/follow/candidate >/dev/null; then bad "no candidate"; else ok; fi
 	run merge
 	eq "$RUN_RC" 3 "merge by hand stops"
+	eq "$(state)" conflict "state"
+	eq "$(field conflicts)" "extensions/index.ts" "the file"
 	has "$(git diff --name-only --diff-filter=U)" extensions/index.ts "left in the work tree"
 	printf 'line 1\nline 2 (both)\nline 3\n' >extensions/index.ts
 	git add extensions/index.ts
@@ -577,7 +564,8 @@ t_manifest_conflict() {
 	release 1.5.1
 	jq --tab '.devDependencies.a = "1.2.0"' package.json >p && mv p package.json
 	git add -A && commit "chore: a 1.2.0"
-	run prepare
+	run merge
+	eq "$RUN_RC" 3 "merge stops on manifest conflict"
 	eq "$(state)" conflict "state"
 	eq "$(field conflicts)" "package.json devDependencies.a: changed on both sides" "the key"
 }
@@ -605,18 +593,17 @@ t_manifest_merge() {
 	hasnt "$RUN_OUT" 'the original changed `devDependencies`' "devDependencies themselves are no stop"
 }
 
-# refused NAME WANT SETUP…: the original makes a change in SETUP, releases 1.5.1; the guard must refuse with WANT,
-# and nothing is bundled.
+# refused NAME WANT SETUP…: the original makes a change in SETUP, releases 1.5.1; the guard must refuse with WANT.
 refused() {
 	local name=$1 want=$2
 	shift 2
 	fresh "refuse-$name"
 	"$@"
 	release 1.5.1
-	run prepare
+	merge_stamp
+	eq "$RUN_RC" 4 "$name: refused"
 	eq "$(state)" refused "$name: state ($(field conflicts))"
 	has "$(field reasons)" "$want" "$name: reason"
-	no_bundle "$name"
 }
 o_license() { change LICENSE "changed" "chore: licence"; }
 o_workflow() { change .github/workflows/x.yml "on: push" "ci: a workflow"; }
@@ -728,22 +715,28 @@ t_shape() {
 }
 
 t_readme() {
+	local main
 	fresh readme
 	change README.md "$(printf '# The original\n\nNew: Ultra Fast mode.\n')" "docs: ultra fast"
 	change extensions/lib.ts 'export const x = 7;' "fix: x is 7"
 	release 1.5.1
-	run prepare
-	eq "$(state)" candidate "state"
-	eq "$(git show "$(field candidate):README.md")" "$(git show HEAD:README.md)" "README byte for byte the fork's"
+	main=$(git rev-parse HEAD)
+	run merge
+	eq "$RUN_RC" 0 "merge passes"
+	has "$RUN_OUT" "$(cd "$OUT" && pwd)/readme.diff" "merge names the saved README diff"
+	run stamp
+	eq "$RUN_RC" 0 "stamp passes"
+	eq "$(git show HEAD:README.md)" "$(git show "$main:README.md")" "README byte for byte the fork's"
 	eq "$(field readme_changed)" true "README changed upstream"
 	has "$(cat "$OUT/readme.diff")" "+New: Ultra Fast mode." "the original's README diff"
 	fresh readme-both
 	change README.md "$(printf '# The original\n\nInstall: something else\n')" "docs: install"
 	release 1.5.1
 	change README.md "$(printf '# pi-provimux\n\nInstall: npm:pi-provimux, now with more\n')" "docs: the fork's install"
-	run prepare
-	eq "$(state)" candidate "both changed README: state"
-	eq "$(git show "$(field candidate):README.md")" "$(git show HEAD:README.md)" "both changed README: the fork's"
+	main=$(git rev-parse HEAD)
+	merge_stamp
+	eq "$RUN_RC" 0 "both changed README: merge and stamp pass"
+	eq "$(git show HEAD:README.md)" "$(git show "$main:README.md")" "both changed README: the fork's"
 }
 
 # --- finding 2: the commit is the release npm ships ------------------------------------------------------------
@@ -760,10 +753,9 @@ t_f2_release() {
 	pack_release "$(git rev-parse HEAD)" 1.5.1 "$FOLLOW_NPM_DIR"
 	git checkout -q main
 	cd "$F"
-	run prepare
+	run select
 	eq "$(state)" refused "a tarball with other bytes: refused"
 	has "$(field reasons)" 'tarball: "extensions/lib.ts" differs from the commit' "says which file"
-	no_bundle "tamper"
 	# A file npm ships that the commit lacks.
 	fresh f2-extra
 	release 1.5.1
@@ -773,7 +765,7 @@ t_f2_release() {
 	pack_release "$(git rev-parse HEAD)" 1.5.1 "$FOLLOW_NPM_DIR"
 	git checkout -q main
 	cd "$F"
-	run prepare
+	run select
 	eq "$(state)" refused "a tarball with a file the commit lacks: refused"
 	has "$(field reasons)" 'tarball: "extensions/extra.ts" is not in the commit' "says which file"
 	# A file the commit ships that npm's tarball lacks (the other way round).
@@ -783,10 +775,9 @@ t_f2_release() {
 	cd "$O"
 	pack_release "$(git rev-parse HEAD)" 1.5.1 "$FOLLOW_NPM_DIR" extensions/lib.ts
 	cd "$F"
-	run prepare
+	run select
 	eq "$(state)" refused "a tarball without a file the commit ships: refused"
 	has "$(field reasons)" 'tarball: the commit ships "extensions/lib.ts", npm'"'"'s tarball lacks it' "says which file"
-	no_bundle "lacks"
 	# Tar headers pass a strict pre-scan (headers.mjs) before npm's own node-tar extracts anything, so nothing that
 	# two node-tar versions read differently gets through: pax-size (a PAX size longer than the base header's: npm
 	# would install a hidden line), pax-conflict (the review's case, on README.md: a global and a per-file PAX size
@@ -803,7 +794,7 @@ t_f2_release() {
 		[[ $mode == pax-conflict ]] && target=README.md
 		PACK_MODE=$mode MKTAR_TARGET=$target pack_release "$(git rev-parse HEAD)" 1.5.1
 		cd "$F"
-		run prepare
+		run select
 		case $mode in
 		pax-size) want="\"package/$target\": its PAX size" ;;
 		pax-conflict) want='a global PAX header (g)' ;;
@@ -817,9 +808,8 @@ t_f2_release() {
 			eq "$(state)" refused "a tarball with a $mode header: refused"
 			has "$(field reasons)" "tarball: refused before extraction: " "$mode: refused before node-tar reads it"
 			has "$(field reasons)" "$want" "$mode: says why"
-			no_bundle "header-$mode"
 		else
-			eq "$(state)" candidate "a tarball with a $mode header naming the same file: read as npm reads it: $(field reasons)"
+			eq "$(state)" take "a tarball with a $mode header naming the same file: read as npm reads it: $(field reasons)"
 		fi
 	done
 	# A file name npm pack writes with a PAX header (non-ASCII), packed by npm itself: read the same as npm's.
@@ -884,14 +874,14 @@ t_f2_release() {
 	release 1.5.1
 	jq --arg i "$(fake_sri other)" '.integrity = $i' "$FOLLOW_NPM_DIR/_router-for-me_pi-cliproxyapi-provider@1.5.1.dist.json" >"$T/d" &&
 		mv "$T/d" "$FOLLOW_NPM_DIR/_router-for-me_pi-cliproxyapi-provider@1.5.1.dist.json"
-	run prepare
+	run select
 	eq "$(state)" refused "an integrity that does not match: refused"
 	has "$(field reasons)" "the tarball's sha512 is" "says so"
 	# No tarball for the version.
 	fresh f2-missing
 	release 1.5.1
 	rm "$FOLLOW_NPM_DIR/_router-for-me_pi-cliproxyapi-provider@1.5.1.dist.json"
-	run prepare
+	run select
 	eq "$(state)" refused "no tarball: refused"
 	# A rewritten branch: another commit that sets 1.5.1, with another tree, after npm's tarball was made.
 	fresh f2-rewritten
@@ -901,11 +891,11 @@ t_f2_release() {
 	change extensions/lib.ts 'export const x = "rewritten";' "fix: rewritten"
 	setver 1.5.1 && git add -A && commit "chore: bump version to 1.5.1"
 	cd "$F"
-	run prepare
+	run select
 	eq "$(state)" refused "a rewritten release commit: refused"
 }
 
-# --- finding 3: upstream strings, links before writes, checker failures, the recheck -----------------------------
+# --- finding 3: upstream strings, links before writes, checker failures ------------------------------------------
 t_f3_strings() {
 	fresh f3-records
 	cd "$O"
@@ -915,8 +905,8 @@ t_f3_strings() {
 	setver 1.5.0 && git add -A && commit "chore: back"
 	change extensions/lib.ts 'export const x = 9;' "fix: x is 9"
 	release 1.5.1
-	run prepare
-	eq "$(state)" candidate "an odd version upstream adds no record: $(field reason)"
+	run select
+	eq "$(state)" take "an odd version upstream adds no record: $(field reason)"
 	eq "$(field bump)" "$(git -C "$O" rev-parse HEAD)" "the real bump commit"
 	# The old base's version reaches arithmetic only when plain.
 	fresh f3-arith
@@ -932,46 +922,18 @@ t_f3_strings() {
 	npm_set @router-for-me/pi-cliproxyapi-provider 1.5.1 "1.5.1 48"
 	npm_done
 	cd "$F"
-	run prepare
+	run select
 	if [[ -e PWNED || -e $O/PWNED ]]; then bad "a version string was run"; else ok; fi
 	hasnt "$RUN_OUT" '[$(>PWNED' "the hostile version is not shown"
 	# The version asked for, with a line break and a runner command: checked before it is shown.
 	fresh f3-input
 	release 1.5.1
-	FOLLOW_VERSION=$'1.5.1\n::error::forged' run prepare
+	FOLLOW_VERSION=$'1.5.1\n::error::forged' run select
 	hasnt "$RUN_OUT" "::error::forged" "the input is not echoed"
 	eq "$(state)" no-release-commit "refused as not plain"
 	# Inside GitHub Actions, the script's output cannot carry runner commands.
 	GITHUB_ACTIONS=true run select
 	has "$(head -n 1 <<<"$RUN_OUT")" "::stop-commands::" "commands stopped first"
-}
-
-# The artifact hand-over: fetch-candidate prints exactly the commit on standard output, with GITHUB_ACTIONS unset
-# and true (the runner-command markers go to standard error).
-t_f3_handoff() {
-	fresh f3-handoff
-	gh_stub
-	change extensions/lib.ts 'export const x = 12;' "fix: x is 12"
-	release 1.5.1
-	run prepare
-	past_gate || return 0
-	local r d z=$T/f3-handoff/zip out ga
-	r=$(field candidate)
-	mkdir -p "$z"
-	cp "$OUT/candidate.bundle" "$z/"
-	(cd "$z" && zip -q -X a.zip candidate.bundle)
-	d=$( (sha256sum "$z/a.zip" 2>/dev/null || shasum -a 256 "$z/a.zip") | cut -d' ' -f1)
-	cp "$z/a.zip" "$GH_DIR/artifact.zip"
-	jq -n --arg d "sha256:$d" '{workflow_run: {id: 777}, name: "follow-candidate", expired: false, digest: $d}' >"$GH_DIR/artifact.json"
-	git clone -q --no-local "$F" "$T/f3-handoff/land"
-	cd "$T/f3-handoff/land"
-	for ga in '' true; do
-		out=$(GITHUB_ACTIONS=$ga GITHUB_RUN_ID=777 FOLLOW_OUT=$T/f3-handoff/out-$ga PATH="$T/gh/bin:$PATH" bash "$FOLLOW" fetch-candidate 4242 "$d" 2>/dev/null) || true
-		eq "$out" "$r" "standard output is exactly the commit (GITHUB_ACTIONS=${ga:-unset})"
-	done
-	out=$(GITHUB_ACTIONS=true GITHUB_RUN_ID=777 FOLLOW_OUT=$T/f3-handoff/out-e PATH="$T/gh/bin:$PATH" bash "$FOLLOW" fetch-candidate 4242 "$d" 2>&1 >/dev/null) || true
-	has "$out" "::stop-commands::" "the commands are still stopped, on standard error"
-	cd "$F"
 }
 
 t_f3_links() {
@@ -981,11 +943,11 @@ t_f3_links() {
 	ln -s "$T/victim" CHANGELOG.md
 	git add -A && commit "chore: a changelog that is a link"
 	release 1.5.1
-	run prepare
+	run merge
+	eq "$RUN_RC" 4 "a link where the merge writes: exit 4"
 	eq "$(state)" refused "a link where the merge writes: refused"
 	eq "$(cat "$T/victim")" "outside" "nothing written through the link"
 	has "$(field reasons)" 'CHANGELOG.md' "says which"
-	no_bundle "links"
 }
 
 t_f3_checker() {
@@ -1067,7 +1029,7 @@ o_both() { # o_both PACKAGE_JQ LOCK_JQ
 	commit "chore: package.json and the lockfile"
 }
 
-# The original bumps its development dependencies, one of them with install scripts: it lands.
+# The original bumps its development dependencies, one of them with install scripts: the guard passes.
 t_f4_dev_lands() {
 	fresh f4-dev-lands
 	jq --tab '.devDependencies.a = "1.1.0" | .devDependencies.b = "2.1.0"' package.json >p && mv p package.json
@@ -1077,17 +1039,17 @@ t_f4_dev_lands() {
 		package-lock.json >p && mv p package-lock.json
 	git add -A && commit "chore: bump a and b"
 	release 1.5.1
-	run prepare
-	eq "$(state)" candidate "a development dependency bump lands: $(field reasons)"
-	eq "$(git show "$(field candidate):package.json" | jq -c .devDependencies)" '{"a":"1.1.0","b":"2.1.0"}' "the new versions"
-	eq "$(git show "$(field candidate):package-lock.json" | jq -r '.packages["node_modules/b"].version, .packages["node_modules/b"].hasInstallScript')" \
+	merge_stamp
+	eq "$RUN_RC" 0 "a development dependency bump passes the guard: $(field reasons)"
+	eq "$(git show HEAD:package.json | jq -c .devDependencies)" '{"a":"1.1.0","b":"2.1.0"}' "the new versions"
+	eq "$(git show HEAD:package-lock.json | jq -r '.packages["node_modules/b"].version, .packages["node_modules/b"].hasInstallScript')" \
 		"$(printf '2.1.0\ntrue')" "the install-script dev entry, changed"
 	# A legitimate alias: node_modules/al installs a@1.0.0, the registry's tarball of a.
 	fresh f4-alias
 	o_both '.devDependencies.al = "npm:a@1.0.0"' '.packages[""].devDependencies.al = "npm:a@1.0.0" | .packages["node_modules/al"] = (.packages["node_modules/a"] + {name: "a"})'
 	release 1.5.1
-	run prepare
-	eq "$(state)" candidate "a development alias lands: $(field reasons)"
+	merge_stamp
+	eq "$RUN_RC" 0 "a development alias passes the guard: $(field reasons)"
 }
 
 # --- finding 5: paths, check configuration, the tarball, the fork's tests ----------------------------------------
@@ -1101,7 +1063,8 @@ t_f5_paths() {
 	fresh f5-forktest
 	change test/lib.test.ts "$(printf 'test 1\nline 2\nline 3\nline 4\nline 5 (original)')" "test: line 5"
 	release 1.5.1
-	run prepare
+	merge_stamp
+	eq "$RUN_RC" 4 "a test the fork changed: exit 4"
 	eq "$(state)" refused "a test the fork changed: refused"
 	has "$(field reasons)" "the fork's test \`test/lib.test.ts\`" "says which"
 }
@@ -1212,46 +1175,44 @@ job_containers() { # job_containers FILE JOB: each docker run's command after th
 t_f5_order() {
 	CASE=f5-order
 	local d=$T/f5-order j cmd n rc
-	local f=$TREE/.github/workflows/follow.yml p=$TREE/.github/workflows/publish.yml
-	for j in "$f test-candidate" "$p test"; do
-		for committed in no yes; do
-			rm -rf "$d"
-			mkdir -p "$d/tree/extensions" "$d/pack" "$d/bin" "$d/pi"
-			# The package: its extension reads a JSON file next to it.
-			jq -n '{name: "pkg-under-test", version: "1.0.0", type: "module", files: ["extensions"],
-				pi: {extensions: ["./extensions/index.js"]}, peerDependencies: {"@earendil-works/pi-coding-agent": "*"}}' >"$d/tree/package.json"
-			printf 'import { readFileSync } from "node:fs";\nconst s = JSON.parse(readFileSync(new URL("./generated-settings.json", import.meta.url), "utf8"));\nexport default function () {\n\treturn s;\n}\n' >"$d/tree/extensions/index.js"
-			if [[ $committed == yes ]]; then printf '{"generated": false}\n' >"$d/tree/extensions/generated-settings.json"; fi
-			# pi's loader, a stub (as in t_f5_load), and the fake npm ci that installs it and generates the asset.
-			pi_stub "$d/pi/@earendil-works/pi-coding-agent"
-			cat >"$d/bin/npm" <<-SH
-				#!/usr/bin/env bash
-				case "\$1" in
-				ci) mkdir -p node_modules && cp -R "$d/pi/@earendil-works" node_modules/ && printf '{"generated": true}\n' >extensions/generated-settings.json ;;
-				run | install | ls) exit 0 ;;
-				*) exec "$(command -v npm)" "\$@" ;;
-				esac
-			SH
-			chmod +x "$d/bin/npm"
-			n=0 rc=0
-			# shellcheck disable=SC2086 # file and job
-			while IFS= read -r cmd; do
-				n=$((n + 1))
-				cmd=$(sed -e 's|/tmp/pack|@TP@|g' -e 's|/pack|@PK@|g' -e 's|/follow|@FO@|g' -e 's|/w/|@W@/|g' <<<"$cmd")
-				cmd=${cmd//@TP@/$d/tmppack}
-				cmd=${cmd//@PK@/$d/pack}
-				cmd=${cmd//@FO@/$SCRIPTS}
-				cmd=${cmd//@W@/$d/tree}
-				RUN_OUT=$(cd "$d/tree" && PATH="$d/bin:$PATH" bash -c "$cmd" 2>&1) || rc=$?
-				((rc == 0)) || break
-			done < <(job_containers $j)
-			if [[ $committed == yes ]]; then
-				eq "$rc" 0 "$j: the asset in the commit: the job passes: $RUN_OUT"
-			else
-				yes_ test "$rc" -ne 0
-				has "$RUN_OUT" "pi could not load it" "$j: an asset only an install generates: the load fails (step $n)"
-			fi
-		done
+	local p=$TREE/.github/workflows/publish.yml
+	j="$p test"
+	for committed in no yes; do
+		rm -rf "$d"
+		mkdir -p "$d/tree/extensions" "$d/pack" "$d/bin" "$d/pi"
+		# The package: its extension reads a JSON file next to it.
+		jq -n '{name: "pkg-under-test", version: "1.0.0", type: "module", files: ["extensions"],
+			pi: {extensions: ["./extensions/index.js"]}, peerDependencies: {"@earendil-works/pi-coding-agent": "*"}}' >"$d/tree/package.json"
+		printf 'import { readFileSync } from "node:fs";\nconst s = JSON.parse(readFileSync(new URL("./generated-settings.json", import.meta.url), "utf8"));\nexport default function () {\n\treturn s;\n}\n' >"$d/tree/extensions/index.js"
+		if [[ $committed == yes ]]; then printf '{"generated": false}\n' >"$d/tree/extensions/generated-settings.json"; fi
+		# pi's loader, a stub (as in t_f5_load), and the fake npm ci that installs it and generates the asset.
+		pi_stub "$d/pi/@earendil-works/pi-coding-agent"
+		cat >"$d/bin/npm" <<-SH
+			#!/usr/bin/env bash
+			case "\$1" in
+			ci) mkdir -p node_modules && cp -R "$d/pi/@earendil-works" node_modules/ && printf '{"generated": true}\n' >extensions/generated-settings.json ;;
+			run | install | ls) exit 0 ;;
+			*) exec "$(command -v npm)" "\$@" ;;
+			esac
+		SH
+		chmod +x "$d/bin/npm"
+		n=0 rc=0
+		while IFS= read -r cmd; do
+			n=$((n + 1))
+			cmd=$(sed -e 's|/tmp/pack|@TP@|g' -e 's|/pack|@PK@|g' -e 's|/follow|@FO@|g' -e 's|/w/|@W@/|g' <<<"$cmd")
+			cmd=${cmd//@TP@/$d/tmppack}
+			cmd=${cmd//@PK@/$d/pack}
+			cmd=${cmd//@FO@/$SCRIPTS}
+			cmd=${cmd//@W@/$d/tree}
+			RUN_OUT=$(cd "$d/tree" && PATH="$d/bin:$PATH" bash -c "$cmd" 2>&1) || rc=$?
+			((rc == 0)) || break
+		done < <(job_containers "$p" test)
+		if [[ $committed == yes ]]; then
+			eq "$rc" 0 "$j: the asset in the commit: the job passes: $RUN_OUT"
+		else
+			yes_ test "$rc" -ne 0
+			has "$RUN_OUT" "pi could not load it" "$j: an asset only an install generates: the load fails (step $n)"
+		fi
 	done
 }
 
@@ -1261,8 +1222,8 @@ t_f6_refs() {
 	cd "$F"
 	GITHUB_REF=refs/heads/Main run plan
 	eq "$RUN_RC" 1 "plan from refs/heads/Main: refused"
-	GITHUB_REF=refs/heads/Main run land up-to-date "$(git rev-parse HEAD)"
-	eq "$RUN_RC" 1 "land from refs/heads/Main: refused"
+	GITHUB_REF=refs/heads/Main run archive 1 "$(printf '%064d' 0)" "$(fake_sri x)" "$(git rev-parse HEAD)" 105.0.1 "$T/f6-refs/dest"
+	eq "$RUN_RC" 1 "archive from refs/heads/Main: refused"
 	GITHUB_REF=refs/tags/v1 run tag 105.0.1 "$(git rev-parse HEAD)" false
 	eq "$RUN_RC" 1 "tag from a tag ref: refused"
 }
@@ -1307,9 +1268,9 @@ t_f8_recovery() {
 	run stamp
 	eq "$RUN_RC" 4 "a key added while resolving: refused"
 	has "$RUN_OUT" 'the merge adds `funding`' "says which"
-	# The issues carry no recovery commands: no container over the operator's checkout, no push from it.
-	hasnt "$(sed -n '/^by_hand() {/,/^}/p' "$FOLLOW")" 'docker run' "no container command in the issues"
-	hasnt "$(sed -n '/^by_hand() {/,/^}/p' "$FOLLOW")" 'git push' "no push command in the issues"
+	# follow.sh carries no container or push commands.
+	hasnt "$(cat "$FOLLOW")" 'docker run' "no container command in follow.sh"
+	hasnt "$(cat "$FOLLOW")" 'git push' "no push command in follow.sh"
 	if [[ -f $TREE/docs/FOLLOWING.md ]]; then
 		hasnt "$(cat "$TREE/docs/FOLLOWING.md")" 'HEAD:main' "FOLLOWING.md: no push of HEAD"
 		hasnt "$(cat "$TREE/docs/FOLLOWING.md")" '-v "$PWD' "FOLLOWING.md: no container over the checkout"
@@ -1389,7 +1350,6 @@ gh_stub() {
 			esac ;;
 		"issue create")
 			t=$(arg --title "$@"); b=$(cat "$(arg --body-file "$@")"); l=$(arg --label "$@")
-			case "$t" in *"${GH_FAIL_CREATE:-@@none@@}"*) exit 1 ;; esac
 			jq --arg t "$t" --arg b "$b" --arg l "$l" '. + [{number: ((map(.number) | max // 0) + 1), title: $t, body: $b, state: "open",
 				user: {login: "github-actions[bot]"}, labels: [{name: $l}]}]' "$G/issues.json" >"$G/i.t" && mv "$G/i.t" "$G/issues.json" ;;
 		"issue edit")
@@ -1401,7 +1361,6 @@ gh_stub() {
 		"issue list")
 			st=$(arg --state "$@"); lim=$(arg --limit "$@")
 			jq --arg s "${st:-open}" --argjson n "${lim:-30}" '[.[] | select($s == "all" or .state == $s) | {number, title, body, state: (.state | ascii_upcase)}] | .[:$n]' "$G/issues.json" ;;
-		"workflow run") [ -z "${GH_FAIL_DISPATCH:-}" ] ;;
 		"release view") grep -Fxq "$3" "$G/releases" ;;
 		"release create") echo "$3" >>"$G/releases" ;;
 		*) exit 1 ;;
@@ -1417,114 +1376,48 @@ gh_stub() {
 	rm -f "$T/gh/label"
 }
 gh_run() { PATH="$T/gh/bin:$PATH" run "$@"; }
-bot() { jq -r --arg p "$1" '[.[] | select(.user.login == "github-actions[bot]" and (.title | startswith($p)))]' "$GH_ISSUES"; }
-
-t_report() {
-	fresh report
-	gh_stub
-	change extensions/index.ts "$(printf 'line 1\nline 2 (original 1.5.1)\nline 3')" "fix: line 2 again"
-	change README.md "readme of 1.5.1" "docs: readme"
-	release 1.5.1
-	change extensions/index.ts "$(printf 'line 1\nline 2 (the fork)\nline 3')" "feat: the fork's line 2"
-	run prepare
-	past_gate || return 0
-	rm "$OUT/readme.diff" # the report job has only the result
-	gh_run report
-	eq "$RUN_RC" 1 "a conflict is red"
-	eq "$(bot "follow:" | jq -r '.[].title')" "follow: 1.5.1 — conflict" "the follow issue"
-	eq "$(bot "README:" | jq -r 'length')" 1 "the README issue"
-	has "$(bot "README:" | jq -r '.[0].body')" "+readme of 1.5.1" "the README diff, from the result"
-	has "$(bot "follow:" | jq -r '.[0].body')" "by the owner's staff, on the owner's request" "recovery is by hand, on request"
-	hasnt "$(bot "follow:" | jq -r '.[0].body')" "docker run" "no container command"
-	hasnt "$(bot "follow:" | jq -r '.[0].body')" "git push" "no push command"
-	eq "$(bot "follow:" | jq -r '.[0].body' | head -n 1)" "<!-- follow-bot:key=follow:1.5.1 -->" "the key is the body's first line"
-	: >"$GH_LOG"
-	gh_run report
-	eq "$(grep -c '^issue create' "$GH_LOG" || true)" 0 "a rerun opens nothing"
-	eq "$(grep -c '^issue comment' "$GH_LOG" || true)" 0 "the same state: no comment"
-	jq '.state = "refused" | .reasons = ["path: the original changes `LICENSE`"]' "$OUT/result.json" >"$OUT/r" && mv "$OUT/r" "$OUT/result.json"
-	gh_run report
-	eq "$(bot "follow:" | jq -r 'length')" 1 "still one issue"
-	eq "$(bot "follow:" | jq -r '.[0].title')" "follow: 1.5.1 — refused" "new title"
-	eq "$(grep -c '^issue comment' "$GH_LOG" || true)" 1 "one comment for the change"
-	printf 'npm run check\n' >"$T/steps"
-	printf 'FAIL test/x.test.ts ~~~~\n' >"$T/log"
-	jq '.state = "candidate" | .candidate = "abc"' "$OUT/result.json" >"$OUT/r" && mv "$OUT/r" "$OUT/result.json"
-	FOLLOW_TEST_CANDIDATE=failure FOLLOW_TEST_ORIGINAL=success FOLLOW_FAILED_STEPS=$T/steps FOLLOW_FAILED_LOG=$T/log gh_run report
-	eq "$RUN_RC" 1 "check failed is red"
-	has "$(bot "follow:" | jq -r '.[0].body')" "~~~~~" "the log in a longer fence"
-	eq "$(bot "follow:" | jq -r '.[0].title')" "follow: 1.5.1 — check failed" "title"
-	FOLLOW_TEST_CANDIDATE=success FOLLOW_LAND=dry-run gh_run report
-	eq "$RUN_RC" 0 "a dry-run pass is green"
-	FOLLOW_TEST_CANDIDATE=success FOLLOW_LAND=failure gh_run report
-	eq "$(bot "follow:" | jq -r '.[0].title')" "follow: 1.5.1 — land failed" "land failed"
-	FOLLOW_TEST_CANDIDATE=success FOLLOW_LAND=dispatch-failed gh_run report
-	eq "$RUN_RC" 1 "landed without a publish is red"
-	eq "$(bot "follow:" | jq -r '.[0].title')" "follow: 1.5.1 — landed, publish not started" "says publish did not start"
-	FOLLOW_TEST_CANDIDATE=success FOLLOW_LAND=landed gh_run report
-	eq "$(bot "follow:" | jq -r '.[0].title')" "follow: 1.5.1 — landed" "landed"
-	jq '.state = "up-to-date" | .base_version = "1.5.1" | .fork_published = "true" | .fork_version = "105.1.1"' "$OUT/result.json" >"$OUT/r" &&
-		mv "$OUT/r" "$OUT/result.json"
-	DRY_RUN=yes gh_run report
-	eq "$RUN_RC" 0 "up to date is green"
-	eq "$(bot "follow:" | jq -r '.[0].state')" open "a dry run closes nothing (the third review's case)"
-	has "$RUN_OUT" "dry run: no issue is closed" "says so"
-	gh_run report
-	eq "$(bot "follow:" | jq -r '.[0].state')" open "DRY_RUN unset is a dry run: closes nothing"
-	DRY_RUN=no gh_run report
-	eq "$RUN_RC" 0 "up to date is green"
-	eq "$(bot "follow:" | jq -r '.[0].state')" closed "a live run closes it"
-	eq "$(bot "README:" | jq -r '.[0].state')" open "the README issue stays for the owner"
-}
 
 t_f9_issues() {
 	fresh f9-issues
 	gh_stub
-	change extensions/index.ts "$(printf 'line 1\nline 2 (original 1.5.1)\nline 3')" "fix: line 2 again"
-	change README.md "readme of 1.5.1" "docs: readme"
-	release 1.5.1
-	change extensions/index.ts "$(printf 'line 1\nline 2 (the fork)\nline 3')" "feat: the fork's line 2"
-	run prepare
-	# A contributor's issue with the bot's title, label and key first; 350 others; the bot's own issue of 1.5.1,
-	# closed, last.
-	jq -n --arg m "<!-- follow-bot:key=follow:1.5.1 -->" '[{number: 1, title: "follow: 1.5.1 — conflict", body: "mine \($m)", state: "open",
+	cd "$F"
+	# A contributor's issue with the bot's title, label and key first; 350 others; the bot's own publish issue of
+	# 105.0.1, closed, last.
+	jq -n --arg m "<!-- follow-bot:key=publish:105.0.1 -->" '[{number: 1, title: "publish: 105.0.1 — failed", body: "mine \($m)", state: "open",
 		user: {login: "someone"}, labels: [{name: "follow-bot"}]}]
 		+ [range(2; 352) | {number: ., title: "other \(.)", body: "", state: "open", user: {login: "someone"}, labels: [{name: "follow-bot"}]}]
-		+ [{number: 352, title: "follow: 1.5.1 — refused", body: "\($m)\n<!-- follow-state: refused -->\n\nold", state: "closed", user: {login: "github-actions[bot]"}, labels: [{name: "follow-bot"}]}]' \
+		+ [{number: 352, title: "publish: 105.0.1 — failed", body: "\($m)\n<!-- follow-state: failed -->\n\nold", state: "closed", user: {login: "github-actions[bot]"}, labels: [{name: "follow-bot"}]}]' \
 		>"$GH_ISSUES"
-	GH_FAIL_CREATE="README:" gh_run report
-	eq "$RUN_RC" 1 "red, and the README write failed"
-	eq "$(jq -r '.[] | select(.number == 1) | .body' "$GH_ISSUES")" "mine <!-- follow-bot:key=follow:1.5.1 -->" "the contributor's issue untouched"
-	eq "$(jq -r '.[] | select(.number == 352) | .state + " " + .title' "$GH_ISSUES")" "open follow: 1.5.1 — conflict" "the bot's closed issue reopened, past 300"
-	eq "$(jq -r '[.[] | select(.title | startswith("follow:"))] | length' "$GH_ISSUES")" 2 "no duplicate"
-	has "$(grep -n '' "$GH_LOG" | grep -E 'issue (edit|reopen|create)' | head -n 1)" "issue reopen 352" "the principal report is written first"
-	# A huge list of conflicts stays within GitHub's body limit.
-	jq '.conflicts = [range(0; 5000) | "extensions/\(.)-" + ("x" * 200) + ".ts"]' "$OUT/result.json" >"$OUT/r" && mv "$OUT/r" "$OUT/result.json"
-	gh_run report
+	gh_run report-publish 105.0.1 "plan success, test failure"
+	eq "$RUN_RC" 1 "failed publish report is red"
+	eq "$(jq -r '.[] | select(.number == 1) | .body' "$GH_ISSUES")" "mine <!-- follow-bot:key=publish:105.0.1 -->" "the contributor's issue untouched"
+	eq "$(jq -r '.[] | select(.number == 352) | .state + " " + .title' "$GH_ISSUES")" "open publish: 105.0.1 — failed" "the bot's closed issue reopened, past 300"
+	eq "$(jq -r '[.[] | select(.title | startswith("publish:"))] | length' "$GH_ISSUES")" 2 "no duplicate"
+	# A rerun with the same state adds no comment.
+	: >"$GH_LOG"
+	gh_run report-publish 105.0.1 "plan success, test failure"
+	eq "$(grep -c '^issue create' "$GH_LOG" || true)" 0 "a rerun opens nothing"
+	eq "$(grep -c '^issue comment' "$GH_LOG" || true)" 0 "the same state: no comment"
 	eq "$(jq -r '[.[] | select(.body | length >= 65000)] | length' "$GH_ISSUES")" 0 "every body under GitHub's limit"
-	# The key counts only as the first line of a bot issue with the label: an open README issue quoting the failure
-	# key in its diff, and a bot issue without the label, are left alone; the closed failure issue is reopened.
+	# The key counts only as the first line of a bot issue with the label: an open bot issue quoting the failure
+	# key in its body, and a bot issue without the label, are left alone; the closed failure issue is reopened.
 	fresh f9-quoted
 	gh_stub
-	change extensions/index.ts "$(printf 'line 1\nline 2 (original 1.5.1)\nline 3')" "fix: line 2 again"
-	change README.md "readme of 1.5.1" "docs: readme"
-	release 1.5.1
-	change extensions/index.ts "$(printf 'line 1\nline 2 (the fork)\nline 3')" "feat: the fork's line 2"
-	run prepare
-	jq -n --arg k "<!-- follow-bot:key=follow:1.5.1 -->" --arg r "<!-- follow-bot:key=readme:1.5.1 -->" '[
-		{number: 1, title: "README: after 1.5.1", body: "\($r)\n<!-- follow-state: open -->\n\n~~~diff\n+ quoting \($k)\n~~~", state: "open",
+	cd "$F"
+	jq -n --arg k "<!-- follow-bot:key=publish:105.0.1 -->" --arg r "<!-- follow-bot:key=other:105.0.1 -->" '[
+		{number: 1, title: "other: 105.0.1", body: "\($r)\n<!-- follow-state: open -->\n\n~~~diff\n+ quoting \($k)\n~~~", state: "open",
 			user: {login: "github-actions[bot]"}, labels: [{name: "follow-bot"}]},
-		{number: 2, title: "follow: 1.5.1 — refused", body: "\($k)\n<!-- follow-state: refused -->\n\nold", state: "closed",
+		{number: 2, title: "publish: 105.0.1 — failed", body: "\($k)\n<!-- follow-state: failed -->\n\nold", state: "closed",
 			user: {login: "github-actions[bot]"}, labels: [{name: "follow-bot"}]},
-		{number: 3, title: "follow: 1.5.1 — other", body: "\($k)\n<!-- follow-state: other -->", state: "open",
+		{number: 3, title: "publish: 105.0.1 — other", body: "\($k)\n<!-- follow-state: other -->", state: "open",
 			user: {login: "github-actions[bot]"}, labels: []}]' >"$GH_ISSUES"
 	local before1 before3
 	before1=$(jq -c '.[0]' "$GH_ISSUES")
 	before3=$(jq -c '.[2]' "$GH_ISSUES")
-	gh_run report
-	eq "$(jq -c '.[0]' "$GH_ISSUES")" "$before1" "the README issue quoting the key is untouched"
+	gh_run report-publish 105.0.1 "plan success, test failure"
+	eq "$(jq -c '.[0]' "$GH_ISSUES")" "$before1" "an issue quoting the key is untouched"
 	eq "$(jq -c '.[2]' "$GH_ISSUES")" "$before3" "a bot issue without the label is untouched"
-	eq "$(jq -r '.[1].state + " " + .[1].title' "$GH_ISSUES")" "open follow: 1.5.1 — conflict" "the keyed failure issue reopened and updated"
+	eq "$(jq -r '.[1].state + " " + .[1].title' "$GH_ISSUES")" "open publish: 105.0.1 — failed" "the keyed failure issue reopened and updated"
 	eq "$(jq -r 'length' "$GH_ISSUES")" 3 "nothing new"
 }
 
@@ -1656,60 +1549,6 @@ t_f10_publish() {
 	GITHUB_OUTPUT=$outs run plan
 	eq "$RUN_RC" 4 "an .npmrc: refused"
 	eq "$(grep -A1 '^version<<' "$outs" | sed -n 2p)" 105.0.1 "the version is still named"
-	# A failed retry dispatch (main has the release, npm lacks main's version) is red, with an issue.
-	fresh f10-retry
-	gh_stub
-	jq -n '{state: "up-to-date", version: "1.5.0", base_version: "1.5.0", fork_version: "105.0.1", fork_published: "false"}' >"$T/f10-retry/result.json"
-	FOLLOW_RESULT=$T/f10-retry/result.json FOLLOW_LAND=dispatch-failed gh_run report
-	eq "$RUN_RC" 1 "a failed retry dispatch is red"
-	eq "$(bot "follow:" | jq -r '.[0].title')" "follow: 1.5.0 — publish not started" "and says so in an issue"
-	FOLLOW_RESULT=$T/f10-retry/result.json FOLLOW_LAND=dispatched gh_run report
-	eq "$RUN_RC" 0 "a started retry is green"
-}
-
-t_f10_land() {
-	fresh f10-land
-	gh_stub
-	change extensions/lib.ts 'export const x = 11;' "fix: x is 11"
-	release 1.5.1
-	run prepare
-	past_gate || return 0
-	local r main
-	r=$(field candidate)
-	main=$(git rev-parse HEAD)
-	git init -q --bare "$T/f10-land/origin.git"
-	git push -q "$T/f10-land/origin.git" "$main:refs/heads/main"
-	export FOLLOW_PUSH_REMOTE=$T/f10-land/origin.git
-	local outs=$T/f10-land/gh-output
-	: >"$outs"
-	GITHUB_OUTPUT=$outs DRY_RUN=no GH_FAIL_DISPATCH=1 gh_run land candidate "$main" "$r"
-	eq "$RUN_RC" 1 "a failed dispatch fails land"
-	has "$(cat "$outs")" "dispatch-failed" "reported as such, never as landed"
-	hasnt "$(grep -A1 '^landed<<' "$outs" | sed -n 2p)" "landed" "no landed before the dispatch"
-	# A tampered candidate is refused by land's own check, whatever prepare said.
-	git -C "$T/f10-land/origin.git" update-ref refs/heads/main "$main"
-	git checkout -q --detach "$r"
-	printf 'sneaky\n' >>extensions/lib.ts
-	git add -A && GIT_COMMITTER_DATE="@$TICK +0000" git commit -q --amend --no-edit
-	: >"$outs"
-	GITHUB_OUTPUT=$outs DRY_RUN=no gh_run land candidate "$main" "$(git rev-parse HEAD)"
-	eq "$RUN_RC" 1 "a tampered candidate: refused"
-	has "$(cat "$outs")" "refused" "says refused"
-	eq "$(git -C "$T/f10-land/origin.git" rev-parse refs/heads/main)" "$main" "nothing pushed"
-	git checkout -q main
-	# The owner pushes between land's read of main and its push (outside the concurrency group): git refuses the
-	# push, and land says "moved", green, not a failure.
-	local other
-	other=$(git commit-tree -p "$main" -m "the owner's push" "$main^{tree}")
-	git push -q "$T/f10-land/origin.git" "$other:refs/heads/owner"
-	printf '#!/bin/sh\nprintf "%%s\\n" %s >refs/heads/main\nexit 1\n' "$other" >"$T/f10-land/origin.git/hooks/pre-receive"
-	chmod +x "$T/f10-land/origin.git/hooks/pre-receive"
-	: >"$outs"
-	GITHUB_OUTPUT=$outs DRY_RUN=no gh_run land candidate "$main" "$r"
-	eq "$RUN_RC" 0 "main moved during the push: not a failure"
-	eq "$(grep -A1 '^landed<<' "$outs" | sed -n 2p)" moved "reported as moved"
-	rm -f "$T/f10-land/origin.git/hooks/pre-receive"
-	unset FOLLOW_PUSH_REMOTE
 }
 
 # --- finding 11: the mirror --------------------------------------------------------------------------------------
@@ -1804,11 +1643,12 @@ job() { awk -v j="  $2:" '$0 == j { on = 1; print; next } on && /^  [A-Za-z0-9_-
 t_workflows() {
 	CASE=workflows
 	local f=$TREE/.github/workflows/follow.yml p=$TREE/.github/workflows/publish.yml m=$TREE/.forgejo/workflows/follow-github.yml j b
-	[[ -f $f && -f $p && -f $m ]] || {
+	if [[ -e $f ]]; then bad "follow.yml is retired and must not exist"; else ok; fi
+	[[ -f $p && -f $m ]] || {
 		bad "the workflows are not at $TREE"
 		return 0
 	}
-	for j in "$f prepare" "$f test-candidate" "$f test-original" "$f land" "$f report" "$p plan" "$p test" "$p publish" "$p tag" "$p notify"; do
+	for j in "$p plan" "$p test" "$p publish" "$p tag" "$p notify"; do
 		# shellcheck disable=SC2086 # file and job
 		b=$(job $j)
 		# 6: the first step of every job checks the exact ref, in the shell.
@@ -1819,7 +1659,7 @@ t_workflows() {
 	done
 	# 6: every job that can write, or holds the OIDC token, is in an environment that GitHub admits from main alone:
 	# npm for the publish (the trusted publisher names it), main-only for the rest; the jobs that only read are not.
-	for j in "$f prepare" "$f test-candidate" "$f test-original" "$f land" "$f report" "$p plan" "$p test" "$p publish" "$p tag" "$p notify"; do
+	for j in "$p plan" "$p test" "$p publish" "$p tag" "$p notify"; do
 		# shellcheck disable=SC2086
 		b=$(job $j)
 		if grep -Eq '^      [a-z-]+: write$' <<<"$b"; then
@@ -1845,67 +1685,42 @@ t_workflows() {
 	else
 		bad "no docs/FOLLOWING.md at $TREE"
 	fi
-	has "$(job "$f" prepare)" "Check the inputs" "6: the version input is checked"
-	# 7: the original's and the candidate's code run in a container, no cache anywhere.
-	for j in "$f test-candidate" "$f test-original" "$p test"; do
-		# shellcheck disable=SC2086
-		b=$(job $j)
-		has "$b" 'docker run --rm' "7: $j runs the tree in a container"
-		# Node on the host only for follow.sh's npm gate (test-candidate's fetch-candidate), before the tree is written
-		# out and before any container; the others run no follow.sh and have none.
-		if [[ $j == *test-candidate ]]; then
-			eq "$(awk '/setup-node@/ { print "node" } /checkout-index|docker run/ { print "tree" }' <<<"$b" | uniq | head -n 1)" node \
-				"7: $j sets up Node before the tree and any container"
-			eq "$(grep -c 'setup-node@' <<<"$b")" 1 "7: $j has one setup-node"
-		else
-			hasnt "$b" 'setup-node' "7: $j has no setup-node"
-		fi
-		hasnt "$b" 'git archive' "7: $j writes the tree with checkout-index"
-		# 7: the container sees an exported tree and this run's scripts read-only: never the workspace (its .git, which
-		# the checkout's cleanup opens with a credential afterwards) or the current folder.
-		eq "$(grep -oE -- '-v "[^"]*"' <<<"$b" | sort -u | grep -vxE -- '-v "\$RUNNER_TEMP/tree:/w(:ro)?"|-v "\$RUNNER_TEMP/pack:/pack(:ro)?"|-v "\$RUNNER_TEMP/follow:/follow:ro"' || true)" "" \
-			"7: $j mounts only the exported tree, the archive folder and the scripts"
-		hasnt "$b" 'GITHUB_WORKSPACE' "7: $j never names the workspace"
-		has "$b" 'checkout-index -a --prefix="$RUNNER_TEMP/tree/"' "7: $j exports the tree by git"
-	done
-	# 5: the delivered package is loaded by pi before landing and before publishing.
-	for j in "$f test-candidate" "$p test"; do
-		# shellcheck disable=SC2086
-		b=$(job $j)
-		# The clean export is packed, read-only, before npm ci; the loader gets that archive read-only; nothing is
-		# packed after the install (t_f5_order runs the steps).
-		has "$b" '-v "$RUNNER_TEMP/tree:/w:ro" -v "$RUNNER_TEMP/pack:/pack" -w /w "$NODE_IMAGE"' "5: $j packs the tree read-only"
-		has "$b" 'npm pack --ignore-scripts --pack-destination /pack' "5: $j packs into the archive folder"
-		local lp lc
-		lp=$({ grep -n 'npm pack --ignore-scripts --pack-destination /pack' <<<"$b" || true; } | head -n 1 | cut -d: -f1)
-		lc=$({ grep -n '"$NODE_IMAGE" npm ci$' <<<"$b" || true; } | head -n 1 | cut -d: -f1)
-		yes_ test "${lp:-999}" -lt "${lc:-0}"
-		eq "$(awk -v c="${lc:-0}" 'NR > c' <<<"$b" | grep -c 'npm pack' || true)" 0 "5: $j packs nothing after npm ci"
-		has "$b" '-v "$RUNNER_TEMP/pack:/pack:ro"' "5: $j gives the loader the archive read-only"
-		has "$b" 'node /follow/load.mjs "$1" /w/node_modules' "5: $j loads that archive"
-	done
-	hasnt "$(cat "$f" "$p")" '        cache:' "7: no cache input"
+	# 7: the repository's code runs in a container, no cache anywhere.
+	b=$(job "$p" test)
+	has "$b" 'docker run --rm' "7: $p test runs the tree in a container"
+	hasnt "$b" 'setup-node' "7: $p test has no setup-node"
+	hasnt "$b" 'git archive' "7: $p test writes the tree with checkout-index"
+	# 7: the container sees an exported tree and this run's scripts read-only: never the workspace (its .git, which
+	# the checkout's cleanup opens with a credential afterwards) or the current folder.
+	eq "$(grep -oE -- '-v "[^"]*"' <<<"$b" | sort -u | grep -vxE -- '-v "\$RUNNER_TEMP/tree:/w(:ro)?"|-v "\$RUNNER_TEMP/pack:/pack(:ro)?"|-v "\$RUNNER_TEMP/follow:/follow:ro"' || true)" "" \
+		"7: $p test mounts only the exported tree, the archive folder and the scripts"
+	hasnt "$b" 'GITHUB_WORKSPACE' "7: $p test never names the workspace"
+	has "$b" 'checkout-index -a --prefix="$RUNNER_TEMP/tree/"' "7: $p test exports the tree by git"
+	# 5: the delivered package is loaded by pi before publishing.
+	# The clean export is packed, read-only, before npm ci; the loader gets that archive read-only; nothing is
+	# packed after the install (t_f5_order runs the steps).
+	has "$b" '-v "$RUNNER_TEMP/tree:/w:ro" -v "$RUNNER_TEMP/pack:/pack" -w /w "$NODE_IMAGE"' "5: $p test packs the tree read-only"
+	has "$b" 'npm pack --ignore-scripts --pack-destination /pack' "5: $p test packs into the archive folder"
+	local lp lc
+	lp=$({ grep -n 'npm pack --ignore-scripts --pack-destination /pack' <<<"$b" || true; } | head -n 1 | cut -d: -f1)
+	lc=$({ grep -n '"$NODE_IMAGE" npm ci$' <<<"$b" || true; } | head -n 1 | cut -d: -f1)
+	yes_ test "${lp:-999}" -lt "${lc:-0}"
+	eq "$(awk -v c="${lc:-0}" 'NR > c' <<<"$b" | grep -c 'npm pack' || true)" 0 "5: $p test packs nothing after npm ci"
+	has "$b" '-v "$RUNNER_TEMP/pack:/pack:ro"' "5: $p test gives the loader the archive read-only"
+	has "$b" 'node /follow/load.mjs "$1" /w/node_modules' "5: $p test loads that archive"
+	hasnt "$(cat "$p")" '        cache:' "7: no cache input"
 	# Every job that runs follow.sh sets up Node 24 before it: follow.sh refuses npm older than 11.5.1 (2.1).
-	for j in $(grep -oE '^  [A-Za-z0-9_-]+:$' "$f" | tr -d ' :'); do
-		b=$(job "$f" "$j")
-		grep -q 'follow/follow.sh' <<<"$b" || continue
-		eq "$(awk '/setup-node@/ { print "node" } /follow\/follow.sh/ { print "follow" } /node-version: .24./ { print "24" }' <<<"$b" | head -n 2 | tr '\n' ' ')" "node 24 " \
-			"2.1: follow.yml's $j sets up Node 24 before follow.sh"
-	done
 	for j in $(grep -oE '^  [A-Za-z0-9_-]+:$' "$p" | tr -d ' :'); do
 		b=$(job "$p" "$j")
 		grep -q 'follow/follow.sh' <<<"$b" || continue
 		eq "$(awk '/setup-node@/ { print "node" } /follow\/follow.sh/ { print "follow" } /node-version: .24./ { print "24" }' <<<"$b" | head -n 2 | tr '\n' ' ')" "node 24 " \
 			"2.1: publish.yml's $j sets up Node 24 before follow.sh"
 	done
-	eq "$(grep -c 'actions/setup-node@' "$f" "$p" | awk -F: '{ s += $2 } END { print s }')" \
-		"$(grep -c 'package-manager-cache: false' "$f" "$p" | awk -F: '{ s += $2 } END { print s }')" "7: every setup-node without its cache"
-	# 3, 10: land runs follow.sh land (recheck, landed only after the dispatch); one writer of main at a time.
-	has "$(job "$f" land)" 'follow.sh land' "3: land rechecks by content"
-	# No job that holds a credential installs dependencies or runs their scripts: npm ci runs only in the three
-	# test jobs, inside the container; npm pack and npm publish always with --ignore-scripts; the scripts the
-	# credentialed jobs run install nothing.
-	for j in "$f prepare" "$f land" "$f report" "$p plan" "$p publish" "$p tag" "$p notify"; do
+	eq "$(grep -c 'actions/setup-node@' "$p")" "$(grep -c 'package-manager-cache: false' "$p")" "7: every setup-node without its cache"
+	# No job that holds a credential installs dependencies or runs their scripts: npm ci runs only in the test job,
+	# inside the container; npm pack and npm publish always with --ignore-scripts; the scripts the credentialed jobs
+	# run install nothing.
+	for j in "$p plan" "$p publish" "$p tag" "$p notify"; do
 		# shellcheck disable=SC2086
 		b=$(job $j | grep -v '^ *#' | grep -v -- '- name:')
 		hasnt "$b" 'npm ci' "deps: $j does not run npm ci"
@@ -1913,30 +1728,22 @@ t_workflows() {
 		hasnt "$b" 'npm rebuild' "deps: $j does not run npm rebuild"
 		eq "$(grep -E 'npm (pack|publish)( |$)' <<<"$b" | grep -vc -- '--ignore-scripts' || true)" 0 "deps: $j packs and publishes with --ignore-scripts"
 	done
-	for j in "$f test-candidate" "$f test-original" "$p test"; do
-		# shellcheck disable=SC2086
-		b=$(job $j | grep -v '^ *#' | grep -v -- '- name:')
-		# shellcheck disable=SC2086
-		eq "$(grep -cE 'npm (ci|install)' <<<"$b")" "$(job_containers $j | grep -cE '^npm ci( |$)')" \
-			"deps: $j installs only in the container (npm ci)"
-	done
-	# The checks on the lockfile's pi (the latest, 1.11.0), before landing and before publishing: the container steps in this order
+	b=$(job "$p" test | grep -v '^ *#' | grep -v -- '- name:')
+	eq "$(grep -cE 'npm (ci|install)' <<<"$b")" "$(job_containers "$p" test | grep -cE '^npm ci( |$)')" \
+		"deps: $p test installs only in the container (npm ci)"
+	# The checks on the lockfile's pi (the latest, 1.11.0), before publishing: the container steps in this order
 	# (t_f5_order runs them).
-	for j in "$f test-candidate" "$p test"; do
-		# shellcheck disable=SC2086
-		eq "$(job_containers $j | awk '
-			/^npm pack --ignore-scripts --pack-destination \/pack$/ { print "pack"; next }
-			/^npm ci$/ { print "ci"; next }
-			/node \/follow\/load.mjs/ { print "load"; next }
-			/^npm run check$/ { print "check"; next }
-			/^sh -c .npm ls @earendil-works\/pi-ai @earendil-works\/pi-coding-agent && npm run check.$/ { print "check"; next }
-			{ print "other" }' | tr '\n' ' ')" "pack ci load check " "pi version: $j loads and checks on the lockfile's pi"
-	done
+	eq "$(job_containers "$p" test | awk '
+		/^npm pack --ignore-scripts --pack-destination \/pack$/ { print "pack"; next }
+		/^npm ci$/ { print "ci"; next }
+		/node \/follow\/load.mjs/ { print "load"; next }
+		/^npm run check$/ { print "check"; next }
+		/^sh -c .npm ls @earendil-works\/pi-ai @earendil-works\/pi-coding-agent && npm run check.$/ { print "check"; next }
+		{ print "other" }' | tr '\n' ' ')" "pack ci load check " "pi version: $p test loads and checks on the lockfile's pi"
 	eq "$(grep -vE '^\s*(#|echo|refuse|say)' "$SCRIPTS/follow.sh" | grep -cE '\bnpm(_neutral)? +(ci|install|rebuild)\b' || true)" 0 "deps: follow.sh installs nothing"
 	eq "$(grep -vE '^\s*(#|echo|refuse|say)' "$SCRIPTS/follow.sh" | grep -E '\bnpm(_neutral)? +(pack|publish)\b' | grep -vc -- '--ignore-scripts' || true)" 0 \
 		"deps: follow.sh packs with --ignore-scripts"
-	hasnt "$(cat "$f")" 'landed=landed' "10: no landed written in the workflow"
-	for j in "$f land" "$p publish" "$p tag"; do
+	for j in "$p publish" "$p tag"; do
 		# shellcheck disable=SC2086
 		has "$(job $j)" "group: pi-provimux-main" "10: $j in the main group"
 	done
@@ -1975,7 +1782,7 @@ t_workflows() {
 	has "$(cat "$m")" "refs/remotes/origin/main" "11: fully qualified refs"
 	if grep -Eq 'uses: actions/checkout@[0-9a-f]{40}' "$m"; then ok; else bad "11: checkout pinned by SHA"; fi
 	# Every action pinned.
-	eq "$(grep -hE '^\s*-? *uses:' "$f" "$p" "$m" | grep -vcE '@[0-9a-f]{40}( |$)' || true)" 0 "every action pinned by SHA"
+	eq "$(grep -hE '^\s*-? *uses:' "$p" "$m" | grep -vcE '@[0-9a-f]{40}( |$)' || true)" 0 "every action pinned by SHA"
 }
 
 # --- finding 12: no revision runs GitHub's workflows on Forgejo --------------------------------------------------
@@ -2084,10 +1891,11 @@ t_archive() {
 	yes_ test -f "$tgz"
 	integ=$(sri "$tgz")
 	d=$(serve_archive publish-archive "$tgz")
-	# The tested archive: taken, and its path alone on standard output.
+	# The tested archive: taken, and its path alone on standard output (runner-command markers on stderr only).
 	archive_run 4242 "$d" "$integ" "$sha" 105.0.1 "$dest"
 	eq "$RUN_RC" 0 "the tested archive is taken: $(cat "$T/archive.err")"
 	eq "$RUN_OUT" "$dest/pi-provimux-105.0.1.tgz" "standard output is exactly its path"
+	if [[ $FOLLOW_TEST_ACTIONS == true ]]; then has "$(cat "$T/archive.err")" "::stop-commands::" "runner commands stopped on stderr"; fi
 	yes_ cmp -s "$tgz" "$dest/pi-provimux-105.0.1.tgz"
 	# A digest mismatch refuses: the recorded sha512 is another archive's. Nothing is written.
 	archive_run 4242 "$d" "$(fake_sri other)" "$sha" 105.0.1 "$dest-2"
@@ -2105,7 +1913,7 @@ t_archive() {
 	d=$(serve_archive publish-archive "$tgz")
 	archive_run 4242 "$(printf '%064d' 0)" "$integ" "$sha" 105.0.1 "$dest-4"
 	eq "$RUN_RC" 1 "another artifact digest: refused"
-	d=$(serve_archive follow-candidate "$tgz")
+	d=$(serve_archive other-artifact "$tgz")
 	archive_run 4242 "$d" "$integ" "$sha" 105.0.1 "$dest-5"
 	eq "$RUN_RC" 1 "an artifact of another name: refused"
 	printf 'x\n' >"$T/archive/extra.txt"
@@ -2210,13 +2018,13 @@ t_npm_boundary() {
 	rm -rf "$B"
 	mkdir -p "$B"
 	# Lock 2: npm older than 11.5.1 is refused before any npm call touches a tree. The review's case: npm 10 on the
-	# upstream release (prepare) and on the fork (plan), each tree with a prepare script, a token in the environment.
+	# upstream release (select) and on the fork (plan), each tree with a prepare script, a token in the environment.
 	fresh npm-old
 	with_prepare "$B/hook-old.env"
 	release 1.5.1
 	fake_npm_as "$B/npm10" 10.9.3
-	PATH="$B/npm10/bin:$PATH" with_tokens run prepare
-	eq "$RUN_RC" 1 "npm 10.9.3: prepare stops"
+	PATH="$B/npm10/bin:$PATH" with_tokens run select
+	eq "$RUN_RC" 1 "npm 10.9.3: select stops"
 	has "$RUN_OUT" "npm 10.9.3 is older than 11.5.1" "says why"
 	has "$RUN_OUT" "runs an upstream tree's prepare script" "and the reason"
 	CASE=npm-old-plan
@@ -2241,7 +2049,7 @@ t_npm_boundary() {
 	with_prepare "$B/hook-fork.env"
 	setver 105.0.2 && git add -A && commit "chore: 105.0.2 with a prepare"
 	fake_npm_as "$B/npm-env" 11.99.0
-	PATH="$B/npm-env/bin:$PATH" with_tokens run prepare
+	PATH="$B/npm-env/bin:$PATH" with_tokens run select
 	has "$(cat "$B/npm-env/calls")" "pack --dry-run --ignore-scripts" "the upstream tree was dry-packed"
 	PATH="$B/npm-env/bin:$PATH" with_tokens run plan
 	yes_ test -s "$B/hook-upstream.env"
@@ -2264,7 +2072,7 @@ t_npm_boundary() {
 	fresh npm-real
 	with_prepare "$B/hook-real.env"
 	release 1.5.1
-	with_tokens run prepare
+	with_tokens run select
 	hasnt "$RUN_OUT" "is older than" "the real npm is new enough"
 	if [[ -e $B/hook-real.env ]]; then hasnt "$(cat "$B/hook-real.env")" "synthetic" "real npm: no token"; else ok; fi
 }
@@ -2282,6 +2090,10 @@ t_npm_gate() {
 	fake_npm_as "$B/npm10" 10.9.3
 	cmds=$(sed -n '/^# --- main/,$p' "$FOLLOW" | grep -oE '^[a-z-]+\) cmd_' | sed 's/) cmd_//')
 	has "$cmds" "merge" "the dispatcher's commands, merge among them"
+	has "$cmds" "plan" "the dispatcher's commands, plan among them"
+	has "$cmds" "archive" "the dispatcher's commands, archive among them"
+	has "$cmds" "tag" "the dispatcher's commands, tag among them"
+	has "$cmds" "report-publish" "the dispatcher's commands, report-publish among them"
 	for c in $cmds no-such-command; do
 		n=$((n + 1))
 		: >"$B/npm10/versions"
@@ -2292,7 +2104,7 @@ t_npm_gate() {
 		eq "$(cat "$B/npm10/calls")" "" "npm 10.9.3: $c made no npm call but --version"
 		eq "$(wc -l <"$B/npm10/versions" | tr -d ' ')" 1 "npm 10.9.3: $c asked --version once"
 	done
-	yes_ test "$n" -ge 13
+	yes_ test "$n" -ge 9
 	yes_ test ! -e "$B/hook-merge.env"
 	eq "$(git rev-parse HEAD)" "$(git rev-parse main)" "merge left the fork alone"
 	yes_ git diff --quiet
@@ -2313,9 +2125,9 @@ t_npm_gate() {
 
 # --- run ----------------------------------------------------------------------------------------------------------
 build_fixture >/dev/null
-ALL='numbers clean rerun waiting states conflict manifest_conflict manifest_merge refusals shape readme report plan
-f2_release f3_strings f3_handoff f3_links f3_checker f4_deps f4_dev_lands f5_paths f5_pack f5_load f5_order f6_refs f8_recovery
-f9_issues f10_publish f10_land f11_mirror workflows f12_history npm_boundary npm_gate archive'
+ALL='numbers clean rerun waiting states conflict manifest_conflict manifest_merge refusals shape readme plan
+f2_release f3_strings f3_links f3_checker f4_deps f4_dev_lands f5_paths f5_pack f5_load f5_order f6_refs f8_recovery
+f9_issues f10_publish f11_mirror workflows f12_history npm_boundary npm_gate archive'
 # shellcheck disable=SC2086 # the names
 [[ $# -gt 0 ]] || set -- $ALL
 for t in "$@"; do

@@ -3,7 +3,7 @@ name: Follow GitHub
 # Runs on the owner's Forgejo server (the NAS) only, and brings the NAS's main and v* tags up to GitHub's
 # (docs/FOLLOWING.md, 5). GitHub reads .github/workflows/ only, so it never sees this file. Forgejo reads
 # .forgejo/workflows/ and, while this folder exists, ignores .github/workflows/: on the NAS this is the only workflow
-# (no follow, no publish). Every revision of this repository that has .github/workflows/ has this file too; the
+# (no publish). Every revision of this repository that has .github/workflows/ has this file too; the
 # GitHub jobs also run only when the server is github.com.
 # All or nothing. Everything is checked before anything changes, and then main and the new tags go in one atomic
 # push. The NAS is a mirror of GitHub's main: a fast-forward when it can be one; when GitHub's main is not a

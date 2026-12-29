@@ -825,7 +825,7 @@ Condense `README.md` from **1,053 LOC** to **~280–340 LOC**:
 
 After `PPX-05`, the larger modules were split so that each file has one responsibility. Behaviour did not change. Every new module lives under `extensions/`, the only folder that ships (`.github/follow/follow.sh`). Line counts are as of the splits.
 
-The upstream-lineage files are merged from the original by `follow.yml`: `extensions/{auto-compact,codex-stream,fast-footer,fast,index,pause,retry,tps}.ts`. None of them was restructured. When one of them imports a symbol that moved, the old module keeps a re-export of that symbol. Fork-owned modules and tests import each name from the module that defines it.
+The upstream-lineage files are merged from the original with `.github/follow/follow.sh`: `extensions/{auto-compact,codex-stream,fast-footer,fast,index,pause,retry,tps}.ts`. None of them was restructured. When one of them imports a symbol that moved, the old module keeps a re-export of that symbol. Fork-owned modules and tests import each name from the module that defines it.
 
 **`extensions/`**
 

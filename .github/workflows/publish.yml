@@ -2,14 +2,13 @@
 # so a rerun is always safe. The only workflow npm trusts: the trusted publisher of pi-provimux names this file and
 # the environment npm. There is no token and no secret anywhere.
 #
-# Started by a push to main (the owner's own releases), or by follow.yml and by hand (workflow_dispatch:
+# Started by a push to main (the owner's own releases), or by hand (workflow_dispatch:
 # gh workflow run publish.yml -R ngvoicu/pi-provimux -f dry_run=no).
 #
 # LIVE. A push takes the default below, 'no': it publishes the version main names if npm lacks it (docs/FOLLOWING.md
 # 4.5). A run by hand can choose; with dry_run=yes "publish" runs npm publish --dry-run on the tested archive with the
 # OIDC request variables removed (no token exchange, nothing uploaded), "tag" only says what it would do, and no
-# issue is closed. To make pushes dry again, change 'no' to 'yes' in both places marked "the switch" (and the same in
-# follow.yml).
+# issue is closed. To make pushes dry again, change 'no' to 'yes' in both places marked "the switch".
 #
 # Every job runs on GitHub only and from refs/heads/main only, checked exactly by the shell before anything else;
 # every job that can write or holds the OIDC token is in an environment GitHub admits from the branch main alone
@@ -176,7 +175,7 @@ jobs:
     timeout-minutes: 10
     # The trusted publisher names this environment; GitHub admits only main to it (docs/FOLLOWING.md 6.3).
     environment: npm
-    # main is written by land, publish and tag one at a time.
+    # main is written by publish and tag one at a time.
     concurrency:
       group: pi-provimux-main
       cancel-in-progress: false

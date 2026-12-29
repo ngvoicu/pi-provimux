@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # shellcheck disable=SC2016 # jq programs and Markdown in single quotes: their $ and ` are not the shell's
-# Following the original (docs/FOLLOWING.md). What follow.yml, publish.yml and the owner's Mac run.
+# Following the original (docs/FOLLOWING.md). What publish.yml and manual upstream syncs run.
 # Bash 3.2 (macOS) and later; needs git, jq, node and npm; gh for the commands that write to GitHub.
 #
+# Manual upstream sync:
 #   follow.sh select [VERSION] [--no-wait]  which release of the original to take now, and why (2.1, 2.2)
 #   follow.sh merge [VERSION]               merges its bump commit into HEAD by the rules of 2.5; commits M when
 #                                           clean, else leaves the conflict in the work tree (exit 3)
@@ -10,24 +11,14 @@
 #                                           changelog entry, 3), then runs the guard: exit 4 = refused, do not push
 #   follow.sh guard [MAIN] [R]              the guard of 2.6 on the candidate MAIN..R (default: the merge's main,
 #                                           HEAD); exit 4 with the reasons when it refuses
-#   follow.sh report                        writes the owner's issue from a run's result (2.7); reads
-#                                           FOLLOW_RESULT (default the result file), FOLLOW_TEST_CANDIDATE and
-#                                           FOLLOW_TEST_ORIGINAL (a job's result), FOLLOW_LAND (what land did, or
-#                                           a job's result), FOLLOW_FAILED_STEPS and FOLLOW_FAILED_LOG (files),
-#                                           RUN_URL; exit 1 for the states the owner must see, or a failed write
-#   follow.sh report-publish VERSION RESULT the issue of a failed publish, or closes it once npm has VERSION (4.3)
 #
-# For the workflows:
-#   follow.sh prepare                       select, the guard on git objects, then merge, stamp and guard in a
-#                                           temporary worktree; the candidate as a git bundle
-#   follow.sh fetch-candidate ID DIGEST     prepare's artifact by its id and digest; fetches the candidate
-#   follow.sh recheck MAIN R                the guard and the release binding again, on what land is given
-#   follow.sh land STATE MAIN [R]           checks, pushes R to main without force, starts publish.yml (DRY_RUN)
+# For publish.yml:
 #   follow.sh plan                          publish.yml's publish guard (4.2) on HEAD
 #   follow.sh archive ID DIGEST INTEGRITY SHA VERSION DEST
 #                                           publish.yml's tested archive, by its artifact's id and digest: its
 #                                           sha512 is INTEGRITY and it ships exactly SHA's files; copied to DEST
 #   follow.sh tag VERSION SHA PUBLISHED     publish.yml's tag v<VERSION> and GitHub release (DRY_RUN)
+#   follow.sh report-publish VERSION RESULT the issue of a failed publish, or closes it once npm has VERSION (4.3)
 #
 # The scripts that merge are run from outside the tree they merge (merge and stamp refuse otherwise).
 # The state of a run is $FOLLOW_OUT/result.json (default <git dir>/follow/result.json); exit codes: 0 done (look at
@@ -49,7 +40,6 @@ NPM_SHOW_POLL=${FOLLOW_NPM_SHOW_POLL:-30}
 LABEL=${FOLLOW_LABEL:-follow-bot}
 BOT_LOGINS=${FOLLOW_BOT_LOGINS:-github-actions[bot]}
 ORIGINAL_REF=refs/follow/original
-CANDIDATE_REF=refs/follow/candidate
 BOT_NAME='github-actions[bot]'
 BOT_EMAIL='41898282+github-actions[bot]@users.noreply.github.com'
 # A plain version: at most six digits a part, so that every number stays far inside Bash's and npm's range.
@@ -67,7 +57,7 @@ say() { echo "follow: $*"; }
 
 # Untrusted text never becomes a runner command: everything this script prints is shown as text. The runner reads
 # commands from both streams; the two markers go to standard error, so that standard output carries only what a
-# command prints for its caller (fetch-candidate: the commit, nothing else).
+# command prints for its caller (archive: the path, nothing else).
 STOP=''
 if [[ ${GITHUB_ACTIONS:-} == true ]]; then
 	STOP=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
@@ -75,9 +65,7 @@ if [[ ${GITHUB_ACTIONS:-} == true ]]; then
 fi
 
 TMP=$(mktemp -d "${TMPDIR:-/tmp}/follow.XXXXXX")
-WORKTREE=''
 cleanup() {
-	if [[ -n $WORKTREE ]]; then git worktree remove --force "$WORKTREE" >/dev/null 2>&1 || true; fi
 	rm -rf "${TMP:?}"
 	if [[ -n $STOP ]]; then echo "::$STOP::" >&2; fi
 }
@@ -93,19 +81,6 @@ RES=$OUT/result.json
 [[ -z ${FOLLOW_NOW:-} || $FOLLOW_NOW =~ ^[0-9]{1,12}$ ]] || die "FOLLOW_NOW is not a time in seconds"
 [[ $NPM_SHOW_WAIT =~ ^[0-9]{1,5}$ ]] || die "FOLLOW_NPM_SHOW_WAIT is not a number of seconds"
 [[ $NPM_SHOW_POLL =~ ^[1-9][0-9]{0,3}$ ]] || die "FOLLOW_NPM_SHOW_POLL is not a number of seconds"
-
-# run_rc CMD…: runs CMD in a subshell with -e in force (a function called as `f || rc=$?` runs without it) and
-# leaves its exit code in RC.
-RC=0
-run_rc() {
-	set +e
-	(
-		set -e
-		"$@"
-	)
-	RC=$?
-	set -e
-}
 
 # git without the user's hooks, signing, recorded resolutions or attributes from outside: the same inputs give the
 # same commits.
@@ -490,14 +465,6 @@ cmd_select() {
 		esac
 	done
 	do_select "${want:-${FOLLOW_VERSION:-}}" "$nowait"
-	select_outputs
-}
-
-select_outputs() {
-	local k
-	for k in state reason version bump base_version new_version ready_at fork_version fork_published; do
-		gh_out "$k" "$(res_get "$k")"
-	done
 }
 
 # --- paths -------------------------------------------------------------------------------------------------------
@@ -623,7 +590,7 @@ do_merge() {
 	else
 		res_set readme_changed true
 		git diff "$obc" "$b" -- README.md >"$OUT/readme.diff"
-		res_set readme_diff "$(head -c 40000 "$OUT/readme.diff")"
+		say "upstream README.md changed; diff saved to $OUT/readme.diff (fork README kept)"
 	fi
 
 	# package.json and package-lock.json by rule.
@@ -702,7 +669,7 @@ md_item() {
 
 changelog_entry() {
 	local new=$1 v=$2 obc=$3 b=$4 c n=0
-	printf '## %s\n\nFrom %s `%s` (merged automatically):\n\n' "$new" "$ORIGINAL_NAME" "$v"
+	printf '## %s\n\nFrom %s `%s`:\n\n' "$new" "$ORIGINAL_NAME" "$v"
 	for c in $(git rev-list --reverse --no-merges "$obc..$b"); do
 		[[ $(version_of "$c") == "$(version_of "$c^" 2>/dev/null)" ]] || continue
 		git log -1 --format=%s "$c" | cut -c1-300 | md_item
@@ -850,8 +817,6 @@ do_guard() {
 		[[ $(jq -r '[.version, .packages[""].version] | map(tostring) | join(" ")' "$TMP/rl.json") == "$want $want" ]] ||
 			refuse "version: package-lock.json does not say $want twice"
 	fi
-	res_set guard_version "$v"
-	res_set guard_bump "$b"
 }
 
 cmd_guard() {
@@ -873,68 +838,7 @@ cmd_guard() {
 	say "the guard passes $r"
 }
 
-# recheck MAIN R: what land is given, checked again by content: the guard, and npm's release against M's second
-# parent.
-cmd_recheck() {
-	local main=$1 r=$2 rc=0
-	cmd_guard "$main" "$r" || return $?
-	release_matches "$(res_get guard_version)" "$(res_get guard_bump)" >"$TMP/release.txt" || rc=$?
-	case $rc in
-	0) say "npm's $(res_get guard_version) is the merged commit" ;;
-	4)
-		say "refused: npm's $(res_get guard_version) is not the merged commit:"
-		head -n 50 "$TMP/release.txt" | sed 's/^/  /'
-		return 4
-		;;
-	*) die "the release could not be read from npm and checked" ;;
-	esac
-}
-
-# --- prepare (follow.yml) ----------------------------------------------------------------------------------------
-in_worktree() {
-	cd "$WORKTREE"
-	"$@"
-}
-
-cmd_prepare() {
-	local state main
-	do_select "${FOLLOW_VERSION:-}" "${FOLLOW_NO_WAIT:-false}"
-	state=$(res_get state)
-	if [[ $state == take ]]; then
-		main=$(res_get main)
-		run_rc pre_merge
-		if ((RC == 0)); then
-			WORKTREE=$TMP/candidate
-			gitc worktree add -q --detach "$WORKTREE" "$main"
-			run_rc in_worktree do_merge "$(res_get bump)" "$(res_get version)" "$(res_get base_commit)"
-			if ((RC == 0)); then
-				run_rc in_worktree do_stamp
-				((RC == 0)) || die "stamp failed"
-				git update-ref "$CANDIDATE_REF" "$(res_get candidate)"
-				run_rc cmd_guard "$main" "$(res_get candidate)"
-				if ((RC == 0)); then
-					res_set state candidate
-					res_set reason "$(res_get version) merged, checked by the guard: $(res_get new_version) at $(res_get candidate)"
-					git bundle create -q "$OUT/candidate.bundle" "$main..$CANDIDATE_REF"
-				elif ((RC != 4)); then
-					die "guard failed"
-				fi
-			elif ((RC != 3)); then
-				die "merge failed"
-			fi
-		elif ((RC != 4)); then
-			die "the guard on git objects failed"
-		fi
-	fi
-	select_outputs
-	gh_out candidate "$(res_get candidate)"
-	gh_out result "$(jq -c . "$RES")"
-	say "state: $(res_get state)"
-}
-
-# --- the candidate between jobs ----------------------------------------------------------------------------------
-# fetch-candidate ID DIGEST: prepare's artifact (name follow-candidate) of this run, by the id and digest prepare
-# output; checks it, fetches the bundle into refs/follow/candidate and prints the commit.
+# --- archive (publish.yml) ---------------------------------------------------------------------------------------
 # fetch_artifact NAME ID DIGEST: this run's artifact NAME, by the id and digest the job that made it output, unzipped
 # into $TMP/a (a new folder). Dies unless the API says it is NAME of this run with that digest, and the download
 # has that digest.
@@ -953,14 +857,6 @@ fetch_artifact() {
 	unzip -q -o "$TMP/a.zip" -d "$TMP/a"
 }
 
-cmd_fetch_candidate() {
-	fetch_artifact follow-candidate "$1" "$2"
-	git bundle verify -q "$TMP/a/candidate.bundle" >/dev/null 2>&1 || die "the candidate bundle does not verify against this repository"
-	git fetch -q "$TMP/a/candidate.bundle" "+$CANDIDATE_REF:$CANDIDATE_REF"
-	git rev-parse "$CANDIDATE_REF"
-}
-
-# --- archive (publish.yml) ---------------------------------------------------------------------------------------
 # archive ID DIGEST INTEGRITY SHA VERSION DEST: the archive publish.yml's test job packed, loaded and checked, taken
 # from its artifact (publish-archive) by id and digest. It must be one file, pi-provimux-VERSION.tgz, whose sha512 is
 # INTEGRITY (what the test job recorded before any dependency code ran), and it must ship exactly the files npm
@@ -997,73 +893,6 @@ cmd_archive() {
 	mkdir -p "$dest"
 	cp "$f" "$dest/$PKG-$v.tgz"
 	printf '%s\n' "$dest/$PKG-$v.tgz"
-}
-
-# --- land (follow.yml) -------------------------------------------------------------------------------------------
-# land STATE MAIN [R]: STATE candidate pushes R to main (fast-forward, no force) after the recheck, then starts
-# publish.yml; STATE up-to-date or not-newer only starts publish.yml. Output "landed": landed, dispatched, dry-run,
-# moved, refused, push-failed or dispatch-failed; set only once its step is done.
-cmd_land() {
-	local state=$1 main=$2 r=${3:-} live rc=0 dry=${DRY_RUN:-yes}
-	[[ ${GITHUB_REF:-refs/heads/main} == refs/heads/main ]] || die "land runs on refs/heads/main only"
-	[[ $main =~ ^[0-9a-f]{40}$ ]] || die "land: main is not a commit id"
-	live=$(git ls-remote "${FOLLOW_PUSH_REMOTE:-origin}" refs/heads/main | awk '$2 == "refs/heads/main" { print $1 }')
-	[[ $live =~ ^[0-9a-f]{40}$ ]] || die "cannot read main"
-	if [[ $state == candidate ]]; then
-		[[ $r =~ ^[0-9a-f]{40}$ ]] || die "land: R is not a commit id"
-		run_rc cmd_recheck "$main" "$r"
-		case $RC in
-		0) ;;
-		4)
-			gh_out landed refused
-			return 1
-			;;
-		*) die "the recheck failed" ;;
-		esac
-		if [[ $live != "$main" ]]; then
-			say "main moved since this run started; nothing lands, the next run starts from it"
-			gh_out landed moved
-			return 0
-		fi
-		if [[ $dry != no ]]; then
-			git push --dry-run "${FOLLOW_PUSH_REMOTE:-origin}" "$r:refs/heads/main"
-			say "dry run: would push $r to main (a fast-forward from $main), then start publish.yml"
-			gh_out landed dry-run
-			return 0
-		fi
-		git push "${FOLLOW_PUSH_REMOTE:-origin}" "$r:refs/heads/main" || rc=$?
-		if ((rc != 0)); then
-			# The owner's own push is outside the concurrency group: when main moved between the read and the push, git
-			# refused a non-fast-forward, and that is "moved", not a failure.
-			live=$(git ls-remote "${FOLLOW_PUSH_REMOTE:-origin}" refs/heads/main | awk '$2 == "refs/heads/main" { print $1 }')
-			if [[ $live =~ ^[0-9a-f]{40}$ && $live != "$main" ]]; then
-				say "main moved while landing; nothing landed, the next run starts from it"
-				gh_out landed moved
-				return 0
-			fi
-			gh_out landed push-failed
-			return 1
-		fi
-		say "landed: main is $r"
-	else
-		[[ $live == "$main" ]] || {
-			say "main moved; nothing to start"
-			gh_out landed moved
-			return 0
-		}
-	fi
-	# A push with GITHUB_TOKEN starts no workflow; workflow_dispatch is the exception.
-	if [[ $dry != no ]]; then
-		say "dry run: would run gh workflow run publish.yml --ref main -f dry_run=no"
-		gh_out landed dry-run
-		return 0
-	fi
-	if ! gh workflow run publish.yml -R "$REPO" --ref main -f dry_run=no; then
-		gh_out landed dispatch-failed
-		return 1
-	fi
-	say "publish.yml started"
-	if [[ $state == candidate ]]; then gh_out landed landed; else gh_out landed dispatched; fi
 }
 
 # --- plan (publish.yml) ------------------------------------------------------------------------------------------
@@ -1225,24 +1054,14 @@ cmd_tag() {
 	say "released $t"
 }
 
-# --- report ------------------------------------------------------------------------------------------------------
-# The automation's issues carry the label $LABEL, are opened by the bot, and begin with a hidden key: the body's
-# first line is exactly the key marker, its second the state marker. A marker anywhere else (a quoted diff or log)
-# counts for nothing. Nothing else is ever edited. Untrusted text is cut to a budget.
+# --- report-publish (publish.yml) --------------------------------------------------------------------------------
+# Publish issues carry the label $LABEL, are opened by the bot, and begin with a hidden key: the body's
+# first line is exactly the key marker, its second the state marker. A marker anywhere else counts for nothing.
+# Nothing else is ever edited. Untrusted text is cut to a budget.
 key_marker() { printf '<!-- follow-bot:key=%s -->' "$1"; }
 state_marker() { printf '<!-- follow-state: %s -->' "$1"; }
 # jq: an issue's key line and state line (the body's first two lines), "" when absent.
 JQ_KEY='def line($i): ((.body // "") | split("\n") | .[$i] // "" | rtrimstr("\r")); def keyline: line(0); def stateline: line(1);'
-
-fence_for() {
-	local n
-	n=$(LC_ALL=C grep -o '~*' "$1" 2>/dev/null | awk '{ if (length > m) m = length } END { print m + 0 }')
-	((n < 3)) && n=3
-	printf '%*s' $((n + 1)) '' | tr ' ' '~'
-}
-
-# capped FILE LINES BYTES: the first LINES lines, each cut to 300 characters, at most BYTES bytes.
-capped() { head -n "$2" "$1" | LC_ALL=C cut -c1-300 | head -c "$3"; }
 
 # All the bot's issues with the label, every page: [{number, title, body, state}].
 bot_issues() {
@@ -1256,7 +1075,7 @@ bot_issues() {
 ensure_label() {
 	gh api "repos/$REPO/labels/$LABEL" >/dev/null 2>&1 && return 0
 	gh api -X POST "repos/$REPO/labels" -f name="$LABEL" -f color=5319e7 \
-		-f description="Opened and updated by the follow and publish workflows" >/dev/null 2>&1 || true
+		-f description="Opened and updated by the publish workflow" >/dev/null 2>&1 || true
 }
 
 # upsert KEY TITLE STATE BODYFILE: the bot's issue with KEY gets TITLE and the body (reopened if closed); a comment
@@ -1293,184 +1112,6 @@ upsert() {
 	else
 		say "issue #$num: still $state"
 	fi
-}
-
-# close_followed BASE WHY: closes the bot's open follow issues of every release up to BASE.
-close_followed() {
-	local base=$1 why=$2 n x
-	bot_issues >"$TMP/bot.json" || return 1
-	jq -r "$JQ_KEY"' .[] | select(.state == "open") | (keyline | capture("^<!-- follow-bot:key=follow:(?<v>[0-9.]+) -->$") | .v) as $v | "\(.number) \($v)"' \
-		"$TMP/bot.json" >"$TMP/open" 2>/dev/null || : >"$TMP/open"
-	while read -r n x; do
-		if ! is_plain "$x" || ! is_plain "$base"; then continue; fi
-		[[ $(ver_cmp "$x" "$base") != 1 ]] || continue
-		gh issue close "$n" -R "$REPO" --comment "$why${RUN_URL:+ ($RUN_URL)}" >/dev/null || return 1
-		say "issue #$n closed"
-	done <"$TMP/open"
-}
-
-# Lines already starting with "- ": the rest of the line made safe.
-md_item_keep() { sed 's/^- //' | md_item; }
-
-# What happens next, the same for every state that stops: the automation stops here; nothing is scripted.
-by_hand() {
-	echo "Nothing landed, and the automation does nothing more with ${1:-this release} (docs/FOLLOWING.md 2.7). Taking it is done by"
-	echo "hand, by the owner's staff, on the owner's request."
-}
-
-cmd_report() {
-	local res=${FOLLOW_RESULT:-$RES} state v body red=1 tests=${FOLLOW_TEST_CANDIDATE:-} orig=${FOLLOW_TEST_ORIGINAL:-}
-	local land=${FOLLOW_LAND:-} f failed=0 key
-	if [[ ! -s $res ]] || ! jq -e 'type == "object"' "$res" >/dev/null 2>&1; then
-		echo '{"state":"error","reason":"the prepare job left no result"}' >"$TMP/r.json"
-		res=$TMP/r.json
-	fi
-	state=$(jq -r '.state // "error" | tostring' "$res")
-	v=$(jq -r '.version // "" | tostring' "$res")
-	is_plain "$v" || v=''
-	key="follow:${v:-unknown}"
-	body=$TMP/body.md
-	jq -r '.conflicts[]?' "$res" >"$TMP/conflicts"
-	jq -r '.reasons[]?' "$res" >"$TMP/reasons.list"
-	{
-		echo "The follow run${RUN_URL:+ $RUN_URL} for $ORIGINAL_NAME \`${v:-?}\` (npm's \`latest\` or the version asked for)."
-		echo
-		echo "- main: \`$(jq -r '.main // "?"' "$res" | cut -c1-40)\`, built on $ORIGINAL_NAME \`$(shown "$(jq -r '.base_version // "?"' "$res")")\`"
-		[[ -z $(jq -r '.bump // ""' "$res") ]] || echo "- the original's release commit: \`$(jq -r .bump "$res" | cut -c1-40)\`"
-		echo
-	} >"$body"
-	case $state in
-	up-to-date | not-newer | waiting)
-		red=0
-		# main has the release and npm lacks main's version: land only starts publish.yml. A failure there is red.
-		case $land in
-		dispatch-failed | failure | cancelled)
-			state="publish not started" red=1
-			echo "main has the release; npm lacks $PKG \`$(shown "$(jq -r '.fork_version // "?"' "$res")")\`, and the job \`land\` could not start \`publish.yml\` (**$(shown "$land")**). Start it: \`gh workflow run publish.yml -R $REPO -f dry_run=no\`." >>"$body"
-			;;
-		esac
-		say "$state"
-		# A dry run never closes an issue (4.5): only a live run, with main's release on npm, does.
-		if ((red == 0)) && [[ $(jq -r '.fork_published' "$res") == true && $state != waiting && ${DRY_RUN:-yes} != no ]]; then
-			say "dry run: no issue is closed"
-		elif ((red == 0)) && [[ $(jq -r '.fork_published' "$res") == true && $state != waiting ]]; then
-			close_followed "$(jq -r '.base_version // ""' "$res")" "main has the release and npm has $PKG $(shown "$(jq -r .fork_version "$res")")." || failed=1
-		fi
-		;;
-	candidate)
-		case $tests:$land in
-		success:landed) state=landed red=0 ;;
-		success:dry-run) state="passed (dry run, not landed)" red=0 ;;
-		success:moved) state="passed (main moved meanwhile; the next run starts from it)" red=0 ;;
-		success:dispatch-failed) state="landed, publish not started" ;;
-		success:*) state="land failed" ;;
-		*) state="check failed" ;;
-		esac
-		say "$state"
-		case $state in
-		"check failed")
-			{
-				echo "\`npm ci\` and \`npm run check\` on the merged tree: **$(shown "$tests")**."
-				echo "On the original's release alone: **$(shown "${orig:-unknown}")** (information only)."
-				if [[ -s ${FOLLOW_FAILED_STEPS:-/nonexistent} ]]; then
-					echo
-					echo "Failed steps:"
-					capped "$FOLLOW_FAILED_STEPS" 20 2000 | sed 's/^/- /' | md_item_keep
-				fi
-				if [[ -s ${FOLLOW_FAILED_LOG:-/nonexistent} ]]; then
-					tail -n 80 "$FOLLOW_FAILED_LOG" | LC_ALL=C cut -c1-300 | tail -c 16000 >"$TMP/log"
-					f=$(fence_for "$TMP/log")
-					echo
-					echo "The end of its log:"
-					echo
-					echo "$f"
-					cat "$TMP/log"
-					echo
-					echo "$f"
-				fi
-				echo
-				by_hand "$v"
-			} >>"$body"
-			;;
-		"land failed" | "landed, publish not started")
-			echo "The candidate \`$(jq -r .candidate "$res" | cut -c1-40)\` passed; the job \`land\` reports **$(shown "$land")**: see the run." >>"$body"
-			;;
-		esac
-		;;
-	conflict)
-		{
-			echo "Merging the release conflicts in:"
-			echo
-			capped "$TMP/conflicts" 40 8000 | sed 's/^/- /' | md_item_keep
-			echo
-			by_hand "$v"
-		} >>"$body"
-		;;
-	refused)
-		{
-			echo "The guard refuses what tests cannot judge (docs/FOLLOWING.md 2.6):"
-			echo
-			if [[ -s $TMP/reasons.list ]]; then capped "$TMP/reasons.list" 40 8000; else jq -r '.reason // ""' "$res" | cut -c1-300; fi |
-				sed 's/^/- /' | md_item_keep
-			echo
-			echo "Accepting it is the owner's: a new path is accepted by adding it to \`.github/follow/paths.txt\` in a commit"
-			echo "of his own (the next run takes the release); anything else is his decision, made knowingly."
-			echo
-			by_hand "$v"
-		} >>"$body"
-		;;
-	no-release-commit)
-		echo "$(jq -r .reason "$res" | cut -c1-300 | md_item | sed 's/^- //'). Nothing lands until npm's \`latest\` has one bump commit on the original's main." >>"$body"
-		;;
-	*)
-		state=error
-		echo "The run failed before a result: $(jq -r '.reason // "see the run"' "$res" | cut -c1-300 | md_item | sed 's/^- //')." >>"$body"
-		;;
-	esac
-	# The principal report first; the README issue after, and a failure of either does not stop the other.
-	if ((red == 1)); then
-		upsert "$key" "follow: ${v:-?} — $state" "$state" "$body" || {
-			say "the issue could not be written"
-			failed=1
-		}
-	elif [[ $state == landed ]]; then
-		if bot_issues >"$TMP/bot.json" && jq -e --arg m "$(key_marker "$key")" "$JQ_KEY"' any(.[]; .state == "open" and keyline == $m)' "$TMP/bot.json" >/dev/null; then
-			upsert "$key" "follow: $v — landed" landed "$body" || failed=1
-		fi
-	fi
-	if [[ $(jq -r '.readme_changed // false' "$res") == true && -n $v ]]; then readme_issue "$v" "$res" || failed=1; fi
-	((red == 0 && failed == 0))
-}
-
-readme_issue() {
-	local v=$1 key="readme:$1" f diff=${FOLLOW_README_DIFF:-$OUT/readme.diff}
-	bot_issues >"$TMP/bot.json" || return 1
-	if jq -e --arg m "$(key_marker "$key")" "$JQ_KEY"' any(.[]; keyline == $m)' "$TMP/bot.json" >/dev/null; then return 0; fi
-	if [[ ! -s $diff ]]; then
-		jq -r '.readme_diff // ""' "$2" >"$TMP/readme.diff"
-		diff=$TMP/readme.diff
-	fi
-	head -c 40000 "$diff" >"$TMP/readme.cut"
-	{
-		key_marker "$key"
-		echo
-		state_marker open
-		echo
-		echo
-		echo "$ORIGINAL_NAME $v changed its README. The fork keeps its own (docs/FOLLOWING.md 2.5); what is new may need"
-		echo "describing in the fork's words. This blocks nothing."
-		echo
-		if [[ -s $TMP/readme.cut ]]; then
-			f=$(fence_for "$TMP/readme.cut")
-			echo "${f}diff"
-			cat "$TMP/readme.cut"
-			echo
-			echo "$f"
-		fi
-	} >"$TMP/readme.md"
-	ensure_label
-	gh issue create -R "$REPO" --title "README: after $v" --label "$LABEL" --body-file "$TMP/readme.md" >/dev/null || return 1
-	say "issue opened: README: after $v"
 }
 
 # report-publish VERSION RESULT: success, outside a dry run and with the version on npm, closes the bot's publish
@@ -1526,14 +1167,9 @@ select) cmd_select "$@" ;;
 merge) cmd_merge "$@" ;;
 stamp) cmd_stamp ;;
 guard) cmd_guard "$@" ;;
-recheck) cmd_recheck "$@" ;;
-prepare) cmd_prepare ;;
-fetch-candidate) cmd_fetch_candidate "$@" ;;
 archive) cmd_archive "$@" ;;
-land) cmd_land "$@" ;;
 plan) cmd_plan ;;
 tag) cmd_tag "$@" ;;
-report) cmd_report ;;
 report-publish) cmd_report_publish "$@" ;;
 *)
 	usage
