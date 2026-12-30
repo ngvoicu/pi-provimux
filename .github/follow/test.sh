@@ -1144,7 +1144,7 @@ t_f5_load() {
 	runc node "$SCRIPTS/load.mjs" "$d/out/pkg-under-test-1.0.0.tgz" "$d/nm"
 	eq "$RUN_RC" 0 "the package with its files loads: $RUN_OUT"
 	pk '["extensions/index.js"]'
-	if tar tzf "$d/out/pkg-under-test-1.0.0.tgz" | grep -q lib.js; then bad "the fixture packs lib.js"; else ok; fi
+	if grep -q lib.js <<<"$(tar tzf "$d/out/pkg-under-test-1.0.0.tgz")"; then bad "the fixture packs lib.js"; else ok; fi
 	runc node "$SCRIPTS/load.mjs" "$d/out/pkg-under-test-1.0.0.tgz" "$d/nm"
 	eq "$RUN_RC" 4 "a file the tarball lacks, imported by a template literal: refused"
 	has "$RUN_OUT" "pi could not load it" "says why"
@@ -1174,45 +1174,48 @@ job_containers() { # job_containers FILE JOB: each docker run's command after th
 }
 t_f5_order() {
 	CASE=f5-order
-	local d=$T/f5-order j cmd n rc
-	local p=$TREE/.github/workflows/publish.yml
-	j="$p test"
-	for committed in no yes; do
-		rm -rf "$d"
-		mkdir -p "$d/tree/extensions" "$d/pack" "$d/bin" "$d/pi"
-		# The package: its extension reads a JSON file next to it.
-		jq -n '{name: "pkg-under-test", version: "1.0.0", type: "module", files: ["extensions"],
-			pi: {extensions: ["./extensions/index.js"]}, peerDependencies: {"@earendil-works/pi-coding-agent": "*"}}' >"$d/tree/package.json"
-		printf 'import { readFileSync } from "node:fs";\nconst s = JSON.parse(readFileSync(new URL("./generated-settings.json", import.meta.url), "utf8"));\nexport default function () {\n\treturn s;\n}\n' >"$d/tree/extensions/index.js"
-		if [[ $committed == yes ]]; then printf '{"generated": false}\n' >"$d/tree/extensions/generated-settings.json"; fi
-		# pi's loader, a stub (as in t_f5_load), and the fake npm ci that installs it and generates the asset.
-		pi_stub "$d/pi/@earendil-works/pi-coding-agent"
-		cat >"$d/bin/npm" <<-SH
-			#!/usr/bin/env bash
-			case "\$1" in
-			ci) mkdir -p node_modules && cp -R "$d/pi/@earendil-works" node_modules/ && printf '{"generated": true}\n' >extensions/generated-settings.json ;;
-			run | install | ls) exit 0 ;;
-			*) exec "$(command -v npm)" "\$@" ;;
-			esac
-		SH
-		chmod +x "$d/bin/npm"
-		n=0 rc=0
-		while IFS= read -r cmd; do
-			n=$((n + 1))
-			cmd=$(sed -e 's|/tmp/pack|@TP@|g' -e 's|/pack|@PK@|g' -e 's|/follow|@FO@|g' -e 's|/w/|@W@/|g' <<<"$cmd")
-			cmd=${cmd//@TP@/$d/tmppack}
-			cmd=${cmd//@PK@/$d/pack}
-			cmd=${cmd//@FO@/$SCRIPTS}
-			cmd=${cmd//@W@/$d/tree}
-			RUN_OUT=$(cd "$d/tree" && PATH="$d/bin:$PATH" bash -c "$cmd" 2>&1) || rc=$?
-			((rc == 0)) || break
-		done < <(job_containers "$p" test)
-		if [[ $committed == yes ]]; then
-			eq "$rc" 0 "$j: the asset in the commit: the job passes: $RUN_OUT"
-		else
-			yes_ test "$rc" -ne 0
-			has "$RUN_OUT" "pi could not load it" "$j: an asset only an install generates: the load fails (step $n)"
-		fi
+	local d=$T/f5-order j wf jname cmd n rc
+	local p=$TREE/.github/workflows/publish.yml c=$TREE/.github/workflows/check.yml
+	for j in "$p test" "$c check"; do
+		wf=${j% *}
+		jname=${j#* }
+		for committed in no yes; do
+			rm -rf "$d"
+			mkdir -p "$d/tree/extensions" "$d/pack" "$d/bin" "$d/pi"
+			# The package: its extension reads a JSON file next to it.
+			jq -n '{name: "pkg-under-test", version: "1.0.0", type: "module", files: ["extensions"],
+				pi: {extensions: ["./extensions/index.js"]}, peerDependencies: {"@earendil-works/pi-coding-agent": "*"}}' >"$d/tree/package.json"
+			printf 'import { readFileSync } from "node:fs";\nconst s = JSON.parse(readFileSync(new URL("./generated-settings.json", import.meta.url), "utf8"));\nexport default function () {\n\treturn s;\n}\n' >"$d/tree/extensions/index.js"
+			if [[ $committed == yes ]]; then printf '{"generated": false}\n' >"$d/tree/extensions/generated-settings.json"; fi
+			# pi's loader, a stub (as in t_f5_load), and the fake npm ci that installs it and generates the asset.
+			pi_stub "$d/pi/@earendil-works/pi-coding-agent"
+			cat >"$d/bin/npm" <<-SH
+				#!/usr/bin/env bash
+				case "\$1" in
+				ci) mkdir -p node_modules && cp -R "$d/pi/@earendil-works" node_modules/ && printf '{"generated": true}\n' >extensions/generated-settings.json ;;
+				run | install | ls) exit 0 ;;
+				*) exec "$(command -v npm)" "\$@" ;;
+				esac
+			SH
+			chmod +x "$d/bin/npm"
+			n=0 rc=0
+			while IFS= read -r cmd; do
+				n=$((n + 1))
+				cmd=$(sed -e 's|/tmp/pack|@TP@|g' -e 's|/pack|@PK@|g' -e 's|/follow|@FO@|g' -e 's|/w/|@W@/|g' <<<"$cmd")
+				cmd=${cmd//@TP@/$d/tmppack}
+				cmd=${cmd//@PK@/$d/pack}
+				cmd=${cmd//@FO@/$SCRIPTS}
+				cmd=${cmd//@W@/$d/tree}
+				RUN_OUT=$(cd "$d/tree" && PATH="$d/bin:$PATH" bash -c "$cmd" 2>&1) || rc=$?
+				((rc == 0)) || break
+			done < <(job_containers "$wf" "$jname")
+			if [[ $committed == yes ]]; then
+				eq "$rc" 0 "$j: the asset in the commit: the job passes: $RUN_OUT"
+			else
+				yes_ test "$rc" -ne 0
+				has "$RUN_OUT" "pi could not load it" "$j: an asset only an install generates: the load fails (step $n)"
+			fi
+		done
 	done
 }
 
@@ -1630,7 +1633,7 @@ t_f11_mirror() {
 	eq "$(git -C "$S/nas.git" rev-parse refs/heads/main)" "$new" "main set to GitHub's rewritten main"
 	eq "$(git -C "$S/nas.git" rev-parse refs/tags/v105.0.3)" "$new" "the new tag followed"
 	eq "$(git -C "$S/nas.git" for-each-ref --format='%(objectname)' refs/nas-backup/)" "$old" "the old main kept, once"
-	if git -C "$S/nas.git" for-each-ref --format='%(refname)' refs/nas-backup/ | grep -Eqx 'refs/nas-backup/main-[0-9]{8}T[0-9]{6}Z'; then ok; else bad "11: the backup is refs/nas-backup/main-<UTC time>"; fi
+	if grep -Eqx 'refs/nas-backup/main-[0-9]{8}T[0-9]{6}Z' <<<"$(git -C "$S/nas.git" for-each-ref --format='%(refname)' refs/nas-backup/)"; then ok; else bad "11: the backup is refs/nas-backup/main-<UTC time>"; fi
 	eq "$(git -C "$S/github" for-each-ref --format='%(refname) %(objectname)')" "$ghrefs" "GitHub not written"
 	step
 	eq "$RUN_RC" 0 "the next run: $RUN_OUT"
@@ -1642,9 +1645,9 @@ t_f11_mirror() {
 job() { awk -v j="  $2:" '$0 == j { on = 1; print; next } on && /^  [A-Za-z0-9_-]+:/ { on = 0 } on' "$1"; }
 t_workflows() {
 	CASE=workflows
-	local f=$TREE/.github/workflows/follow.yml p=$TREE/.github/workflows/publish.yml m=$TREE/.forgejo/workflows/follow-github.yml j b
+	local f=$TREE/.github/workflows/follow.yml c=$TREE/.github/workflows/check.yml p=$TREE/.github/workflows/publish.yml m=$TREE/.forgejo/workflows/follow-github.yml j b
 	if [[ -e $f ]]; then bad "follow.yml is retired and must not exist"; else ok; fi
-	[[ -f $p && -f $m ]] || {
+	[[ -f $c && -f $p && -f $m ]] || {
 		bad "the workflows are not at $TREE"
 		return 0
 	}
@@ -1775,6 +1778,40 @@ t_workflows() {
 	has "$b" 'env -u ACTIONS_ID_TOKEN_REQUEST_URL -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u NPM_ID_TOKEN' "archive: the dry run cannot exchange a token"
 	has "$b" 'npm publish --dry-run --ignore-scripts' "archive: the dry run is npm publish --dry-run"
 	has "$(job "$p" tag)" 'follow.sh tag' "10: tag and release by the script"
+	# 12: check.yml runs on GitHub only, reads only (no write permissions, no environment), runs package checks in
+	# the same isolated container as publish.yml's test job, and runs follow tests on Node 24 with full history.
+	for j in "$c check" "$c follow"; do
+		# shellcheck disable=SC2086 # file and job
+		b=$(job $j)
+		has "$(grep -E '^    if:' -A4 <<<"$b")" "github.server_url == 'https://github.com'" "12: $j only on GitHub"
+		hasnt "$b" ': write' "6: $j has no write permission"
+		hasnt "$b" 'environment:' "6: $j needs no environment"
+	done
+	yes_ grep -qE '^  NODE_IMAGE: node:[^ ]+@sha256:[0-9a-f]{64}$' "$c"
+	eq "$(grep -E '^  NODE_IMAGE:' "$c")" "$(grep -E '^  NODE_IMAGE:' "$p")" "check.yml NODE_IMAGE matches publish.yml"
+	b=$(job "$c" check)
+	has "$b" 'docker run --rm' "7: $c check runs the tree in a container"
+	hasnt "$b" 'setup-node' "7: $c check has no setup-node"
+	hasnt "$b" 'git archive' "7: $c check writes the tree with checkout-index"
+	eq "$(grep -oE -- '-v "[^"]*"' <<<"$b" | sort -u | grep -vxE -- '-v "\$RUNNER_TEMP/tree:/w(:ro)?"|-v "\$RUNNER_TEMP/pack:/pack(:ro)?"|-v "\$RUNNER_TEMP/follow:/follow:ro"' || true)" "" \
+		"7: $c check mounts only the exported tree, the archive folder and the scripts"
+	hasnt "$b" 'GITHUB_WORKSPACE' "7: $c check never names the workspace"
+	has "$b" 'checkout-index -a --prefix="$RUNNER_TEMP/tree/"' "7: $c check exports the tree by git"
+	eq "$(grep -v '^ *#' <<<"$b" | grep -v -- '- name:' | grep -cE 'npm (ci|install)')" "$(job_containers "$c" check | grep -cE '^npm ci( |$)')" \
+		"deps: $c check installs only in the container (npm ci)"
+	eq "$(job_containers "$c" check)" "$(job_containers "$p" test)" "check.yml check container steps match publish.yml test"
+	b=$(job "$c" follow)
+	has "$b" 'fetch-depth: 0' "check.yml follow checks out full history for f12_history"
+	eq "$(awk '/setup-node@/ { print "node" } /follow\/test.sh/ { print "test" } /node-version: .24./ { print "24" }' <<<"$b" | head -n 2 | tr '\n' ' ')" "node 24 " \
+		"2.1: check.yml's follow sets up Node 24 before test.sh"
+	has "$b" 'shellcheck .github/follow/follow.sh .github/follow/test.sh' "check.yml follow runs shellcheck"
+	has "$b" 'bash .github/follow/test.sh' "check.yml follow runs follow tests"
+	b=$(grep -v '^ *#' <<<"$b" | grep -v -- '- name:')
+	hasnt "$b" 'npm ci' "deps: $c follow does not run npm ci"
+	hasnt "$b" 'npm install' "deps: $c follow does not run npm install"
+	hasnt "$b" 'npm rebuild' "deps: $c follow does not run npm rebuild"
+	hasnt "$(cat "$c")" '        cache:' "7: no cache input in check.yml"
+	eq "$(grep -c 'actions/setup-node@' "$c")" "$(grep -c 'package-manager-cache: false' "$c")" "7: every setup-node in check.yml without its cache"
 	# 11: the mirror.
 	has "$(cat "$m")" 'git push --atomic ${lease:+"$lease"} origin' "11: one atomic push"
 	has "$(cat "$m")" 'lease="--force-with-lease=refs/heads/main:$here"' "11: main moves only from the commit read"
@@ -1782,7 +1819,7 @@ t_workflows() {
 	has "$(cat "$m")" "refs/remotes/origin/main" "11: fully qualified refs"
 	if grep -Eq 'uses: actions/checkout@[0-9a-f]{40}' "$m"; then ok; else bad "11: checkout pinned by SHA"; fi
 	# Every action pinned.
-	eq "$(grep -hE '^\s*-? *uses:' "$p" "$m" | grep -vcE '@[0-9a-f]{40}( |$)' || true)" 0 "every action pinned by SHA"
+	eq "$(grep -hE '^\s*-? *uses:' "$c" "$p" "$m" | grep -vcE '@[0-9a-f]{40}( |$)' || true)" 0 "every action pinned by SHA"
 }
 
 # --- finding 12: no revision runs GitHub's workflows on Forgejo --------------------------------------------------

@@ -1,0 +1,92 @@
+# Tests every push to main, every pull request to main, and manual runs at once: npm ci, the packed package loaded by
+# pi (load.mjs), and npm run check in the same pinned container as publish.yml's test job, plus shellcheck and
+# .github/follow/test.sh. Changes are checked when they land, not only at the next publish (publish.yml tests only a
+# version npm lacks). It publishes nothing: contents: read, no secret, no environment.
+name: check
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+# A newer push to the same branch or pull request replaces a check still running.
+concurrency:
+  group: check-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions: {}
+
+env:
+  # The same as publish.yml's.
+  NODE_IMAGE: node:24.22.3-bookworm-slim@sha256:dc26ae92c9fb15cf6b1d63e20f0944b2efe0f115b20e00be48fb23fceb061c54
+
+jobs:
+  check:
+    if: github.server_url == 'https://github.com'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The commit's tree written out by git (checkout-index: no .git), and this run's scripts, as publish.yml's test
+      # job does. The container sees these folders only, never the workspace.
+      - name: The commit's tree (git only)
+        run: |
+          set -euo pipefail
+          GIT_INDEX_FILE="$RUNNER_TEMP/tree.index" git read-tree HEAD
+          GIT_INDEX_FILE="$RUNNER_TEMP/tree.index" git checkout-index -a --prefix="$RUNNER_TEMP/tree/"
+          cp -R .github/follow "$RUNNER_TEMP/follow"
+          mkdir "$RUNNER_TEMP/pack"
+      # Pack the clean export before anything is installed into it, so the loader checks what npm publish would ship.
+      - name: Pack the clean tree
+        run: >-
+          docker run --rm --cap-drop ALL --security-opt no-new-privileges --user "$(id -u):$(id -g)"
+          -e HOME=/tmp -e CI=true -v "$RUNNER_TEMP/tree:/w:ro" -v "$RUNNER_TEMP/pack:/pack" -w /w "$NODE_IMAGE"
+          npm pack --ignore-scripts --pack-destination /pack
+      # The container gets the tree and the network, and none of the runner's variables, tokens or caches.
+      - name: npm ci
+        run: >-
+          docker run --rm --cap-drop ALL --security-opt no-new-privileges --user "$(id -u):$(id -g)"
+          -e HOME=/tmp -e CI=true -v "$RUNNER_TEMP/tree:/w" -w /w "$NODE_IMAGE" npm ci
+      # The clean tree's archive, loaded by pi's own loader from a consumer folder of its own (load.mjs).
+      - name: The packed package loads
+        run: >-
+          docker run --rm --cap-drop ALL --security-opt no-new-privileges --user "$(id -u):$(id -g)"
+          -e HOME=/tmp -e CI=true -v "$RUNNER_TEMP/tree:/w:ro" -v "$RUNNER_TEMP/pack:/pack:ro"
+          -v "$RUNNER_TEMP/follow:/follow:ro" -w /w "$NODE_IMAGE"
+          sh -c 'set -- /pack/*.tgz && [ "$#" -eq 1 ] && [ -f "$1" ] && node /follow/load.mjs "$1" /w/node_modules'
+      # The lockfile's pi (the latest, 1.11.0; package.json's peerDependencies name the floor), named in the log, then the checks.
+      - name: npm run check, on the lockfile's pi
+        run: >-
+          docker run --rm --cap-drop ALL --security-opt no-new-privileges --user "$(id -u):$(id -g)"
+          -e HOME=/tmp -e CI=true -v "$RUNNER_TEMP/tree:/w" -w /w "$NODE_IMAGE"
+          sh -c 'npm ls @earendil-works/pi-ai @earendil-works/pi-coding-agent && npm run check'
+
+  follow:
+    if: github.server_url == 'https://github.com'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # test.sh (f12_history) walks full history from HEAD.
+          fetch-depth: 0
+          persist-credentials: false
+      # follow.sh needs npm 11.5.1 or later (docs/FOLLOWING.md 2.1): Node 24's.
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: shellcheck
+        run: shellcheck .github/follow/follow.sh .github/follow/test.sh
+      - name: Follow scripts and workflow tests
+        env:
+          FOLLOW_REPO: ngvoicu/pi-provimux
+        run: bash .github/follow/test.sh

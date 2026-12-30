@@ -2,10 +2,10 @@
 
 **Status:** `.github/workflows/follow.yml` (the 3-hour upstream auto-sync/auto-land bot) was **retired on
 2026-12-29**; upstream checks and merges are now run manually via `.github/follow/follow.sh` (`select`, `merge`,
-`stamp`, `guard`). **`.github/workflows/publish.yml` (npm OIDC trusted publishing) and
-`.forgejo/workflows/follow-github.yml` (hourly NAS mirror) remain live.** A push to `main` takes `dry_run: 'no'` and
-publishes the version `main` names if npm lacks it (4.5). A dry run is one started by hand with `dry_run=yes`. When a
-build shows this file wrong, it is corrected.
+`stamp`, `guard`). **Active workflows:** `.github/workflows/check.yml` (push/PR CI), `.github/workflows/publish.yml`
+(npm OIDC trusted publishing), and `.forgejo/workflows/follow-github.yml` (hourly NAS mirror). A push to `main` takes
+`dry_run: 'no'` and publishes the version `main` names if npm lacks it (4.5). A dry run is one started by hand with
+`dry_run=yes`. When a build shows this file wrong, it is corrected.
 
 **pi 1.8.0 or newer only, tested on the latest pi** (the owner's decision of 2026-12-03, replacing 1.6.0 of
 2026-11-24). `peerDependencies` say `>=1.8.0`; the lockfile's pi is the latest pi (1.11.0), and every check runs on it. The fork carries no code for older pi, and none for its own older versions or
@@ -39,8 +39,9 @@ documentation) and checked while building ([9](#9-what-was-checked-while-buildin
 
 | Piece | File | What it is |
 |---|---|---|
+| Check | `.github/workflows/check.yml` | Runs `npm ci`, `load.mjs`, `npm run check`, `shellcheck`, and `.github/follow/test.sh` on every push to `main`, pull request to `main`, and `workflow_dispatch`. Publishes nothing (`contents: read`, no secret, no environment). |
 | Publish | `.github/workflows/publish.yml` | Publishes the version `main` names when npm lacks it; tags it. The only workflow npm trusts. |
-| The scripts | `.github/follow/` | What `publish.yml` (`plan`, `archive`, `tag`, `report-publish`, `load.mjs`, `tarball.mjs`, `headers.mjs`, `nodetar.mjs`) and manual upstream syncs (`select`, `merge`, `stamp`, `guard`, `manifest.mjs`) run. |
+| The scripts | `.github/follow/` | What `check.yml` (`load.mjs`, `test.sh`), `publish.yml` (`plan`, `archive`, `tag`, `report-publish`, `load.mjs`, `tarball.mjs`, `headers.mjs`, `nodetar.mjs`), and manual upstream syncs (`select`, `merge`, `stamp`, `guard`, `manifest.mjs`) run. |
 | The path list | `.github/follow/paths.txt` | The paths the original may change without explicit review during a guard check. |
 | The mirror | `.forgejo/workflows/follow-github.yml` | Runs on the NAS only: brings its `main` and tags up to GitHub's. |
 
@@ -605,10 +606,13 @@ The Forgejo repository needs Actions switched on and a runner that serves `ubunt
 
 | Job | Runs | Token | Secrets | Can push or publish |
 |---|---|---|---|---|
+| `check.yml` → `check` | push/PR/dispatch: `npm ci`, `load.mjs`, `npm run check` | `contents: read` | none | no |
+| `check.yml` → `follow` | push/PR/dispatch: `shellcheck`, `.github/follow/test.sh` (no `npm ci`) | `contents: read` | none | no |
 | `publish.yml` → `test` | `main`: `npm ci`, `load.mjs`, `npm run check` | `contents: read` | none | no |
 
-This is the only job that installs dependencies or executes anything from the tree. It has no `id-token`,
-declares no environment, and there is no secret in the repository for it to find. The code runs **in a
+The container jobs (`check.yml` → `check` and `publish.yml` → `test`) are the only jobs that install dependencies or
+execute package code from the tree. None of these jobs has an `id-token`, declares an environment, or can access a
+secret (none exists in the repository). The package code runs **in a
 container** (`node:24.22.3-bookworm-slim`, pinned by digest) that is given the network and two folders: the tree,
 written by `git checkout-index` into a folder of its own under `$RUNNER_TEMP` (no `.git`), and this run's
 `.github/follow` scripts, read-only. Never the workspace: its `.git` is what the checkout action's post-step opens,
@@ -619,10 +623,11 @@ writes), no `GITHUB_*` file, no sudo, all capabilities dropped. No job uses a ca
 uploaded) by steps on the runner before any dependency code runs, and `publish` checks it against that record and
 against the commit (4.2).
 
-**No job that holds a credential installs dependencies or runs their scripts.** `npm ci` runs only in `test`,
-inside the container, which is the one place development dependencies and their install scripts run. The
-credentialed jobs (`plan`, `publish`, `tag`, `notify`) run `npm view`, and `npm pack` / `npm publish` with
-`--ignore-scripts`, which install nothing. `test.sh` checks it in `publish.yml` and in `follow.sh`.
+**No job that holds a credential installs dependencies or runs their scripts.** `npm ci` runs only inside the
+isolated container in `check.yml`'s `check` job and `publish.yml`'s `test` job, which are the only places
+development dependencies and their install scripts run. The credentialed jobs (`plan`, `publish`, `tag`, `notify`)
+run `npm view`, and `npm pack` / `npm publish` with `--ignore-scripts`, which install nothing. `test.sh` checks this
+in `check.yml`, `publish.yml`, and `follow.sh`.
 
 **`--ignore-scripts` is not enough on npm 10, so `follow.sh` holds two more locks.** npm 10.9.3 (Node
 22.19.0's) still starts a tree's `prepare` script on `npm pack --dry-run --ignore-scripts`, even with
@@ -636,7 +641,8 @@ credentialed jobs (`plan`, `publish`, `tag`, `notify`) run `npm view`, and `npm 
    `npm --version`. That includes `merge`, which selects and dry-packs the release, and any unknown
    word. There is no list of commands to keep up to date; only a plain help (no command, `help`, `-h`, `--help`)
    skips the check. Older npm stops the run with the reason, before any other npm call. Every job in `publish.yml`
-   that runs `follow.sh` sets up Node 24 with `actions/setup-node` first, and `test.sh` checks this.
+   that runs `follow.sh`—and `check.yml`'s `follow` job running `test.sh`—sets up Node 24 with `actions/setup-node`
+   first, and `test.sh` checks this.
 
 **What remains:** the container has the network (npm needs it), so code in it can reach anything public; the
 runner around it still holds its runtime credential, which a container escape would expose; and the job's own
@@ -702,7 +708,8 @@ the one exception to "no dependency changes without him", and it holds only on t
 may be added, changed or removed by the original without the owner only when **the lockfile's own graph** does not
 reach it from the root's `dependencies`, `optionalDependencies` or `peerDependencies` (in `main`'s lock or the
 candidate's; the `dev` flag is never read), and every entry resolves to **the registry's tarball of its own name
-and version** with a full `sha512`. Anything else refuses. Their install scripts run in the test container only. A
+and version** with a full `sha512`. Anything else refuses. Their install scripts run only inside the isolated
+container (`check.yml`'s `check` and `publish.yml`'s `test`). A
 hostile development dependency can therefore make the tests pass whatever the code does: the same class of risk as
 hostile code passing CI, accepted with it. By the graph, it reaches no user of an npm install (a package's
 development dependencies are never installed for its users) nor of pi's git install as pi runs it with its
@@ -713,9 +720,10 @@ install so configured gets them, install scripts included. npm installs (`pi ins
 affected. Today this covers 84 of the lock's 205 entries; the other 121, reached from the root's peers, stop
 for the owner.
 
-Two more residual points: `publish.yml`'s `test` job result is produced by the code it runs, so a hostile release
-can make its own tests pass (they guard against breakage, not intent); and whoever can push to this repository can
-publish, by pushing a new version to `main`. That is the owner alone: the repository has no collaborators.
+Two more residual points: the container test results (`check.yml`'s `check` and `publish.yml`'s `test`) are produced
+by the code they run, so a hostile release can make its own tests pass (they guard against breakage, not intent); and
+whoever can push to this repository can publish, by pushing a new version to `main`. That is the owner alone: the
+repository has no collaborators.
 
 ### 6.3 Settings the design relies on
 
@@ -802,7 +810,7 @@ workflows of a public repository are still disabled after 60 days without activi
 
 `bash .github/follow/test.sh` (or `test.sh clean conflict …` for some) builds an "original" with releases and a
 "fork" built on its 1.5.0 in a temporary folder, with a stub npm registry (`FOLLOW_NPM_DIR`, with each release's
-tarball), a stub `gh` and a fake `npm`; no network. It also reads `publish.yml` and `.forgejo/workflows/follow-github.yml`
+tarball), a stub `gh` and a fake `npm`; no network. It also reads `check.yml`, `publish.yml` and `.forgejo/workflows/follow-github.yml`
 as text for what a local run cannot exercise, and checks every commit's tree (12). `FOLLOW_TEST_SCRIPTS` and
 `FOLLOW_TEST_TREE` point it at another revision's scripts and tree. **Every case runs twice, side by side: with
 `GITHUB_ACTIONS` unset and with `GITHUB_ACTIONS=true`**, because the scripts behave differently inside Actions
@@ -829,13 +837,13 @@ stops there and says so. Cases that do not run `follow.sh` (e.g. `tarball.mjs`'s
 | `f2_release` | The header pre-scan, then npm's own `node-tar`. Pass: a per-file PAX path, and `npm pack`'s own `path`, `mtime` and `size`. A PAX file name (`docs/café.md`, packed by `npm pack`) reads as npm's, and its PAX keys are exactly `path`, `mtime`, `size`. Refused before extraction, also with an npm that has no `node-tar`: the review's global-against-per-file PAX size on `README.md`, a PAX size longer than its base header's (the hidden `globalThis.stolen`), a regular-file header carrying a link target, a PAX global header, GNU `L`/`K`, hard and symbolic links, a FIFO, a file or directory outside `package/`, `package/../x/`, a tree under another root, a dangling PAX header, trailing data, a gzip name, two gzip members, and each PAX key `npm pack` does not write (`linkpath`, `uid`, `gid`, `uname`, `gname`, `atime`, `ctime`, `charset`, `comment`, a second `path`, a `size` other than the header's). No bundled `node-tar` refuses. Also refused: npm's tarball with a changed file, with a file the commit lacks, **without a file the commit ships**, with a wrong integrity, or missing, and a rewritten bump commit. |
 | `f3_strings`, `f3_links`, `f3_checker` | A version string with a line break adds no record; a hostile old-base version is never evaluated; a version input with a runner command is not echoed; runner commands are stopped; a link where the merge writes is refused and nothing is written through it; a checker that fails is an error, not a pass. |
 | `f4_deps`, `f4_dev_lands` | Refused: a development dependency moved to `dependencies`; a changed peer, new `optionalDependencies`; an entry the root's peer reaches, changed (with install scripts), marked `dev` and changed, removed, or shadowed by a new nested `dev` entry; another package's tarball and digest under a development dependency's name; a link; a local-file development dependency with no entry; an entry installing another package than its declaration asks for (a stale same-version alias), an alias declaration whose entry installs the alias's own name, a git declaration; a short or missing integrity; a root entry unlike `package.json`; a lock with no root. Passes: a bump of two development dependencies, one with install scripts; a development alias (`npm:a@1.0.0`). |
-| `f5_paths`, `f5_pack`, `f5_load`, `f5_order` | A nested `.npmrc`, `.npmignore`, `.gitattributes`; `tsconfig.json`; a new extension file; a test the fork changed; a nested `.npmignore` leaving the registered extension out of the tarball; a comment naming a retired import is no refusal; `load.mjs` loads a packed package with its files, refuses one whose template-literal import the tarball lacks, and gives the package nothing but its peers; `publish.yml`'s `test` job container steps, replayed in order with an install that generates a file the extension needs, fail at the load, and pass with the file in the commit. |
+| `f5_paths`, `f5_pack`, `f5_load`, `f5_order` | A nested `.npmrc`, `.npmignore`, `.gitattributes`; `tsconfig.json`; a new extension file; a test the fork changed; a nested `.npmignore` leaving the registered extension out of the tarball; a comment naming a retired import is no refusal; `load.mjs` loads a packed package with its files, refuses one whose template-literal import the tarball lacks, and gives the package nothing but its peers; `publish.yml`'s `test` and `check.yml`'s `check` job container steps, replayed in order with an install that generates a file the extension needs, fail at the load, and pass with the file in the commit. |
 | `f6_refs` | `plan`, `archive`, `tag` refuse `refs/heads/Main` and a tag ref. |
 | `f8_recovery` | `merge` from inside the tree refused; a hand merge carrying a refused change ends in the guard's refusal; a key added while resolving a conflict is refused (the effective manifest); no container or push command in `follow.sh` or this file; `plan` refuses an `.npmrc` before npm runs (only `--version`, from the neutral folder), runs npm from a neutral folder against the public registry, and refuses a publish tag in `publishConfig`. |
 | `f9_issues` | `report-publish` issue safety: past 350 issues; a contributor's issue with the bot's title and key untouched; the bot's closed issue reopened, not duplicated; reruns with the same state add no comment; an issue quoting the failure key in its body, and a bot issue without the label, untouched. |
 | `f10_publish` | A dry run closes nothing; a success without the version on npm closes nothing; a version npm shows only after a delay opens no issue, one it never shows opens `publish: <v> — failed` once the wait is over, and a dry run does not wait; an annotated tag at the commit passes; a missing release is made; no `gitHead` and no tag fails; a long changelog; a commit outside the live `main` is not tagged; a tag or `gitHead` at a commit of `main` naming another version is not taken; `plan` names the version when it refuses an `.npmrc`. |
 | `f11_mirror` | A tag the NAS refuses leaves `main` unmoved too; a tag named `origin/main` does not stand in for the branch; the mirror follows; in a reused workspace, a tag gone from GitHub is seen as on the NAS only; GitHub's `main` rewritten: the NAS's old `main` kept as `refs/nas-backup/main-<UTC time>`, `main` and the new tag GitHub's, GitHub untouched; a backup the server refuses leaves `main` unmoved; the NAS's `main` moved between the read and the push: the lease refuses, nothing changes. |
-| `workflows` | Read as text: `follow.yml` is absent (retired); every `publish.yml` job's first step checks the exact ref and runs on GitHub only; every job that writes is in `main-only`, the OIDC job in `npm`, the others in none, and this file has the `gh api` commands for both; `publish.yml`'s `test` runs in a container with no `setup-node` and no `git archive`, mounting only the exported tree, archive folder, and scripts, never the workspace; the clean tree packed read-only before `npm ci` and nothing packed after, and that archive given read-only to the loader; no cache; every job that runs `follow.sh` sets up Node 24 before it; no credentialed job (nor `follow.sh`) runs `npm ci`, `npm install` or `npm rebuild`, `npm pack` and `npm publish` only with `--ignore-scripts`, and `test` installs only in the container (`npm ci`), in pack → `npm ci` → load → check order; `publish` and `tag` in one concurrency group; main checked in the publish step; the mirror atomic, qualified and pinned; every action pinned by SHA; `publish.yml`'s `test` records the archive's sha512 and uploads it before `npm ci`, and `publish` takes it by `follow.sh archive` by the test job's id and digest, packs nothing, checks the sha512 again in the publishing step, and publishes or dry-runs that file alone, the dry run without the OIDC request variables. |
+| `workflows` | Read as text: `follow.yml` is absent (retired); every `publish.yml` job's first step checks the exact ref and runs on GitHub only; every job that writes is in `main-only`, the OIDC job in `npm`, the others in none, and this file has the `gh api` commands for both; `publish.yml`'s `test` runs in a container with no `setup-node` and no `git archive`, mounting only the exported tree, archive folder, and scripts, never the workspace; the clean tree packed read-only before `npm ci` and nothing packed after, and that archive given read-only to the loader; no cache; every job that runs `follow.sh` sets up Node 24 before it; no credentialed job (nor `follow.sh`) runs `npm ci`, `npm install` or `npm rebuild`, `npm pack` and `npm publish` only with `--ignore-scripts`, and `test` installs only in the container (`npm ci`), in pack → `npm ci` → load → check order; `publish` and `tag` in one concurrency group; main checked in the publish step; `check.yml` runs on GitHub only with no write permissions or environments, its `check` job matches `publish.yml`'s `test` `NODE_IMAGE` and container steps in exact order (isolated container, no `setup-node`, `git archive`, or workspace mount, `npm ci` only inside the container), and its `follow` job checks out full history (`fetch-depth: 0`), sets up Node 24 (`package-manager-cache: false`), runs `shellcheck` and `test.sh`, and installs nothing; the mirror atomic, qualified and pinned; every action across `check.yml`, `publish.yml`, and `follow-github.yml` pinned by SHA; `publish.yml`'s `test` records the archive's sha512 and uploads it before `npm ci`, and `publish` takes it by `follow.sh archive` by the test job's id and digest, packs nothing, checks the sha512 again in the publishing step, and publishes or dry-runs that file alone, the dry run without the OIDC request variables. |
 | `f12_history` | A commit with `.github/workflows/` but no `.forgejo/workflows/` has exactly `publish.yml`, one of the two known blobs of `main`'s 105.0.1 revisions; both are met in the history and run their two jobs on GitHub only; on a throwaway repository, another workflow beside it, a changed `publish.yml`, or the known bytes under another name fail the rule. |
 | `archive` | `follow.sh archive`: the tested archive is taken and its path alone printed (with `::stop-commands::` on stderr when `GITHUB_ACTIONS=true`); refused: a recorded sha512 of another archive (a digest mismatch, nothing written), the same files compressed again, another artifact digest, an artifact of another name, an artifact with another file, an archive whose files are not the commit's. |
 | `npm_gate` | Every command of `follow.sh`'s dispatcher, read from the script itself, and an unknown word, under a stand-in npm 10.9.3 with tokens in the environment: each exits 1 with the reason after exactly one `--version`, with no other npm call. The review's `merge` of a release whose tree has a `prepare` starts no hook and leaves the fork alone. `help`, `-h` and `--help` run without npm. |
