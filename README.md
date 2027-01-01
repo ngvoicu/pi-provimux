@@ -337,6 +337,7 @@ inside `node_modules` and parameter properties). If you pair `pi-cache-keeper` o
 Provimux can also route through subscription logins you own; you are responsible for complying with each provider's
 terms.
 
+- [Working-day benchmark](https://providers.dev/benchmarks/working-day/) — full-day scripted runs comparing direct Pi and Pi through Provimux on providers.dev
 - [Subscription logins reference](https://github.com/ngvoicu/pi-provimux/blob/main/docs/logins.md)
 - [Maintainer & protocol reference](https://github.com/ngvoicu/pi-provimux/blob/main/docs/reference.md) (request formats,
   protocol-3 receipt stripping & 5-gate completion, regime settlement, `provimux:bridge:v5`, cache files)
